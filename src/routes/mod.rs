@@ -1,5 +1,14 @@
+pub mod admin_routes;
 #[path = "auth_routes.rs"]
 pub mod auth;
+pub mod billing_routes;
 pub mod health;
+pub mod import_routes;
+pub mod master_routes;
 pub mod media;
+pub mod member_routes;
 pub mod openapi;
+pub mod payment_gateway_routes;
+pub mod privacy_routes;
+pub mod tenant_routes;
+pub mod webhook_routes;
