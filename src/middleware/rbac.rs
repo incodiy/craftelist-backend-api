@@ -1,0 +1,55 @@
+use crate::error::{AppError, AppResult};
+
+pub const ROLE_OWNER: &str = "OWNER";
+pub const ROLE_ADMIN: &str = "ADMIN";
+pub const ROLE_CASHIER: &str = "CASHIER";
+pub const ROLE_KITCHEN: &str = "KITCHEN";
+pub const ROLE_FINANCE: &str = "FINANCE";
+pub const ROLE_VIEWER: &str = "VIEWER";
+
+pub const ALL_TENANT_ROLES: &[&str] = &[
+    ROLE_OWNER,
+    ROLE_ADMIN,
+    ROLE_CASHIER,
+    ROLE_KITCHEN,
+    ROLE_FINANCE,
+    ROLE_VIEWER,
+];
+
+pub fn is_valid_tenant_role(role: &str) -> bool {
+    ALL_TENANT_ROLES.contains(&role)
+}
+
+/// Ensures the caller's role is present in the allowed list, returning 403 otherwise.
+pub fn require_roles(actor_role: &str, allowed: &[&str]) -> AppResult<()> {
+    if allowed.contains(&actor_role) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Peran akun tidak memiliki akses ke operasi ini".to_owned(),
+        ))
+    }
+}
+
+/// Prevents non-OWNER accounts from creating, promoting, or mutating OWNER memberships.
+pub fn guard_owner_role_mutation(actor_role: &str, target_role: &str) -> AppResult<()> {
+    if target_role == ROLE_OWNER && actor_role != ROLE_OWNER {
+        return Err(AppError::Forbidden(
+            "Hanya OWNER yang dapat mengelola peran OWNER".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Prevents disabling, deleting, or demoting the last active OWNER of a tenant.
+pub fn guard_last_active_owner(
+    is_target_active_owner: bool,
+    remaining_active_owners: i64,
+) -> AppResult<()> {
+    if is_target_active_owner && remaining_active_owners <= 1 {
+        return Err(AppError::Conflict(
+            "Tidak dapat menonaktifkan atau menghapus satu-satunya OWNER aktif".to_owned(),
+        ));
+    }
+    Ok(())
+}
