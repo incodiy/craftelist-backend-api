@@ -105,6 +105,38 @@ where
     Ok(val)
 }
 
+pub async fn with_webhook_token_tx<T, F, Fut>(pool: &PgPool, token_hash: &str, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_webhook").await?;
+    set_local_cfg(&mut tx, "app.webhook_token_hash", token_hash).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_platform_webhook_tx<T, F, Fut>(
+    pool: &PgPool,
+    invoice_id: Uuid,
+    tenant_id: Uuid,
+    f: F,
+) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_webhook").await?;
+    set_local_cfg(&mut tx, "app.webhook_invoice_id", &invoice_id.to_string()).await?;
+    set_local_cfg(&mut tx, "app.webhook_tenant_id", &tenant_id.to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
 pub async fn with_worker_tx<T, F, Fut>(pool: &PgPool, tenant_id: Option<Uuid>, f: F) -> AppResult<T>
 where
     F: FnOnce(Transaction<'static, Postgres>) -> Fut,
@@ -127,6 +159,19 @@ where
 {
     let mut tx = pool.begin().await?;
     set_local_role(&mut tx, "craftelist_role_auth").await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_auth_user_tx<T, F, Fut>(pool: &PgPool, user_id: Uuid, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_auth").await?;
+    set_local_cfg(&mut tx, "app.current_user_id", &user_id.to_string()).await?;
     let (val, tx) = f(tx).await?;
     tx.commit().await?;
     Ok(val)

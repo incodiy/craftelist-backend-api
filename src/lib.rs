@@ -20,8 +20,9 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, health, import_routes, master_routes, media, member_routes,
-    openapi, payment_gateway_routes, privacy_routes, tenant_routes, webhook_routes,
+    admin_routes, auth, billing_routes, health, import_routes, master_extra_routes,
+    master_misc_routes, master_routes, media, member_routes, openapi, payment_gateway_routes,
+    privacy_routes, tenant_routes, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -98,23 +99,103 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             "/api/v1/tenant/members/{membership_id}/outlets",
             put(member_routes::assign_member_outlets),
         )
-        // PRD-F-04: 10 Dynamic Masters CRUD
+        // PRD-F-04: 10 Explicit Dynamic Masters CRUD
         .route(
-            "/api/v1/masters/{entity}",
-            get(master_routes::list_master).post(master_routes::create_master),
+            "/api/v1/masters/warehouses",
+            get(master_routes::list_warehouses).post(master_routes::create_warehouse),
         )
         .route(
-            "/api/v1/masters/{entity}/{id}",
-            patch(master_routes::update_master).delete(master_routes::delete_master),
+            "/api/v1/masters/warehouses/{id}",
+            patch(master_routes::update_warehouse).delete(master_routes::delete_warehouse),
         )
-        // PRD-F-23: CSV/XLSX Import Jobs
         .route(
-            "/api/v1/imports/{import_type}",
-            post(import_routes::create_import_preview),
+            "/api/v1/masters/storage-locations",
+            get(master_routes::list_storage_locations).post(master_routes::create_storage_location),
         )
+        .route(
+            "/api/v1/masters/storage-locations/{id}",
+            patch(master_routes::update_storage_location)
+                .delete(master_routes::delete_storage_location),
+        )
+        .route(
+            "/api/v1/masters/categories",
+            get(master_routes::list_categories).post(master_routes::create_category),
+        )
+        .route(
+            "/api/v1/masters/categories/{id}",
+            patch(master_routes::update_category).delete(master_routes::delete_category),
+        )
+        .route(
+            "/api/v1/masters/units",
+            get(master_routes::list_units).post(master_routes::create_unit),
+        )
+        .route(
+            "/api/v1/masters/units/{id}",
+            patch(master_routes::update_unit).delete(master_routes::delete_unit),
+        )
+        .route(
+            "/api/v1/masters/unit-conversions",
+            get(master_misc_routes::list_unit_conversions)
+                .post(master_misc_routes::create_unit_conversion),
+        )
+        .route(
+            "/api/v1/masters/unit-conversions/{id}",
+            patch(master_misc_routes::update_unit_conversion)
+                .delete(master_misc_routes::delete_unit_conversion),
+        )
+        .route(
+            "/api/v1/masters/suppliers",
+            get(master_extra_routes::list_suppliers).post(master_extra_routes::create_supplier),
+        )
+        .route(
+            "/api/v1/masters/suppliers/{id}",
+            patch(master_extra_routes::update_supplier)
+                .delete(master_extra_routes::delete_supplier),
+        )
+        .route(
+            "/api/v1/masters/waste-reasons",
+            get(master_extra_routes::list_waste_reasons)
+                .post(master_extra_routes::create_waste_reason),
+        )
+        .route(
+            "/api/v1/masters/waste-reasons/{id}",
+            patch(master_extra_routes::update_waste_reason)
+                .delete(master_extra_routes::delete_waste_reason),
+        )
+        .route(
+            "/api/v1/masters/payment-methods",
+            get(master_extra_routes::list_payment_methods)
+                .post(master_extra_routes::create_payment_method),
+        )
+        .route(
+            "/api/v1/masters/payment-methods/{id}",
+            patch(master_extra_routes::update_payment_method)
+                .delete(master_extra_routes::delete_payment_method),
+        )
+        .route(
+            "/api/v1/masters/expense-categories",
+            get(master_extra_routes::list_expense_categories)
+                .post(master_extra_routes::create_expense_category),
+        )
+        .route(
+            "/api/v1/masters/expense-categories/{id}",
+            patch(master_extra_routes::update_expense_category)
+                .delete(master_extra_routes::delete_expense_category),
+        )
+        .route(
+            "/api/v1/masters/delivery-zones",
+            get(master_misc_routes::list_delivery_zones)
+                .post(master_misc_routes::create_delivery_zone),
+        )
+        .route(
+            "/api/v1/masters/delivery-zones/{id}",
+            patch(master_misc_routes::update_delivery_zone)
+                .delete(master_misc_routes::delete_delivery_zone),
+        )
+        // PRD-F-23: CSV/XLSX Import Jobs (combined wildcard to avoid Axum 0.8 matchit conflict)
         .route(
             "/api/v1/imports/{job_id}",
-            get(import_routes::get_import_job),
+            get(import_routes::get_import_job).post(import_routes::create_import_preview),
         )
         .route(
             "/api/v1/imports/{job_id}/commit",

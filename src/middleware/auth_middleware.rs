@@ -3,7 +3,7 @@ use axum::http::header::{HeaderName, AUTHORIZATION};
 use axum::http::request::Parts;
 use uuid::Uuid;
 
-use crate::db::rls_tx::with_auth_tx;
+use crate::db::rls_tx::with_auth_user_tx;
 use crate::error::{AppError, AppResult};
 use crate::security::jwt::{verify_access_token, AccessClaims};
 use crate::AppState;
@@ -80,18 +80,19 @@ impl FromRequestParts<AppState> for TenantContext {
             .map_err(|_| AppError::BadRequest("Format X-Tenant-Id bukan UUID valid".to_owned()))?;
 
         let user_id = user.user_id;
-        let role: Option<String> = with_auth_tx(&state.pg, move |mut tx| async move {
-            let row: Option<(String,)> = sqlx::query_as(
-                "SELECT role FROM tenant_memberships \
+        let role: Option<String> =
+            with_auth_user_tx(&state.pg, user_id, move |mut tx| async move {
+                let row: Option<(String,)> = sqlx::query_as(
+                    "SELECT role::text FROM tenant_memberships \
                  WHERE tenant_id = $1 AND user_id = $2 AND is_active = TRUE AND deleted_at IS NULL",
-            )
-            .bind(tenant_id)
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
+                )
+                .bind(tenant_id)
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                Ok((row.map(|r| r.0), tx))
+            })
             .await?;
-            Ok((row.map(|r| r.0), tx))
-        })
-        .await?;
 
         let role = role.ok_or_else(|| {
             AppError::Forbidden("Akses tenant ditolak: bukan anggota aktif".to_owned())

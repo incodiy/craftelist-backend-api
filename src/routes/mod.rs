@@ -4,6 +4,8 @@ pub mod auth;
 pub mod billing_routes;
 pub mod health;
 pub mod import_routes;
+pub mod master_extra_routes;
+pub mod master_misc_routes;
 pub mod master_routes;
 pub mod media;
 pub mod member_routes;

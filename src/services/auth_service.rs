@@ -117,6 +117,27 @@ pub async fn register(state: &AppState, req: RegisterRequest) -> AppResult<Regis
         .execute(&mut *tx)
         .await?;
 
+        let default_plan: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM subscription_plans WHERE is_active = TRUE AND deleted_at IS NULL \
+             ORDER BY monthly_price ASC LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((plan_id,)) = default_plan {
+            let now = Utc::now();
+            sqlx::query(
+                "INSERT INTO tenant_subscriptions (id, tenant_id, plan_id, billing_mode, billing_cycle, status, current_period_start, current_period_end) \
+                 VALUES ($1, $2, $3, 'TRIAL'::subscription_billing_mode, 'NONE'::subscription_billing_cycle, 'TRIAL'::subscription_status, $4, $5)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant_id)
+            .bind(plan_id)
+            .bind(now)
+            .bind(now + Duration::days(14))
+            .execute(&mut *tx)
+            .await?;
+        }
+
         sqlx::query(
             "INSERT INTO privacy_consents (id, user_id, tenant_id, controller_scope, policy_version) \
              VALUES ($1, $2, $3, 'PLATFORM'::privacy_controller_scope, '1.0')",

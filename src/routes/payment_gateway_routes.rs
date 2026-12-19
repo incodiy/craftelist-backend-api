@@ -35,7 +35,7 @@ pub async fn get_gateway_config(
         ctx.user.user_id,
         move |mut tx| async move {
             let r = sqlx::query_as(
-                "SELECT provider, is_enabled, kyc_status::text, key_version, \
+                "SELECT provider::text, is_enabled, kyc_status::text, key_version, \
                    (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL) \
                  FROM tenant_payment_gateway_configs \
                  WHERE tenant_id = $1 AND deleted_at IS NULL \
@@ -86,7 +86,7 @@ pub async fn upsert_gateway_config(
             let r: (i32,) = sqlx::query_as(
                 "INSERT INTO tenant_payment_gateway_configs \
                    (id, tenant_id, provider, is_enabled, webhook_token_hash, encrypted_api_key, encrypted_webhook_secret, key_nonce, key_version) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'embedded_v1', 1) \
+                 VALUES ($1, $2, $3::payment_gateway_provider, $4, $5, $6, $7, $8, 1) \
                  ON CONFLICT (tenant_id, provider) DO UPDATE SET \
                    is_enabled = EXCLUDED.is_enabled, \
                    webhook_token_hash = EXCLUDED.webhook_token_hash, \
@@ -102,8 +102,9 @@ pub async fn upsert_gateway_config(
             .bind(&provider)
             .bind(req.is_enabled)
             .bind(&token_hash)
-            .bind(&enc_api)
-            .bind(&enc_wh)
+            .bind(enc_api.as_bytes())
+            .bind(enc_wh.as_bytes())
+            .bind(b"embedded_v1".as_slice())
             .fetch_one(&mut *tx)
             .await?;
             Ok((r.0, tx))

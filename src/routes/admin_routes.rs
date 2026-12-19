@@ -23,6 +23,7 @@ pub struct CreatePlanRequest {
     pub name: String,
     pub max_outlets: i32,
     pub max_users: i32,
+    pub max_monthly_transactions: Option<i32>,
     pub monthly_price: Decimal,
     pub annual_price: Decimal,
 }
@@ -94,8 +95,8 @@ pub async fn create_plan(
     let id = Uuid::now_v7();
     let row: PlanRow = with_superadmin_tx(&state.pg, user.user_id, move |mut tx| async move {
         let r = sqlx::query_as(
-            "INSERT INTO subscription_plans (id, code, name, max_outlets, max_users, monthly_price, annual_price, is_active) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE) \
+            "INSERT INTO subscription_plans (id, code, name, max_outlets, max_users, max_monthly_transactions, monthly_price, annual_price, is_active) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE) \
              RETURNING id, code, name, max_outlets, max_users, monthly_price, annual_price, is_active",
         )
         .bind(id)
@@ -103,6 +104,7 @@ pub async fn create_plan(
         .bind(req.name.trim())
         .bind(req.max_outlets)
         .bind(req.max_users)
+        .bind(req.max_monthly_transactions.unwrap_or(10_000))
         .bind(req.monthly_price)
         .bind(req.annual_price)
         .fetch_one(&mut *tx)
@@ -166,12 +168,16 @@ pub async fn override_subscription(
     ensure_superadmin(&user)?;
     validate_subscription_override(&req)?;
     let admin_id = user.user_id;
+    let sub_status = match req.status.as_str() {
+        "SUSPENDED" => "EXPIRED".to_owned(),
+        other => other.to_owned(),
+    };
     with_superadmin_tx(&state.pg, admin_id, move |mut tx| async move {
         let updated = sqlx::query(
             "UPDATE tenant_subscriptions SET \
                plan_id = $2, \
                billing_mode = $3::subscription_billing_mode, \
-               status = $4::tenant_status, \
+               status = $4::subscription_status, \
                override_reason = $5, \
                override_by_user_id = $6, \
                updated_at = NOW() \
@@ -180,7 +186,7 @@ pub async fn override_subscription(
         .bind(tenant_id)
         .bind(req.plan_id)
         .bind(&req.billing_mode)
-        .bind(&req.status)
+        .bind(sub_status)
         .bind(req.override_reason.trim())
         .bind(admin_id)
         .execute(&mut *tx)
@@ -195,6 +201,15 @@ pub async fn override_subscription(
         )
         .bind(tenant_id)
         .bind(&req.status)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO security_audit_logs (id, tenant_id, actor_user_id, action, entity_table, entity_id, result) \
+             VALUES ($1, $2, $3, 'SUBSCRIPTION_OVERRIDE', 'tenant_subscriptions', $2, 'ALLOW'::audit_result)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(admin_id)
         .execute(&mut *tx)
         .await?;
         Ok(((), tx))

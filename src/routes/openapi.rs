@@ -2,10 +2,22 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use crate::response::PaginationMeta;
+use crate::routes::master_extra_routes::{
+    ExpenseCategoryDto, PaymentMethodDto, SupplierDto, WasteReasonDto,
+};
+use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
+use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, WarehouseDto};
 use crate::routes::{auth, health, media};
 use crate::services::auth_service::{
     AuthUserDto, LoginRequest, RefreshRequest, RegisterRequest, RegisterResponse, TokenPair,
 };
+use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
+use crate::services::import_service::ImportJobDto;
+use crate::services::member_service::{MemberDto, PrivacyRequestDto};
+use crate::services::payment_gateway_service::{
+    PaymentGatewayMetadataDto, WebhookTokenRotationDto,
+};
+use crate::services::tenant_service::{OutletDto, TenantProfileDto};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -39,7 +51,26 @@ use crate::services::auth_service::{
         media::PublicMediaUploadRequest,
         media::PrivateAssetUploadRequest,
         media::PresignedUploadResponse,
-        media::SignedGetResponse
+        media::SignedGetResponse,
+        TenantProfileDto,
+        OutletDto,
+        MemberDto,
+        WarehouseDto,
+        StorageLocationDto,
+        CategoryDto,
+        UnitDto,
+        UnitConversionDto,
+        SupplierDto,
+        WasteReasonDto,
+        PaymentMethodDto,
+        ExpenseCategoryDto,
+        DeliveryZoneDto,
+        ImportJobDto,
+        SubscriptionPlanDto,
+        BillingCheckoutDto,
+        PaymentGatewayMetadataDto,
+        WebhookTokenRotationDto,
+        PrivacyRequestDto
     ))
 )]
 pub struct ApiDoc;

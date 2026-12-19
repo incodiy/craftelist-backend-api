@@ -111,7 +111,7 @@ pub async fn create_member(
             }
             let r = sqlx::query_as(
                 "INSERT INTO tenant_memberships (id, tenant_id, user_id, role, is_active) \
-                 VALUES ($1, $2, $3, $4::tenant_role, TRUE) \
+                 VALUES ($1, $2, $3, $4::tenant_member_role, TRUE) \
                  RETURNING id, tenant_id, user_id, role::text, is_active",
             )
             .bind(member_id)
@@ -167,7 +167,7 @@ pub async fn update_member(
             )?;
             let r = sqlx::query_as(
                 "UPDATE tenant_memberships SET \
-                   role = COALESCE($3::tenant_role, role), \
+                   role = COALESCE($3::tenant_member_role, role), \
                    is_active = COALESCE($4, is_active), \
                    updated_at = NOW() \
                  WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \

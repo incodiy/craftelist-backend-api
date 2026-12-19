@@ -23,6 +23,10 @@ fn valid_env_map() -> HashMap<&'static str, String> {
         "JWT_SECRET",
         "this_is_a_valid_test_secret_with_more_than_32_bytes".to_owned(),
     );
+    m.insert(
+        "WEBHOOK_SIGNATURE_SECRET",
+        "this_is_a_valid_webhook_secret_with_more_than_32_bytes".to_owned(),
+    );
     m.insert("DATA_ENCRYPTION_KEY_BASE64", STANDARD.encode([42u8; 32]));
     m.insert(
         "CORS_ALLOWED_ORIGINS",

@@ -7,13 +7,8 @@ use crate::error::{AppError, AppResult};
 pub const IMPORT_STATUS_PREVIEW_READY: &str = "PREVIEW_READY";
 pub const IMPORT_STATUS_COMMITTED: &str = "COMMITTED";
 
-pub const SUPPORTED_IMPORT_TYPES: &[&str] = &[
-    "MATERIALS",
-    "SUPPLIERS",
-    "CATEGORIES",
-    "UNITS",
-    "WAREHOUSES",
-];
+pub const SUPPORTED_IMPORT_TYPES: &[&str] =
+    &["INVENTORY_ITEMS", "PRODUCTS", "RECIPES", "OPENING_LOTS"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ImportRowError {
@@ -38,15 +33,20 @@ pub struct ImportJobDto {
 }
 
 pub fn validate_import_type(import_type: &str) -> AppResult<String> {
-    let upper = import_type.trim().to_uppercase();
-    if SUPPORTED_IMPORT_TYPES.contains(&upper.as_str()) {
-        Ok(upper)
-    } else {
-        Err(AppError::validation(
-            "import_type",
-            "Jenis impor tidak didukung",
-        ))
-    }
+    let norm = import_type.trim().to_uppercase().replace('-', "_");
+    let mapped = match norm.as_str() {
+        "INVENTORY_ITEMS" | "MATERIALS" => "INVENTORY_ITEMS",
+        "PRODUCTS" => "PRODUCTS",
+        "RECIPES" => "RECIPES",
+        "OPENING_LOTS" => "OPENING_LOTS",
+        _ => {
+            return Err(AppError::validation(
+                "import_type",
+                "Jenis impor tidak didukung",
+            ))
+        }
+    };
+    Ok(mapped.to_owned())
 }
 
 /// Parses raw CSV bytes and checks that required columns exist and rows are non-empty.

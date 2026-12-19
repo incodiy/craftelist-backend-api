@@ -146,7 +146,7 @@ pub async fn list_outlets(
             .fetch_one(&mut *tx)
             .await?;
             let rows = sqlx::query_as(
-                "SELECT id, tenant_id, code, name, address, city, latitude, longitude, is_open, directory_opt_in, qr_token \
+                "SELECT id, tenant_id, code, name, COALESCE(address, ''), COALESCE(city, ''), latitude, longitude, is_open, directory_opt_in, qr_token \
                  FROM outlets WHERE tenant_id = $1 AND deleted_at IS NULL \
                  ORDER BY created_at DESC LIMIT $2 OFFSET $3",
             )

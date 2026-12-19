@@ -18,7 +18,7 @@ use craftelist_api::services::tenant_service::{validate_coordinates, validate_ta
 
 #[test]
 fn f1_rbac_and_last_owner_guards() {
-    assert_eq!(ALL_TENANT_ROLES.len(), 6);
+    assert_eq!(ALL_TENANT_ROLES.len(), 4);
     assert!(require_roles(ROLE_OWNER, &[ROLE_OWNER, ROLE_ADMIN]).is_ok());
     assert!(matches!(
         require_roles(ROLE_CASHIER, &[ROLE_OWNER, ROLE_ADMIN]),
@@ -112,7 +112,7 @@ fn f1_dynamic_masters_registry_and_pagination() {
 fn f1_import_csv_preview_and_commit_state_machine() {
     assert_eq!(
         validate_import_type("materials").ok().as_deref(),
-        Some("MATERIALS")
+        Some("INVENTORY_ITEMS")
     );
     assert!(matches!(
         validate_import_type("INVALID_TYPE"),

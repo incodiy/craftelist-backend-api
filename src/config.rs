@@ -24,6 +24,7 @@ pub struct AppConfig {
     pub jwt_secret: String,
     pub jwt_access_ttl_minutes: i64,
     pub jwt_refresh_ttl_days: i64,
+    pub webhook_signature_secret: String,
     pub data_encryption_key: [u8; 32],
     pub cors_allowed_origins: Vec<String>,
     pub s3_endpoint: String,
@@ -58,6 +59,13 @@ impl AppConfig {
         }
         let jwt_access_ttl_minutes = parse_i64_default(&get, "JWT_ACCESS_TTL_MINUTES", 15)?;
         let jwt_refresh_ttl_days = parse_i64_default(&get, "JWT_REFRESH_TTL_DAYS", 30)?;
+        let webhook_signature_secret = req(&get, "WEBHOOK_SIGNATURE_SECRET")?;
+        if webhook_signature_secret.len() < 32 {
+            return Err(ConfigError::Invalid {
+                name: "WEBHOOK_SIGNATURE_SECRET",
+                reason: "must be at least 32 characters".to_owned(),
+            });
+        }
         let key_b64 = req(&get, "DATA_ENCRYPTION_KEY_BASE64")?;
         let key_bytes = STANDARD.decode(key_b64).map_err(|e| ConfigError::Invalid {
             name: "DATA_ENCRYPTION_KEY_BASE64",
@@ -100,6 +108,7 @@ impl AppConfig {
             jwt_secret,
             jwt_access_ttl_minutes,
             jwt_refresh_ttl_days,
+            webhook_signature_secret,
             data_encryption_key,
             cors_allowed_origins,
             s3_endpoint,

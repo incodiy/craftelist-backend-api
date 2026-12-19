@@ -1,19 +1,17 @@
 use crate::error::{AppError, AppResult};
 
 pub const ROLE_OWNER: &str = "OWNER";
-pub const ROLE_ADMIN: &str = "ADMIN";
+pub const ROLE_ADMIN_OUTLET: &str = "ADMIN_OUTLET";
+pub const ROLE_ADMIN: &str = ROLE_ADMIN_OUTLET;
 pub const ROLE_CASHIER: &str = "CASHIER";
-pub const ROLE_KITCHEN: &str = "KITCHEN";
-pub const ROLE_FINANCE: &str = "FINANCE";
-pub const ROLE_VIEWER: &str = "VIEWER";
+pub const ROLE_KITCHEN_WAREHOUSE: &str = "KITCHEN_WAREHOUSE";
+pub const ROLE_KITCHEN: &str = ROLE_KITCHEN_WAREHOUSE;
 
 pub const ALL_TENANT_ROLES: &[&str] = &[
     ROLE_OWNER,
-    ROLE_ADMIN,
+    ROLE_ADMIN_OUTLET,
     ROLE_CASHIER,
-    ROLE_KITCHEN,
-    ROLE_FINANCE,
-    ROLE_VIEWER,
+    ROLE_KITCHEN_WAREHOUSE,
 ];
 
 pub fn is_valid_tenant_role(role: &str) -> bool {

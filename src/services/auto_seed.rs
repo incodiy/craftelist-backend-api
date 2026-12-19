@@ -96,13 +96,13 @@ pub async fn seed_tenant_defaults(
 
     // 5. Expense categories: BISNIS & PRIBADI
     let expense_categories = [
-        ("BISNIS", "Operasional Bisnis", "BUSINESS"),
-        ("PRIBADI", "Prive / Pribadi", "PERSONAL"),
+        ("BISNIS", "Operasional Bisnis", "BISNIS"),
+        ("PRIBADI", "Prive / Pribadi", "PRIBADI"),
     ];
     for (code, name, allocation) in expense_categories {
         sqlx::query(
             "INSERT INTO expense_categories (id, tenant_id, code, name, default_allocation) \
-             VALUES ($1, $2, $3, $4, $5) \
+             VALUES ($1, $2, $3, $4, $5::expense_allocation) \
              ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL DO NOTHING",
         )
         .bind(Uuid::now_v7())
