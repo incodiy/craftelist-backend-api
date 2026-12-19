@@ -2,11 +2,22 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use crate::response::PaginationMeta;
+use crate::routes::catalog_routes::{
+    CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto, UpsertProductRequest,
+};
+use crate::routes::catalog_variant_routes::{ProductVariantDto, UpsertProductVariantRequest};
+use crate::routes::inventory_item_routes::{InventoryItemDto, UpsertInventoryItemRequest};
 use crate::routes::master_extra_routes::{
     ExpenseCategoryDto, PaymentMethodDto, SupplierDto, WasteReasonDto,
 };
 use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
 use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, WarehouseDto};
+use crate::routes::modifier_routes::{
+    ModifierDto, ModifierGroupDto, UpsertModifierGroupRequest, UpsertModifierRequest,
+};
+use crate::routes::recipe_dto::{
+    CloneRecipeRequest, RecipeDto, RecipeIngredientDto, UpsertRecipeRequest,
+};
 use crate::routes::{auth, health, media};
 use crate::services::auth_service::{
     AuthUserDto, LoginRequest, RefreshRequest, RegisterRequest, RegisterResponse, TokenPair,
@@ -16,6 +27,9 @@ use crate::services::import_service::ImportJobDto;
 use crate::services::member_service::{MemberDto, PrivacyRequestDto};
 use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
+};
+use crate::services::recipe_hpp_types::{
+    ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
 
@@ -70,7 +84,27 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         BillingCheckoutDto,
         PaymentGatewayMetadataDto,
         WebhookTokenRotationDto,
-        PrivacyRequestDto
+        PrivacyRequestDto,
+        InventoryItemDto,
+        UpsertInventoryItemRequest,
+        ProductDto,
+        UpsertProductRequest,
+        InlineRecipeInput,
+        CreateProductWithRecipeRequest,
+        ProductVariantDto,
+        UpsertProductVariantRequest,
+        ModifierGroupDto,
+        UpsertModifierGroupRequest,
+        ModifierDto,
+        UpsertModifierRequest,
+        RecipeDto,
+        RecipeIngredientDto,
+        UpsertRecipeRequest,
+        CloneRecipeRequest,
+        RecipeIngredientInput,
+        HppSimulateInput,
+        HppSimulationDto,
+        ExpandedLineDto
     ))
 )]
 pub struct ApiDoc;

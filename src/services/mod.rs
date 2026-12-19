@@ -6,4 +6,6 @@ pub mod master_service;
 pub mod member_service;
 pub mod payment_gateway_service;
 pub mod quota_guard;
+pub mod recipe_hpp_service;
+pub mod recipe_hpp_types;
 pub mod tenant_service;

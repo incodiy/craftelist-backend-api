@@ -20,9 +20,10 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, health, import_routes, master_extra_routes,
-    master_misc_routes, master_routes, media, member_routes, openapi, payment_gateway_routes,
-    privacy_routes, tenant_routes, webhook_routes,
+    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, health,
+    import_routes, inventory_item_routes, master_extra_routes, master_misc_routes, master_routes,
+    media, member_routes, modifier_routes, openapi, payment_gateway_routes, privacy_routes,
+    recipe_routes, tenant_routes, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -236,6 +237,71 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route(
             "/api/v1/webhooks/tenants/{webhook_token}/{provider}",
             post(webhook_routes::tenant_payment_webhook),
+        )
+        // PRD-F-04 & PRD-F-05: Inventory Items, Products, Variants, Modifiers, Recipes & HPP
+        .route(
+            "/api/v1/inventory-items",
+            get(inventory_item_routes::list_inventory_items)
+                .post(inventory_item_routes::create_inventory_item),
+        )
+        .route(
+            "/api/v1/inventory-items/{item_id}",
+            patch(inventory_item_routes::update_inventory_item)
+                .delete(inventory_item_routes::delete_inventory_item),
+        )
+        .route(
+            "/api/v1/products",
+            get(catalog_routes::list_products).post(catalog_routes::create_product),
+        )
+        .route(
+            "/api/v1/products/with-recipe",
+            post(catalog_routes::create_product_with_recipe),
+        )
+        .route(
+            "/api/v1/products/{product_id}",
+            patch(catalog_routes::update_product).delete(catalog_routes::delete_product),
+        )
+        .route(
+            "/api/v1/products/{product_id}/variants",
+            get(catalog_variant_routes::list_variants).post(catalog_variant_routes::create_variant),
+        )
+        .route(
+            "/api/v1/products/{product_id}/variants/{variant_id}",
+            patch(catalog_variant_routes::update_variant)
+                .delete(catalog_variant_routes::delete_variant),
+        )
+        .route(
+            "/api/v1/modifiers/groups",
+            get(modifier_routes::list_modifier_groups).post(modifier_routes::create_modifier_group),
+        )
+        .route(
+            "/api/v1/modifiers/groups/{group_id}",
+            patch(modifier_routes::update_modifier_group)
+                .delete(modifier_routes::delete_modifier_group),
+        )
+        .route(
+            "/api/v1/modifiers",
+            get(modifier_routes::list_modifiers).post(modifier_routes::create_modifier),
+        )
+        .route(
+            "/api/v1/modifiers/{modifier_id}",
+            patch(modifier_routes::update_modifier).delete(modifier_routes::delete_modifier),
+        )
+        .route(
+            "/api/v1/recipes",
+            get(recipe_routes::list_recipes).post(recipe_routes::create_recipe),
+        )
+        .route(
+            "/api/v1/recipes/{recipe_id}",
+            patch(recipe_routes::update_recipe).delete(recipe_routes::delete_recipe),
+        )
+        .route(
+            "/api/v1/recipes/{recipe_id}/clone",
+            post(recipe_routes::clone_recipe),
+        )
+        .route(
+            "/api/v1/recipes/{recipe_id}/simulate-hpp",
+            post(recipe_routes::simulate_recipe_hpp),
         )
         .layer(TraceLayer::new_for_http())
         .layer(cors)

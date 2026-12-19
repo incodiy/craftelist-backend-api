@@ -1,0 +1,464 @@
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::db::rls_tx::with_tenant_tx;
+use crate::error::{AppError, AppResult};
+use crate::middleware::auth::TenantContext;
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
+use crate::response::ApiEnvelope;
+use crate::routes::catalog_variant_routes::{
+    fetch_variants_for_product, validate_fulfillment_mode, ProductVariantDto,
+};
+use crate::routes::master_routes::{non_empty, page_meta};
+use crate::routes::recipe_dto::insert_recipe_ingredients;
+use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
+use crate::services::recipe_hpp_types::{
+    map_db_err, parse_non_neg_dec, parse_pct, parse_pos_dec, validate_recipe_ingredients_depth,
+    RecipeIngredientInput,
+};
+use crate::AppState;
+
+type ProductRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    bool,
+    bool,
+    bool,
+    Option<Uuid>,
+    Option<String>,
+);
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductDto {
+    pub id: Uuid,
+    pub category_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub is_preorder_enabled: bool,
+    pub is_ready_stock_enabled: bool,
+    pub is_published_storefront: bool,
+    pub image_asset_id: Option<Uuid>,
+    pub image_public_url: Option<String>,
+    pub variants: Vec<ProductVariantDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertProductRequest {
+    pub category_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub is_preorder_enabled: Option<bool>,
+    pub is_ready_stock_enabled: Option<bool>,
+    pub is_published_storefront: Option<bool>,
+    pub image_asset_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct InlineRecipeInput {
+    pub name: String,
+    pub base_recipe_multiplier: Option<String>,
+    pub expected_yield_qty: String,
+    pub labor_low_pct: Option<String>,
+    pub labor_high_pct: Option<String>,
+    pub ops_low_pct: Option<String>,
+    pub ops_high_pct: Option<String>,
+    pub risk_pct: Option<String>,
+    pub profit_low_pct: Option<String>,
+    pub profit_high_pct: Option<String>,
+    pub ingredients: Vec<RecipeIngredientInput>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateProductWithRecipeRequest {
+    pub product: UpsertProductRequest,
+    pub sku_code: String,
+    pub variant_name: String,
+    pub base_unit_id: Uuid,
+    pub selling_price: String,
+    pub product_fulfillment_mode: Option<String>,
+    pub po_quota_weight: Option<i32>,
+    pub recipe: InlineRecipeInput,
+}
+
+fn sanitize_description(raw: Option<&str>) -> Option<String> {
+    raw.map(|html| ammonia::clean(html.trim()))
+        .filter(|s| !s.is_empty())
+}
+
+fn map_product(r: ProductRow, variants: Vec<ProductVariantDto>) -> ProductDto {
+    ProductDto {
+        id: r.0,
+        category_id: r.1,
+        name: r.2,
+        slug: r.3,
+        description: r.4,
+        is_preorder_enabled: r.5,
+        is_ready_stock_enabled: r.6,
+        is_published_storefront: r.7,
+        image_asset_id: r.8,
+        image_public_url: r.9,
+        variants,
+    }
+}
+
+pub async fn list_products(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Query(q): Query<MasterPaginationQuery>,
+) -> AppResult<Json<ApiEnvelope<Vec<ProductDto>>>> {
+    let (p, pp, off) = normalize_pagination(&q);
+    let (dtos, tot): (Vec<ProductDto>, i64) = with_tenant_tx(
+        &st.pg,
+        ctx.tenant_id,
+        ctx.user.user_id,
+        move |mut tx| async move {
+            let tot: (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM products WHERE tenant_id=$1 AND deleted_at IS NULL",
+            )
+            .bind(ctx.tenant_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let rows: Vec<ProductRow> = sqlx::query_as(
+                "SELECT p.id, p.category_id, p.name, p.slug, p.description, \
+                        p.is_preorder_enabled, p.is_ready_stock_enabled, \
+                        p.is_published_storefront, p.image_asset_id, m.public_url \
+                 FROM products p \
+                 LEFT JOIN public_media_assets m ON m.id = p.image_asset_id \
+                 WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
+                 ORDER BY p.created_at DESC LIMIT $2 OFFSET $3",
+            )
+            .bind(ctx.tenant_id)
+            .bind(i64::from(pp))
+            .bind(i64::from(off))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, r.0).await?;
+                out.push(map_product(r, vars));
+            }
+            Ok(((out, tot.0), tx))
+        },
+    )
+    .await?;
+    Ok(Json(ApiEnvelope::ok_paginated(
+        dtos,
+        page_meta(p, pp, tot),
+        "Daftar produk katalog",
+    )))
+}
+
+pub async fn create_product(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Json(req): Json<UpsertProductRequest>,
+) -> AppResult<(StatusCode, Json<ApiEnvelope<ProductDto>>)> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let name = non_empty("name", &req.name)?;
+    let slug = non_empty("slug", &req.slug)?.to_ascii_lowercase();
+    let desc = sanitize_description(req.description.as_deref());
+    let id = Uuid::now_v7();
+    let row: ProductRow = with_tenant_tx(
+        &st.pg,
+        ctx.tenant_id,
+        ctx.user.user_id,
+        move |mut tx| async move {
+            let r = sqlx::query_as(
+                "INSERT INTO products \
+                    (id, tenant_id, category_id, name, slug, description, \
+                     is_preorder_enabled, is_ready_stock_enabled, is_published_storefront, \
+                     image_asset_id) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+                 RETURNING id, category_id, name, slug, description, is_preorder_enabled, \
+                           is_ready_stock_enabled, is_published_storefront, image_asset_id, \
+                           NULL::text",
+            )
+            .bind(id)
+            .bind(ctx.tenant_id)
+            .bind(req.category_id)
+            .bind(&name)
+            .bind(&slug)
+            .bind(desc)
+            .bind(req.is_preorder_enabled.unwrap_or(true))
+            .bind(req.is_ready_stock_enabled.unwrap_or(true))
+            .bind(req.is_published_storefront.unwrap_or(false))
+            .bind(req.image_asset_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            Ok((r, tx))
+        },
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiEnvelope::ok(map_product(row, vec![]), "Produk dibuat")),
+    ))
+}
+
+pub async fn update_product(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Path(product_id): Path<Uuid>,
+    Json(req): Json<UpsertProductRequest>,
+) -> AppResult<Json<ApiEnvelope<ProductDto>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let name = non_empty("name", &req.name)?;
+    let slug = non_empty("slug", &req.slug)?.to_ascii_lowercase();
+    let desc = sanitize_description(req.description.as_deref());
+    let dto: Option<ProductDto> = with_tenant_tx(
+        &st.pg,
+        ctx.tenant_id,
+        ctx.user.user_id,
+        move |mut tx| async move {
+            let r: Option<ProductRow> = sqlx::query_as(
+                "UPDATE products \
+                 SET category_id=$3, name=$4, slug=$5, description=$6, \
+                     is_preorder_enabled=$7, is_ready_stock_enabled=$8, \
+                     is_published_storefront=$9, image_asset_id=$10, updated_at=NOW() \
+                 WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL \
+                 RETURNING id, category_id, name, slug, description, is_preorder_enabled, \
+                           is_ready_stock_enabled, is_published_storefront, image_asset_id, \
+                           NULL::text",
+            )
+            .bind(product_id)
+            .bind(ctx.tenant_id)
+            .bind(req.category_id)
+            .bind(&name)
+            .bind(&slug)
+            .bind(desc)
+            .bind(req.is_preorder_enabled.unwrap_or(true))
+            .bind(req.is_ready_stock_enabled.unwrap_or(true))
+            .bind(req.is_published_storefront.unwrap_or(false))
+            .bind(req.image_asset_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let Some(row) = r else {
+                return Ok((None, tx));
+            };
+            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, row.0).await?;
+            Ok((Some(map_product(row, vars)), tx))
+        },
+    )
+    .await?;
+    let Some(res) = dto else {
+        return Err(AppError::NotFound("Produk tidak ditemukan".to_owned()));
+    };
+    Ok(Json(ApiEnvelope::ok(res, "Produk diperbarui")))
+}
+
+pub async fn delete_product(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Path(product_id): Path<Uuid>,
+) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let n = with_tenant_tx(
+        &st.pg,
+        ctx.tenant_id,
+        ctx.user.user_id,
+        move |mut tx| async move {
+            let res = sqlx::query(
+                "UPDATE products SET deleted_at=NOW(), updated_at=NOW() \
+                 WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+            )
+            .bind(product_id)
+            .bind(ctx.tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            Ok((res.rows_affected(), tx))
+        },
+    )
+    .await?;
+    if n == 0 {
+        return Err(AppError::NotFound("Produk tidak ditemukan".to_owned()));
+    }
+    Ok(Json(ApiEnvelope::ok(
+        serde_json::json!({ "deleted": true }),
+        "Produk dihapus",
+    )))
+}
+
+/// Atomic single-transaction wizard: FINISHED_GOOD + Product (ammonia) + Variant + Recipe.
+pub async fn create_product_with_recipe(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Json(req): Json<CreateProductWithRecipeRequest>,
+) -> AppResult<(StatusCode, Json<ApiEnvelope<ProductDto>>)> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let prod_name = non_empty("product.name", &req.product.name)?;
+    let slug = non_empty("product.slug", &req.product.slug)?.to_ascii_lowercase();
+    let desc = sanitize_description(req.product.description.as_deref());
+    let sku = non_empty("sku_code", &req.sku_code)?;
+    let var_name = non_empty("variant_name", &req.variant_name)?;
+    let rec_name = non_empty("recipe.name", &req.recipe.name)?;
+    let sell = parse_non_neg_dec("selling_price", &req.selling_price)?;
+    let mode = validate_fulfillment_mode(req.product_fulfillment_mode.as_deref())?;
+    let po_w = req.po_quota_weight.unwrap_or(1);
+    if po_w < 1 {
+        return Err(AppError::validation("po_quota_weight", "Minimal 1"));
+    }
+    let mult = parse_pos_dec(
+        "recipe.base_recipe_multiplier",
+        req.recipe.base_recipe_multiplier.as_deref().unwrap_or("1"),
+    )?;
+    let yld = parse_pos_dec("recipe.expected_yield_qty", &req.recipe.expected_yield_qty)?;
+    let l_lo = parse_pct(
+        "labor_low_pct",
+        req.recipe.labor_low_pct.as_deref(),
+        Decimal::from(20),
+    )?;
+    let l_hi = parse_pct(
+        "labor_high_pct",
+        req.recipe.labor_high_pct.as_deref(),
+        Decimal::from(30),
+    )?;
+    let o_lo = parse_pct(
+        "ops_low_pct",
+        req.recipe.ops_low_pct.as_deref(),
+        Decimal::from(10),
+    )?;
+    let o_hi = parse_pct(
+        "ops_high_pct",
+        req.recipe.ops_high_pct.as_deref(),
+        Decimal::from(20),
+    )?;
+    let risk = parse_pct("risk_pct", req.recipe.risk_pct.as_deref(), Decimal::from(5))?;
+    let p_lo = parse_pct(
+        "profit_low_pct",
+        req.recipe.profit_low_pct.as_deref(),
+        Decimal::from(30),
+    )?;
+    let p_hi = parse_pct(
+        "profit_high_pct",
+        req.recipe.profit_high_pct.as_deref(),
+        Decimal::from(50),
+    )?;
+    let (fg_id, prod_id, var_id, rec_id) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+
+    let dto: ProductDto = with_tenant_tx(
+        &st.pg,
+        ctx.tenant_id,
+        ctx.user.user_id,
+        move |mut tx| async move {
+            validate_recipe_ingredients_depth(
+                &mut tx,
+                ctx.tenant_id,
+                "FINISHED_GOOD",
+                &req.recipe.ingredients,
+            )
+            .await?;
+            sqlx::query(
+                "INSERT INTO inventory_items \
+                    (id, tenant_id, sku_code, name, item_type, category_id, base_unit_id, \
+                     pack_size_base_qty, reference_unit_cost, min_stock_alert) \
+                 VALUES ($1,$2,$3,$4,'FINISHED_GOOD'::inventory_item_type,$5,$6,1,0,0)",
+            )
+            .bind(fg_id)
+            .bind(ctx.tenant_id)
+            .bind(&sku)
+            .bind(&prod_name)
+            .bind(req.product.category_id)
+            .bind(req.base_unit_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            let prow: ProductRow = sqlx::query_as(
+                "INSERT INTO products \
+                    (id, tenant_id, category_id, name, slug, description, \
+                     is_preorder_enabled, is_ready_stock_enabled, is_published_storefront, \
+                     image_asset_id) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+                 RETURNING id, category_id, name, slug, description, is_preorder_enabled, \
+                           is_ready_stock_enabled, is_published_storefront, image_asset_id, \
+                           NULL::text",
+            )
+            .bind(prod_id)
+            .bind(ctx.tenant_id)
+            .bind(req.product.category_id)
+            .bind(&prod_name)
+            .bind(&slug)
+            .bind(desc)
+            .bind(req.product.is_preorder_enabled.unwrap_or(true))
+            .bind(req.product.is_ready_stock_enabled.unwrap_or(true))
+            .bind(req.product.is_published_storefront.unwrap_or(false))
+            .bind(req.product.image_asset_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            sqlx::query(
+                "INSERT INTO product_variants \
+                    (id, tenant_id, product_id, sku_code, name, linked_inventory_item_id, \
+                     product_fulfillment_mode, po_quota_weight, selling_price, is_active) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7::product_fulfillment_mode,$8,$9,true)",
+            )
+            .bind(var_id)
+            .bind(ctx.tenant_id)
+            .bind(prod_id)
+            .bind(&sku)
+            .bind(&var_name)
+            .bind(fg_id)
+            .bind(&mode)
+            .bind(po_w)
+            .bind(sell)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            sqlx::query(
+                "INSERT INTO recipes \
+                    (id, tenant_id, output_inventory_item_id, name, version, is_active, \
+                     base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
+                     ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
+                 VALUES ($1,$2,$3,$4,1,true,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+            )
+            .bind(rec_id)
+            .bind(ctx.tenant_id)
+            .bind(fg_id)
+            .bind(&rec_name)
+            .bind(mult)
+            .bind(yld)
+            .bind(l_lo)
+            .bind(l_hi)
+            .bind(o_lo)
+            .bind(o_hi)
+            .bind(risk)
+            .bind(p_lo)
+            .bind(p_hi)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            insert_recipe_ingredients(&mut tx, ctx.tenant_id, rec_id, &req.recipe.ingredients)
+                .await?;
+            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, prod_id).await?;
+            Ok((map_product(prow, vars), tx))
+        },
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiEnvelope::ok(dto, "Produk beserta resep berhasil dibuat")),
+    ))
+}
