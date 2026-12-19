@@ -1,0 +1,56 @@
+-- 0001_enums_and_extensions.down.sql
+-- Clean rollback of helpers and finite state machine ENUMs.
+
+DROP FUNCTION IF EXISTS trigger_set_updated_at();
+
+DROP TYPE IF EXISTS audit_result;
+DROP TYPE IF EXISTS data_import_status;
+DROP TYPE IF EXISTS data_import_type;
+DROP TYPE IF EXISTS notification_status;
+DROP TYPE IF EXISTS notification_channel;
+DROP TYPE IF EXISTS promo_type;
+DROP TYPE IF EXISTS cash_entry_kind;
+DROP TYPE IF EXISTS cash_direction;
+DROP TYPE IF EXISTS pos_sync_status;
+DROP TYPE IF EXISTS pos_sync_event_type;
+DROP TYPE IF EXISTS payment_verification_status;
+DROP TYPE IF EXISTS order_payment_kind;
+DROP TYPE IF EXISTS order_void_reason_kind;
+DROP TYPE IF EXISTS order_status;
+DROP TYPE IF EXISTS order_fulfillment_type;
+DROP TYPE IF EXISTS order_type;
+DROP TYPE IF EXISTS order_channel;
+DROP TYPE IF EXISTS cashier_shift_status;
+DROP TYPE IF EXISTS stock_transfer_status;
+DROP TYPE IF EXISTS stock_opname_status;
+DROP TYPE IF EXISTS write_off_source_context;
+DROP TYPE IF EXISTS production_batch_status;
+DROP TYPE IF EXISTS stock_movement_type;
+DROP TYPE IF EXISTS inventory_lot_source_type;
+DROP TYPE IF EXISTS purchase_order_status;
+DROP TYPE IF EXISTS purchase_payment_status;
+DROP TYPE IF EXISTS modifier_deduction_trigger;
+DROP TYPE IF EXISTS modifier_selection_mode;
+DROP TYPE IF EXISTS product_fulfillment_mode;
+DROP TYPE IF EXISTS inventory_item_type;
+DROP TYPE IF EXISTS expense_allocation;
+DROP TYPE IF EXISTS gateway_kyc_status;
+DROP TYPE IF EXISTS payment_gateway_provider;
+DROP TYPE IF EXISTS payment_channel_type;
+DROP TYPE IF EXISTS unit_dimension;
+DROP TYPE IF EXISTS category_scope;
+DROP TYPE IF EXISTS customer_saved_via;
+DROP TYPE IF EXISTS private_asset_kind;
+DROP TYPE IF EXISTS public_media_kind;
+DROP TYPE IF EXISTS privacy_request_status;
+DROP TYPE IF EXISTS privacy_source_channel;
+DROP TYPE IF EXISTS privacy_request_type;
+DROP TYPE IF EXISTS privacy_controller_scope;
+DROP TYPE IF EXISTS tenant_member_role;
+DROP TYPE IF EXISTS device_platform;
+DROP TYPE IF EXISTS platform_role;
+DROP TYPE IF EXISTS invoice_status;
+DROP TYPE IF EXISTS subscription_status;
+DROP TYPE IF EXISTS subscription_billing_cycle;
+DROP TYPE IF EXISTS subscription_billing_mode;
+DROP TYPE IF EXISTS tenant_status;

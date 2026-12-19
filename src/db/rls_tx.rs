@@ -1,0 +1,146 @@
+use std::future::Future;
+
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::error::AppResult;
+
+/// 7 explicit `SET LOCAL ROLE` transaction wrappers backed by the single
+/// `NOINHERIT` runtime pool (`craftelist_app_router`), matching
+/// `migrations/0003_rls_policies_and_views.up.sql`.
+async fn set_local_role(tx: &mut Transaction<'_, Postgres>, role: &str) -> AppResult<()> {
+    let sql = match role {
+        "craftelist_role_tenant" => "SET LOCAL ROLE craftelist_role_tenant",
+        "craftelist_role_customer" => "SET LOCAL ROLE craftelist_role_customer",
+        "craftelist_role_public" => "SET LOCAL ROLE craftelist_role_public",
+        "craftelist_role_webhook" => "SET LOCAL ROLE craftelist_role_webhook",
+        "craftelist_role_worker" => "SET LOCAL ROLE craftelist_role_worker",
+        "craftelist_role_auth" => "SET LOCAL ROLE craftelist_role_auth",
+        "craftelist_role_superadmin" => "SET LOCAL ROLE craftelist_role_superadmin",
+        _ => {
+            return Err(crate::error::AppError::Internal(
+                "invalid db role".to_owned(),
+            ))
+        }
+    };
+    sqlx::query(sql).execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn set_local_cfg(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    value: &str,
+) -> AppResult<()> {
+    sqlx::query("SELECT set_config($1, $2, true)")
+        .bind(key)
+        .bind(value)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub async fn with_tenant_tx<T, F, Fut>(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    f: F,
+) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_tenant").await?;
+    set_local_cfg(&mut tx, "app.current_tenant_id", &tenant_id.to_string()).await?;
+    set_local_cfg(&mut tx, "app.current_user_id", &user_id.to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_customer_tx<T, F, Fut>(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+    f: F,
+) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_customer").await?;
+    set_local_cfg(&mut tx, "app.current_tenant_id", &tenant_id.to_string()).await?;
+    set_local_cfg(&mut tx, "app.current_customer_id", &customer_id.to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_public_tx<T, F, Fut>(pool: &PgPool, tenant_id: Option<Uuid>, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_public").await?;
+    if let Some(tid) = tenant_id {
+        set_local_cfg(&mut tx, "app.current_tenant_id", &tid.to_string()).await?;
+    }
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_webhook_lookup_tx<T, F, Fut>(pool: &PgPool, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_webhook").await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_worker_tx<T, F, Fut>(pool: &PgPool, tenant_id: Option<Uuid>, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_worker").await?;
+    if let Some(tid) = tenant_id {
+        set_local_cfg(&mut tx, "app.current_tenant_id", &tid.to_string()).await?;
+    }
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_auth_tx<T, F, Fut>(pool: &PgPool, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_auth").await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_superadmin_tx<T, F, Fut>(pool: &PgPool, admin_id: Uuid, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_superadmin").await?;
+    set_local_cfg(&mut tx, "app.current_user_id", &admin_id.to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
