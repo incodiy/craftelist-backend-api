@@ -1,0 +1,74 @@
+name: CI — craftelist-backend-api
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CRAFTELIST_CORE_REPO: ${{ vars.CRAFTELIST_CORE_REPO || 'incodiy/craftelist-core' }}
+  CRAFTELIST_CORE_REF: ${{ vars.CRAFTELIST_CORE_REF || 'main' }}
+
+jobs:
+  rust-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout craftelist-backend-api
+        uses: actions/checkout@v4
+        with:
+          path: craftelist-backend-api
+
+      - name: Checkout sibling craftelist-core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRAFTELIST_CORE_REPO }}
+          ref: ${{ env.CRAFTELIST_CORE_REF }}
+          path: craftelist-core
+
+      - name: Install Rust 1.90 toolchain
+        uses: dtolnay/rust-toolchain@1.90
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        working-directory: craftelist-backend-api
+        run: cargo fmt --check
+
+      - name: Clippy strict check
+        working-directory: craftelist-backend-api
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests (locked)
+        working-directory: craftelist-backend-api
+        run: cargo test --locked
+        # Note: Enable `cargo sqlx prepare --check` once compile-time SQLx macros land in Task 5a.
+
+  migrations-and-openapi:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ${{ vars.CI_POSTGRES_USER || 'craftelist_migrator' }}
+          POSTGRES_PASSWORD: ${{ secrets.CI_POSTGRES_PASSWORD || 'ci_ephemeral_only' }}
+          POSTGRES_DB: ${{ vars.CI_POSTGRES_DB || 'craftelist_ci' }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U craftelist_migrator -d craftelist_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout craftelist-backend-api
+        uses: actions/checkout@v4
+
+      - name: Verify OpenAPI YAML exists and is non-empty
+        run: |
+          test -s openapi.yaml
+          grep -q "^openapi: 3.1" openapi.yaml
+
+      - name: Verify migrations directory present
+        run: |
+          ls -1 migrations/*.up.sql migrations/*.down.sql
