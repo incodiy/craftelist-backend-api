@@ -1,6 +1,9 @@
 pub mod auth_service;
 pub mod auto_seed;
+pub mod billing_service;
 pub mod import_service;
 pub mod master_service;
 pub mod member_service;
+pub mod payment_gateway_service;
+pub mod quota_guard;
 pub mod tenant_service;
