@@ -1,0 +1,130 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Debug, Deserialize)]
+pub struct ListOrdersQuery {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+    pub outlet_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub order_type: Option<String>,
+    pub pickup_date: Option<NaiveDate>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct OrderItemInput {
+    pub product_variant_id: Uuid,
+    pub qty: String,
+    #[serde(default)]
+    pub modifier_ids: Vec<Uuid>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateOrderRequest {
+    pub client_order_id: Option<Uuid>,
+    pub outlet_id: Uuid,
+    pub cashier_shift_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
+    pub channel: String,
+    pub order_type: String,
+    pub fulfillment_type: String,
+    pub pickup_date: Option<NaiveDate>,
+    pub delivery_address: Option<String>,
+    pub notes: Option<String>,
+    pub items: Vec<OrderItemInput>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderItemModifierDto {
+    pub id: Uuid,
+    pub product_modifier_id: Uuid,
+    pub modifier_name: String,
+    pub price_delta: String,
+    pub stock_deducted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderItemDto {
+    pub id: Uuid,
+    pub product_variant_id: Uuid,
+    pub sku_snapshot: String,
+    pub name_snapshot: String,
+    pub qty: String,
+    pub po_quota_weight_snapshot: i32,
+    pub unit_price_snapshot: String,
+    pub line_total: String,
+    pub notes: Option<String>,
+    pub modifiers: Vec<OrderItemModifierDto>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderPaymentDto {
+    pub id: Uuid,
+    pub payment_method_id: Uuid,
+    pub payment_kind: String,
+    pub verification_status: String,
+    pub amount: String,
+    pub proof_asset_id: Option<Uuid>,
+    pub paid_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderDto {
+    pub id: Uuid,
+    pub order_no: String,
+    pub outlet_id: Uuid,
+    pub cashier_shift_id: Option<Uuid>,
+    pub channel: String,
+    pub order_type: String,
+    pub fulfillment_type: String,
+    pub status: String,
+    pub pickup_date: Option<NaiveDate>,
+    pub reservation_expires_at: Option<DateTime<Utc>>,
+    pub subtotal_amount: String,
+    pub tax_amount: String,
+    pub service_charge_amount: String,
+    pub total_amount: String,
+    pub paid_amount: String,
+    pub balance_due: String,
+    pub deposit_liability_amount: String,
+    pub total_direct_cogs_snapshot: String,
+    pub void_reason_kind: Option<String>,
+    pub offline_stock_conflict: bool,
+    pub notes: Option<String>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<OrderItemDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub payments: Vec<OrderPaymentDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddOrderPaymentRequest {
+    pub payment_method_id: Uuid,
+    pub payment_kind: String,
+    pub amount: String,
+    pub proof_asset_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyPaymentRequest {
+    pub decision: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct TransitionOrderStatusRequest {
+    pub target_status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VoidOrRefundOrderRequest {
+    pub action: String,
+    pub void_reason_kind: String,
+    pub refund_amount: Option<String>,
+    pub reason: String,
+}

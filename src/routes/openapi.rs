@@ -16,6 +16,12 @@ use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, War
 use crate::routes::modifier_routes::{
     ModifierDto, ModifierGroupDto, UpsertModifierGroupRequest, UpsertModifierRequest,
 };
+use crate::routes::order_dto::{
+    AddOrderPaymentRequest, CreateOrderRequest, OrderDto, OrderItemDto, OrderItemInput,
+    OrderItemModifierDto, OrderPaymentDto, TransitionOrderStatusRequest, VerifyPaymentRequest,
+    VoidOrRefundOrderRequest,
+};
+use crate::routes::po_quota_routes::{PoQuotaDto, UpsertPoQuotaRequest};
 use crate::routes::production_dto::{
     BatchStockCheckDto, BatchStockItemDto, CompleteProductionBatchRequest,
     CreateProductionBatchRequest, LinkedOrderInput, ProductionBatchDto,
@@ -27,6 +33,7 @@ use crate::routes::purchase_routes::{
 use crate::routes::recipe_dto::{
     CloneRecipeRequest, RecipeDto, RecipeIngredientDto, UpsertRecipeRequest,
 };
+use crate::routes::shift_routes::{CashierShiftDto, CloseShiftRequest, OpenShiftRequest};
 use crate::routes::{auth, health, media};
 use crate::services::alerts_service::{InventoryAlertItemDto, InventoryAlertsDto};
 use crate::services::auth_service::{
@@ -132,7 +139,22 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         BatchStockItemDto,
         BatchStockCheckDto,
         MaterialShortageItemDto,
-        MaterialShortageDto
+        MaterialShortageDto,
+        OpenShiftRequest,
+        CloseShiftRequest,
+        CashierShiftDto,
+        UpsertPoQuotaRequest,
+        PoQuotaDto,
+        OrderItemInput,
+        CreateOrderRequest,
+        OrderItemModifierDto,
+        OrderItemDto,
+        OrderPaymentDto,
+        OrderDto,
+        AddOrderPaymentRequest,
+        VerifyPaymentRequest,
+        TransitionOrderStatusRequest,
+        VoidOrRefundOrderRequest
     ))
 )]
 pub struct ApiDoc;

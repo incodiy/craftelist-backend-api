@@ -6,6 +6,8 @@ pub mod import_service;
 pub mod inventory_fefo_service;
 pub mod master_service;
 pub mod member_service;
+pub mod order_lines_service;
+pub mod order_service;
 pub mod payment_gateway_service;
 pub mod quota_guard;
 pub mod recipe_hpp_service;

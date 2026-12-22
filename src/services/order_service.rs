@@ -1,0 +1,308 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use craftelist_core::{round_scale4, OrderStatus};
+use rust_decimal::Decimal;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::routes::order_dto::{OrderDto, OrderItemDto, OrderItemModifierDto, OrderPaymentDto};
+use crate::services::recipe_hpp_types::map_db_err;
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct OrderHeaderRow {
+    pub id: Uuid,
+    pub order_no: String,
+    pub outlet_id: Uuid,
+    pub cashier_shift_id: Option<Uuid>,
+    pub channel: String,
+    pub order_type: String,
+    pub fulfillment_type: String,
+    pub status: String,
+    pub pickup_date: Option<NaiveDate>,
+    pub reservation_expires_at: Option<DateTime<Utc>>,
+    pub subtotal_amount: Decimal,
+    pub tax_amount: Decimal,
+    pub service_charge_amount: Decimal,
+    pub total_amount: Decimal,
+    pub paid_amount: Decimal,
+    pub deposit_liability_amount: Decimal,
+    pub total_direct_cogs_snapshot: Decimal,
+    pub void_reason_kind: Option<String>,
+    pub offline_stock_conflict: bool,
+    pub notes: Option<String>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
+    let balance = (r.total_amount - r.paid_amount).max(Decimal::ZERO);
+    OrderDto {
+        id: r.id,
+        order_no: r.order_no,
+        outlet_id: r.outlet_id,
+        cashier_shift_id: r.cashier_shift_id,
+        channel: r.channel,
+        order_type: r.order_type,
+        fulfillment_type: r.fulfillment_type,
+        status: r.status,
+        pickup_date: r.pickup_date,
+        reservation_expires_at: r.reservation_expires_at,
+        subtotal_amount: round_scale4(r.subtotal_amount).to_string(),
+        tax_amount: round_scale4(r.tax_amount).to_string(),
+        service_charge_amount: round_scale4(r.service_charge_amount).to_string(),
+        total_amount: round_scale4(r.total_amount).to_string(),
+        paid_amount: round_scale4(r.paid_amount).to_string(),
+        balance_due: round_scale4(balance).to_string(),
+        deposit_liability_amount: round_scale4(r.deposit_liability_amount).to_string(),
+        total_direct_cogs_snapshot: round_scale4(r.total_direct_cogs_snapshot).to_string(),
+        void_reason_kind: r.void_reason_kind,
+        offline_stock_conflict: r.offline_stock_conflict,
+        notes: r.notes,
+        completed_at: r.completed_at,
+        created_at: r.created_at,
+        items: Vec::new(),
+        payments: Vec::new(),
+    }
+}
+
+pub fn generate_order_no(prefix: &str, id: Uuid) -> String {
+    let hex = id.simple().to_string();
+    let tail = &hex[hex.len() - 8..].to_ascii_uppercase();
+    format!("{prefix}-{}-{tail}", Utc::now().format("%Y%m%d"))
+}
+
+pub fn parse_order_status(raw: &str) -> AppResult<OrderStatus> {
+    match raw {
+        "PENDING_PAYMENT" => Ok(OrderStatus::AwaitingPayment),
+        "AWAITING_VERIFICATION" => Ok(OrderStatus::AwaitingVerification),
+        "CONFIRMED" => Ok(OrderStatus::Confirmed),
+        "IN_PRODUCTION" => Ok(OrderStatus::InProduction),
+        "READY" => Ok(OrderStatus::Ready),
+        "COMPLETED" => Ok(OrderStatus::Completed),
+        "EXPIRED" => Ok(OrderStatus::Expired),
+        "VOIDED" => Ok(OrderStatus::Voided),
+        "REFUNDED" => Ok(OrderStatus::Refunded),
+        other => Err(AppError::Conflict(format!(
+            "Status pesanan tidak dikenal: '{other}'"
+        ))),
+    }
+}
+
+pub async fn load_order_detail_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    order_id: Uuid,
+) -> AppResult<OrderDto> {
+    let row: Option<OrderHeaderRow> = sqlx::query_as(
+        "SELECT id, order_no, outlet_id, cashier_shift_id, channel::text AS channel, \
+                order_type::text AS order_type, fulfillment_type::text AS fulfillment_type, \
+                status::text AS status, pickup_date, reservation_expires_at, \
+                subtotal_amount, tax_amount, service_charge_amount, total_amount, paid_amount, \
+                deposit_liability_amount, total_direct_cogs_snapshot, \
+                void_reason_kind::text AS void_reason_kind, offline_stock_conflict, notes, \
+                completed_at, created_at \
+         FROM orders WHERE id=$1 AND tenant_id=$2",
+    )
+    .bind(order_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let Some(header) = row else {
+        return Err(AppError::NotFound("Pesanan tidak ditemukan".to_owned()));
+    };
+    let mut dto = map_order_header(header);
+
+    type ItemRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Decimal,
+        i32,
+        Decimal,
+        Decimal,
+        Option<String>,
+    );
+    let items: Vec<ItemRow> = sqlx::query_as(
+        "SELECT id, product_variant_id, sku_snapshot, name_snapshot, qty, \
+                po_quota_weight_snapshot, unit_price_snapshot, line_total, notes \
+         FROM order_items WHERE tenant_id=$1 AND order_id=$2 ORDER BY created_at ASC",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let mut out_items = Vec::with_capacity(items.len());
+    for it in items {
+        type ModRow = (Uuid, Uuid, String, Decimal, Option<DateTime<Utc>>);
+        let mods: Vec<ModRow> = sqlx::query_as(
+            "SELECT id, product_modifier_id, modifier_name_snapshot, price_delta_snapshot, \
+                    stock_deducted_at \
+             FROM order_item_modifiers \
+             WHERE tenant_id=$1 AND order_item_id=$2 ORDER BY created_at ASC",
+        )
+        .bind(tenant_id)
+        .bind(it.0)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+
+        out_items.push(OrderItemDto {
+            id: it.0,
+            product_variant_id: it.1,
+            sku_snapshot: it.2,
+            name_snapshot: it.3,
+            qty: round_scale4(it.4).to_string(),
+            po_quota_weight_snapshot: it.5,
+            unit_price_snapshot: round_scale4(it.6).to_string(),
+            line_total: round_scale4(it.7).to_string(),
+            notes: it.8,
+            modifiers: mods
+                .into_iter()
+                .map(|m| OrderItemModifierDto {
+                    id: m.0,
+                    product_modifier_id: m.1,
+                    modifier_name: m.2,
+                    price_delta: round_scale4(m.3).to_string(),
+                    stock_deducted_at: m.4,
+                })
+                .collect(),
+        });
+    }
+    dto.items = out_items;
+
+    type PayRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Decimal,
+        Option<Uuid>,
+        DateTime<Utc>,
+    );
+    let pays: Vec<PayRow> = sqlx::query_as(
+        "SELECT id, payment_method_id, payment_kind::text, verification_status::text, \
+                amount, proof_asset_id, paid_at \
+         FROM order_payments WHERE tenant_id=$1 AND order_id=$2 ORDER BY paid_at ASC",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    dto.payments = pays
+        .into_iter()
+        .map(|p| OrderPaymentDto {
+            id: p.0,
+            payment_method_id: p.1,
+            payment_kind: p.2,
+            verification_status: p.3,
+            amount: round_scale4(p.4).to_string(),
+            proof_asset_id: p.5,
+            paid_at: p.6,
+        })
+        .collect();
+
+    Ok(dto)
+}
+
+/// Converts reserved PO quota into confirmed quota when payment is verified/settled.
+pub async fn confirm_po_quota_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    pickup_date: Option<NaiveDate>,
+    order_id: Uuid,
+) -> AppResult<()> {
+    let Some(target_date) = pickup_date else {
+        return Ok(());
+    };
+    let (total_weight,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(qty * po_quota_weight_snapshot), 0)::bigint \
+         FROM order_items WHERE tenant_id=$1 AND order_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let w = total_weight.max(0) as i32;
+    if w == 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE po_daily_quotas \
+         SET quota_reserved = GREATEST(quota_reserved - $4, 0), \
+             quota_confirmed = quota_confirmed + $4, \
+             updated_at = NOW() \
+         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(target_date)
+    .bind(w)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(())
+}
+
+/// Releases reserved or confirmed PO quota upon cancellation/expiry (`SP-11`).
+pub async fn release_po_quota_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    pickup_date: Option<NaiveDate>,
+    order_id: Uuid,
+    was_confirmed: bool,
+) -> AppResult<()> {
+    let Some(target_date) = pickup_date else {
+        return Ok(());
+    };
+    let (total_weight,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(qty * po_quota_weight_snapshot), 0)::bigint \
+         FROM order_items WHERE tenant_id=$1 AND order_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let w = total_weight.max(0) as i32;
+    if w == 0 {
+        return Ok(());
+    }
+    if was_confirmed {
+        sqlx::query(
+            "UPDATE po_daily_quotas \
+             SET quota_confirmed = GREATEST(quota_confirmed - $4, 0), updated_at = NOW() \
+             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+        )
+        .bind(tenant_id)
+        .bind(outlet_id)
+        .bind(target_date)
+        .bind(w)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    } else {
+        sqlx::query(
+            "UPDATE po_daily_quotas \
+             SET quota_reserved = GREATEST(quota_reserved - $4, 0), updated_at = NOW() \
+             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+        )
+        .bind(tenant_id)
+        .bind(outlet_id)
+        .bind(target_date)
+        .bind(w)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    }
+    Ok(())
+}

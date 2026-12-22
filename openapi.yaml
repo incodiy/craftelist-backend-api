@@ -2293,7 +2293,7 @@ components:
     PoQuotaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PoQuotaDto' } } }
     PoQuotaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoQuotaDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    OrderItemInput: { type: object, required: [product_variant_id, qty], properties: { product_variant_id: { type: string, format: uuid }, qty: { $ref: '#/components/schemas/DecimalString' }, modifier_ids: { type: array, items: { type: string, format: uuid } } } }
+    OrderItemInput: { type: object, required: [product_variant_id, qty], properties: { product_variant_id: { type: string, format: uuid }, qty: { $ref: '#/components/schemas/DecimalString' }, modifier_ids: { type: array, items: { type: string, format: uuid } }, notes: { type: string } } }
     CreateOrderRequest:
       type: object
       required: [outlet_id, channel, order_type, fulfillment_type, items]

@@ -15,7 +15,7 @@ use crate::AppState;
 
 type SupplierRow = (Uuid, String, String, Option<String>, i32);
 type WasteReasonRow = (Uuid, String, String, bool, bool);
-type PaymentMethodRow = (Uuid, String, String, String, bool, bool);
+type PaymentMethodRow = (Uuid, String, String, String, bool, bool, bool);
 type ExpenseCategoryRow = (Uuid, String, String, String);
 
 // 6. Suppliers
@@ -262,6 +262,7 @@ pub struct PaymentMethodDto {
     pub name: String,
     pub channel_type: String,
     pub is_offline_allowed: bool,
+    pub requires_manual_verification: bool,
     pub is_active: bool,
 }
 #[derive(Debug, Deserialize, ToSchema)]
@@ -270,6 +271,7 @@ pub struct UpsertPaymentMethodRequest {
     pub name: String,
     pub channel_type: String,
     pub is_offline_allowed: Option<bool>,
+    pub requires_manual_verification: Option<bool>,
     pub is_active: Option<bool>,
 }
 
@@ -281,19 +283,12 @@ pub async fn list_payment_methods(
     let (p, pp, off) = normalize_pagination(&q);
     let (rows, tot): (Vec<PaymentMethodRow>, i64) = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM payment_methods WHERE tenant_id = $1 AND deleted_at IS NULL").bind(ctx.tenant_id).fetch_one(&mut *tx).await?;
-        let rows = sqlx::query_as("SELECT id, code, name, channel_type::text, is_offline_allowed, is_active FROM payment_methods WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT $2 OFFSET $3").bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query_as("SELECT id, code, name, channel_type::text, is_offline_allowed, requires_manual_verification, is_active FROM payment_methods WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT $2 OFFSET $3").bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(
         rows.into_iter()
-            .map(|r| PaymentMethodDto {
-                id: r.0,
-                code: r.1,
-                name: r.2,
-                channel_type: r.3,
-                is_offline_allowed: r.4,
-                is_active: r.5,
-            })
+            .map(|r| PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 })
             .collect(),
         page_meta(p, pp, tot),
         "Daftar metode bayar",
@@ -306,27 +301,21 @@ pub async fn create_payment_method(
     Json(req): Json<UpsertPaymentMethodRequest>,
 ) -> AppResult<Json<ApiEnvelope<PaymentMethodDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let (code, name, ch, off, act, id) = (
+    let (code, name, ch, off, man, act, id) = (
         non_empty("code", &req.code)?,
         non_empty("name", &req.name)?,
         req.channel_type.trim().to_uppercase(),
         req.is_offline_allowed.unwrap_or(false),
+        req.requires_manual_verification.unwrap_or(false),
         req.is_active.unwrap_or(true),
         Uuid::now_v7(),
     );
     let r: PaymentMethodRow = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("INSERT INTO payment_methods (id, tenant_id, code, name, channel_type, is_offline_allowed, is_active) VALUES ($1,$2,$3,$4,$5::payment_channel_type,$6,$7) RETURNING id, code, name, channel_type::text, is_offline_allowed, is_active").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(&ch).bind(off).bind(act).fetch_one(&mut *tx).await?;
+        let row = sqlx::query_as("INSERT INTO payment_methods (id, tenant_id, code, name, channel_type, is_offline_allowed, requires_manual_verification, is_active) VALUES ($1,$2,$3,$4,$5::payment_channel_type,$6,$7,$8) RETURNING id, code, name, channel_type::text, is_offline_allowed, requires_manual_verification, is_active").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(&ch).bind(off).bind(man).bind(act).fetch_one(&mut *tx).await?;
         Ok((row, tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok(
-        PaymentMethodDto {
-            id: r.0,
-            code: r.1,
-            name: r.2,
-            channel_type: r.3,
-            is_offline_allowed: r.4,
-            is_active: r.5,
-        },
+        PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 },
         "Metode bayar dibuat",
     )))
 }
@@ -338,27 +327,21 @@ pub async fn update_payment_method(
     Json(req): Json<UpsertPaymentMethodRequest>,
 ) -> AppResult<Json<ApiEnvelope<PaymentMethodDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let (code, name, ch, off, act) = (
+    let (code, name, ch, off, man, act) = (
         non_empty("code", &req.code)?,
         non_empty("name", &req.name)?,
         req.channel_type.trim().to_uppercase(),
         req.is_offline_allowed.unwrap_or(false),
+        req.requires_manual_verification.unwrap_or(false),
         req.is_active.unwrap_or(true),
     );
     let r: Option<PaymentMethodRow> = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("UPDATE payment_methods SET code=$3, name=$4, channel_type=$5::payment_channel_type, is_offline_allowed=$6, is_active=$7, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, code, name, channel_type::text, is_offline_allowed, is_active").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(&ch).bind(off).bind(act).fetch_optional(&mut *tx).await?;
+        let row = sqlx::query_as("UPDATE payment_methods SET code=$3, name=$4, channel_type=$5::payment_channel_type, is_offline_allowed=$6, requires_manual_verification=$7, is_active=$8, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, code, name, channel_type::text, is_offline_allowed, requires_manual_verification, is_active").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(&ch).bind(off).bind(man).bind(act).fetch_optional(&mut *tx).await?;
         Ok((row, tx))
     }).await?;
     let r = r.ok_or_else(|| AppError::NotFound("Metode bayar tidak ditemukan".to_owned()))?;
     Ok(Json(ApiEnvelope::ok(
-        PaymentMethodDto {
-            id: r.0,
-            code: r.1,
-            name: r.2,
-            channel_type: r.3,
-            is_offline_allowed: r.4,
-            is_active: r.5,
-        },
+        PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 },
         "Metode bayar diperbarui",
     )))
 }

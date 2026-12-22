@@ -23,8 +23,9 @@ use crate::routes::{
     admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, health,
     import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
-    payment_gateway_routes, privacy_routes, production_routes, production_shortage_routes,
-    purchase_routes, recipe_routes, tenant_routes, webhook_routes,
+    order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
+    privacy_routes, production_routes, production_shortage_routes, purchase_routes, recipe_routes,
+    shift_routes, tenant_routes, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -344,6 +345,38 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route(
             "/api/v1/production/batches/{batch_id}/complete",
             post(production_routes::complete_batch),
+        )
+        // Task 5e (F5): Cashier Shifts, Weighted PO Quotas, Web POS & Orders
+        .route("/api/v1/shifts", get(shift_routes::list_shifts))
+        .route("/api/v1/shifts/open", post(shift_routes::open_shift))
+        .route(
+            "/api/v1/shifts/{shift_id}/close",
+            post(shift_routes::close_shift),
+        )
+        .route(
+            "/api/v1/po-quotas",
+            get(po_quota_routes::list_po_quotas).put(po_quota_routes::upsert_po_quota),
+        )
+        .route(
+            "/api/v1/orders",
+            get(order_routes::list_orders).post(order_routes::create_order),
+        )
+        .route("/api/v1/orders/{order_id}", get(order_routes::get_order))
+        .route(
+            "/api/v1/orders/{order_id}/payments",
+            post(order_payment_routes::add_order_payment),
+        )
+        .route(
+            "/api/v1/orders/{order_id}/payments/{payment_id}/verify",
+            post(order_payment_routes::verify_order_payment),
+        )
+        .route(
+            "/api/v1/orders/{order_id}/status",
+            patch(order_routes::transition_order_status),
+        )
+        .route(
+            "/api/v1/orders/{order_id}/void-or-refund",
+            post(order_void_routes::void_or_refund_order),
         )
         .layer(TraceLayer::new_for_http())
         .layer(cors)

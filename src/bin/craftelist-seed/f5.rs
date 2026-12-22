@@ -1,0 +1,334 @@
+use chrono::{Duration, Utc};
+use rust_decimal::Decimal;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use craftelist_api::db::rls_tx::with_tenant_tx;
+use craftelist_api::error::{AppError, AppResult};
+
+use crate::f1_f2::SeedTenantContext;
+
+fn dec(val: &str) -> Decimal {
+    val.parse::<Decimal>().unwrap_or(Decimal::ZERO)
+}
+
+struct OrderSeed<'a> {
+    order_no: &'a str,
+    shift_id: Option<Uuid>,
+    order_type: &'a str,
+    status: &'a str,
+    pickup_offset_days: Option<i64>,
+    variant_sku: &'a str,
+    qty: &'a str,
+    paid_amount: &'a str,
+    deposit_liability: &'a str,
+    pm_code: &'a str,
+    payment_kind: &'a str,
+    verification_status: &'a str,
+}
+
+async fn ensure_order(
+    tx: &mut Transaction<'_, Postgres>,
+    tctx: &SeedTenantContext,
+    s: OrderSeed<'_>,
+) -> AppResult<()> {
+    let exists: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM orders WHERE tenant_id=$1 AND order_no=$2")
+            .bind(tctx.oven_tenant_id)
+            .bind(s.order_no)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_some() {
+        return Ok(());
+    }
+
+    let var: Option<(Uuid, String, Decimal, i32)> = sqlx::query_as(
+        "SELECT id, name, selling_price, po_quota_weight FROM product_variants \
+         WHERE tenant_id=$1 AND sku_code=$2 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(tctx.oven_tenant_id)
+    .bind(s.variant_sku)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((vid, vname, unit_price, quota_w)) = var else {
+        return Err(AppError::Internal(format!(
+            "seed variant missing: {}",
+            s.variant_sku
+        )));
+    };
+
+    let pm: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM payment_methods WHERE tenant_id=$1 AND code=$2 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(tctx.oven_tenant_id)
+    .bind(s.pm_code)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((pm_id,)) = pm else {
+        return Err(AppError::Internal(format!(
+            "seed payment method missing: {}",
+            s.pm_code
+        )));
+    };
+
+    let order_id = Uuid::now_v7();
+    let qty_dec = dec(s.qty);
+    let total = (unit_price * qty_dec).round_dp(4);
+    let paid = dec(s.paid_amount);
+    let dep = dec(s.deposit_liability);
+    let today = Utc::now().date_naive();
+    let pickup_date = s.pickup_offset_days.map(|d| today + Duration::days(d));
+    let completed = s.status == "COMPLETED";
+    let res_exp = if s.order_type == "PRE_ORDER" && s.status == "AWAITING_VERIFICATION" {
+        Some(Utc::now() + Duration::minutes(45))
+    } else {
+        None
+    };
+
+    sqlx::query(
+        "INSERT INTO orders \
+            (id, tenant_id, outlet_id, cashier_shift_id, order_no, channel, order_type, \
+             fulfillment_type, status, pickup_date, reservation_expires_at, \
+             subtotal_amount, total_amount, paid_amount, deposit_liability_amount, \
+             total_direct_cogs_snapshot, idempotency_key, completed_at) \
+         VALUES ($1,$2,$3,$4,$5,'WEB_POS'::order_channel,$6::order_type,\
+                 'PICKUP'::order_fulfillment_type,$7::order_status,$8,$9,$10,$10,$11,$12,\
+                 $13,$14,CASE WHEN $15 THEN NOW() ELSE NULL END)",
+    )
+    .bind(order_id)
+    .bind(tctx.oven_tenant_id)
+    .bind(tctx.out_pusat_id)
+    .bind(s.shift_id)
+    .bind(s.order_no)
+    .bind(s.order_type)
+    .bind(s.status)
+    .bind(pickup_date)
+    .bind(res_exp)
+    .bind(total)
+    .bind(paid)
+    .bind(dep)
+    .bind(dec("35027") * qty_dec)
+    .bind(format!("seed-{}", s.order_no.to_ascii_lowercase()))
+    .bind(completed)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO order_items \
+            (id, tenant_id, order_id, product_variant_id, sku_snapshot, name_snapshot, \
+             qty, po_quota_weight_snapshot, unit_price_snapshot, unit_direct_cogs_snapshot, \
+             line_total, notes) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,35027,$10,'Seed sample item')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tctx.oven_tenant_id)
+    .bind(order_id)
+    .bind(vid)
+    .bind(s.variant_sku)
+    .bind(&vname)
+    .bind(qty_dec)
+    .bind(quota_w)
+    .bind(unit_price)
+    .bind(total)
+    .execute(&mut **tx)
+    .await?;
+
+    let pay_amt = if paid > Decimal::ZERO {
+        paid
+    } else {
+        (total * dec("0.5")).round_dp(4)
+    };
+    sqlx::query(
+        "INSERT INTO order_payments \
+            (id, tenant_id, order_id, payment_method_id, payment_kind, verification_status, \
+             amount, idempotency_key, paid_at) \
+         VALUES ($1,$2,$3,$4,$5::order_payment_kind,$6::payment_verification_status,\
+                 $7,$8,NOW()) \
+         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tctx.oven_tenant_id)
+    .bind(order_id)
+    .bind(pm_id)
+    .bind(s.payment_kind)
+    .bind(s.verification_status)
+    .bind(pay_amt)
+    .bind(format!("seed-pay-{}", s.order_no.to_ascii_lowercase()))
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
+    let tctx_c = tctx.clone();
+    with_tenant_tx(
+        pool,
+        tctx.oven_tenant_id,
+        tctx.owner_id,
+        move |mut tx| async move {
+            let today = Utc::now().date_naive();
+
+            let closed_exists: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM cashier_shifts WHERE tenant_id=$1 AND device_id='SEED-SHIFT-CLOSED' LIMIT 1",
+            )
+            .bind(tctx_c.oven_tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let closed_id = if let Some((id,)) = closed_exists {
+                id
+            } else {
+                let id = Uuid::now_v7();
+                sqlx::query(
+                    "INSERT INTO cashier_shifts \
+                        (id, tenant_id, outlet_id, cashier_user_id, device_id, opened_at, \
+                         opening_cash, closed_at, expected_cash, actual_counted_cash, \
+                         cash_variance, status) \
+                     VALUES ($1,$2,$3,$4,'SEED-SHIFT-CLOSED',NOW() - INTERVAL '1 day',200000,\
+                             NOW() - INTERVAL '16 hours',255000,255000,0,'CLOSED'::cashier_shift_status)",
+                )
+                .bind(id)
+                .bind(tctx_c.oven_tenant_id)
+                .bind(tctx_c.out_pusat_id)
+                .bind(tctx_c.owner_id)
+                .execute(&mut *tx)
+                .await?;
+                id
+            };
+
+            let open_exists: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM cashier_shifts \
+                 WHERE tenant_id=$1 AND outlet_id=$2 AND cashier_user_id=$3 AND status='OPEN' LIMIT 1",
+            )
+            .bind(tctx_c.oven_tenant_id)
+            .bind(tctx_c.out_pusat_id)
+            .bind(tctx_c.owner_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let open_id = if let Some((id,)) = open_exists {
+                id
+            } else {
+                let id = Uuid::now_v7();
+                sqlx::query(
+                    "INSERT INTO cashier_shifts \
+                        (id, tenant_id, outlet_id, cashier_user_id, device_id, opened_at, \
+                         opening_cash, status) \
+                     VALUES ($1,$2,$3,$4,'SEED-SHIFT-OPEN',NOW(),300000,'OPEN'::cashier_shift_status)",
+                )
+                .bind(id)
+                .bind(tctx_c.oven_tenant_id)
+                .bind(tctx_c.out_pusat_id)
+                .bind(tctx_c.owner_id)
+                .execute(&mut *tx)
+                .await?;
+                id
+            };
+
+            for offset in 0..3_i64 {
+                let target = today + Duration::days(offset);
+                let reserved = if offset == 1 { 2 } else { 0 };
+                let confirmed = if offset == 1 {
+                    2
+                } else if offset == 2 {
+                    1
+                } else {
+                    0
+                };
+                sqlx::query(
+                    "INSERT INTO po_daily_quotas \
+                        (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed) \
+                     VALUES ($1,$2,$3,$4,40,$5,$6) \
+                     ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
+                )
+                .bind(Uuid::now_v7())
+                .bind(tctx_c.oven_tenant_id)
+                .bind(tctx_c.out_pusat_id)
+                .bind(target)
+                .bind(reserved)
+                .bind(confirmed)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            ensure_order(
+                &mut tx,
+                &tctx_c,
+                OrderSeed {
+                    order_no: "SEED-POS-001",
+                    shift_id: Some(closed_id),
+                    order_type: "WALK_IN",
+                    status: "COMPLETED",
+                    pickup_offset_days: None,
+                    variant_sku: "BCG-REG",
+                    qty: "1",
+                    paid_amount: "55000",
+                    deposit_liability: "0",
+                    pm_code: "TUNAI",
+                    payment_kind: "FULL",
+                    verification_status: "AUTO_VERIFIED",
+                },
+            )
+            .await?;
+            ensure_order(
+                &mut tx,
+                &tctx_c,
+                OrderSeed {
+                    order_no: "SEED-PO-ORD-001",
+                    shift_id: Some(open_id),
+                    order_type: "PRE_ORDER",
+                    status: "AWAITING_VERIFICATION",
+                    pickup_offset_days: Some(1),
+                    variant_sku: "RSK-06",
+                    qty: "2",
+                    paid_amount: "0",
+                    deposit_liability: "0",
+                    pm_code: "TRF-BCA",
+                    payment_kind: "DEPOSIT_DP",
+                    verification_status: "PENDING_MANUAL",
+                },
+            )
+            .await?;
+            ensure_order(
+                &mut tx,
+                &tctx_c,
+                OrderSeed {
+                    order_no: "SEED-PO-ORD-002",
+                    shift_id: Some(open_id),
+                    order_type: "PRE_ORDER",
+                    status: "CONFIRMED",
+                    pickup_offset_days: Some(1),
+                    variant_sku: "BCG-REG",
+                    qty: "2",
+                    paid_amount: "55000",
+                    deposit_liability: "55000",
+                    pm_code: "TUNAI",
+                    payment_kind: "DEPOSIT_DP",
+                    verification_status: "AUTO_VERIFIED",
+                },
+            )
+            .await?;
+            ensure_order(
+                &mut tx,
+                &tctx_c,
+                OrderSeed {
+                    order_no: "SEED-PO-ORD-003",
+                    shift_id: Some(open_id),
+                    order_type: "PRE_ORDER",
+                    status: "READY",
+                    pickup_offset_days: Some(2),
+                    variant_sku: "RSK-12",
+                    qty: "1",
+                    paid_amount: "35000",
+                    deposit_liability: "35000",
+                    pm_code: "QRIS",
+                    payment_kind: "DEPOSIT_DP",
+                    verification_status: "AUTO_VERIFIED",
+                },
+            )
+            .await?;
+
+            Ok(((), tx))
+        },
+    )
+    .await
+}
