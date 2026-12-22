@@ -31,6 +31,7 @@ use crate::routes::{auth, health, media};
 use crate::services::alerts_service::{InventoryAlertItemDto, InventoryAlertsDto};
 use crate::services::auth_service::{
     AuthUserDto, LoginRequest, RefreshRequest, RegisterRequest, RegisterResponse, TokenPair,
+    UserTenantMembershipDto,
 };
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
 use crate::services::import_service::ImportJobDto;
@@ -70,6 +71,7 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         RefreshRequest,
         TokenPair,
         AuthUserDto,
+        UserTenantMembershipDto,
         RegisterResponse,
         auth::MeResponse,
         media::PublicMediaUploadRequest,

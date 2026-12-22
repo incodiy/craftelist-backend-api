@@ -1587,16 +1587,22 @@ components:
             refresh_token: { type: string }
             expires_in_seconds: { type: integer }
             user_id: { type: string, format: uuid }
+    UserTenantMembershipDto:
+      type: object
+      required: [tenant_id, tenant_slug, business_name, role]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        tenant_slug: { type: string }
+        business_name: { type: string }
+        role: { type: string, enum: [OWNER, ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
     UserProfileDto:
       type: object
-      required: [id, full_name, platform_role, memberships]
+      required: [user_id, email, is_superadmin, memberships]
       properties:
-        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
         email: { type: string, format: email }
-        phone: { type: string }
-        full_name: { type: string }
-        platform_role: { type: string, enum: [SUPERADMIN, USER] }
-        memberships: { type: array, items: { $ref: '#/components/schemas/TenantMemberDto' } }
+        is_superadmin: { type: boolean }
+        memberships: { type: array, items: { $ref: '#/components/schemas/UserTenantMembershipDto' } }
     AuthMeEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/UserProfileDto' } } }
     PrivacyRequestDto:
       type: object

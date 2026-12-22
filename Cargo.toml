@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "craftelist-worker"
 path = "src/bin/craftelist-worker.rs"
 
+[[bin]]
+name = "craftelist-seed"
+path = "src/bin/craftelist-seed/main.rs"
+
 [dependencies]
 aes-gcm = "0.10"
 ammonia = "4"

@@ -4,7 +4,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::config::AppConfig;
-use crate::db::rls_tx::{with_auth_tx, with_tenant_tx};
+use crate::db::rls_tx::{with_auth_tx, with_auth_user_tx, with_tenant_tx};
 use crate::error::{AppError, AppResult};
 use crate::security::jwt::{generate_refresh_token, hash_refresh_token, issue_access_token};
 use crate::security::password::{hash_password, verify_password};
@@ -48,11 +48,54 @@ pub struct AuthUserDto {
     pub is_superadmin: bool,
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct UserTenantMembershipDto {
+    pub tenant_id: Uuid,
+    pub tenant_slug: String,
+    pub business_name: String,
+    pub role: String,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RegisterResponse {
     pub user: AuthUserDto,
     pub tenant_id: Uuid,
     pub tokens: TokenPair,
+}
+
+/// Lists active tenant memberships for an authenticated user via `craftelist_role_auth` RLS.
+pub async fn list_user_memberships(
+    state: &AppState,
+    user_id: Uuid,
+) -> AppResult<Vec<UserTenantMembershipDto>> {
+    let rows: Vec<(Uuid, String, String, String)> =
+        with_auth_user_tx(&state.pg, user_id, move |mut tx| async move {
+            let list = sqlx::query_as(
+                "SELECT tm.tenant_id, t.slug, t.business_name, tm.role::text \
+                 FROM tenant_memberships tm \
+                 JOIN tenants t ON t.id = tm.tenant_id \
+                 WHERE tm.user_id = $1 AND tm.is_active = TRUE \
+                   AND tm.deleted_at IS NULL AND t.deleted_at IS NULL \
+                 ORDER BY t.created_at ASC, tm.created_at ASC",
+            )
+            .bind(user_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            Ok((list, tx))
+        })
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(tenant_id, tenant_slug, business_name, role)| UserTenantMembershipDto {
+                tenant_id,
+                tenant_slug,
+                business_name,
+                role,
+            },
+        )
+        .collect())
 }
 
 pub async fn register(state: &AppState, req: RegisterRequest) -> AppResult<RegisterResponse> {

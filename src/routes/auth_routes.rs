@@ -9,6 +9,7 @@ use crate::middleware::auth::AuthUser;
 use crate::response::ApiEnvelope;
 use crate::services::auth_service::{
     self, LoginRequest, RefreshRequest, RegisterRequest, RegisterResponse, TokenPair,
+    UserTenantMembershipDto,
 };
 use crate::AppState;
 
@@ -17,6 +18,7 @@ pub struct MeResponse {
     pub user_id: uuid::Uuid,
     pub email: String,
     pub is_superadmin: bool,
+    pub memberships: Vec<UserTenantMembershipDto>,
 }
 
 #[utoipa::path(
@@ -83,13 +85,18 @@ pub async fn logout(
     path = "/api/v1/auth/me",
     responses((status = 200, description = "Current authenticated user"))
 )]
-pub async fn me(user: AuthUser) -> Json<ApiEnvelope<MeResponse>> {
-    Json(ApiEnvelope::ok(
+pub async fn me(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<ApiEnvelope<MeResponse>>> {
+    let memberships = auth_service::list_user_memberships(&state, user.user_id).await?;
+    Ok(Json(ApiEnvelope::ok(
         MeResponse {
             user_id: user.user_id,
             email: user.email,
             is_superadmin: user.is_superadmin,
+            memberships,
         },
         "Profil pengguna",
-    ))
+    )))
 }

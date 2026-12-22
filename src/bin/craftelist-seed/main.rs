@@ -1,0 +1,53 @@
+mod bootstrap;
+mod f1_f2;
+mod f1_f2_helpers;
+mod f3;
+mod f4;
+mod seed_config;
+
+use std::process::ExitCode;
+
+use sqlx::postgres::PgPoolOptions;
+
+use crate::seed_config::{SeedConfig, SeedMode};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("craftelist-seed failed: {err:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> craftelist_api::error::AppResult<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = SeedConfig::from_env_and_args(args)?;
+
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&cfg.database_url)
+        .await?;
+
+    let superadmin_id = bootstrap::run_bootstrap(&pool, &cfg).await?;
+    println!(
+        "bootstrap complete: superadmin_email={} plans=4",
+        cfg.superadmin_email
+    );
+
+    if cfg.mode == SeedMode::Dev {
+        let demo_pw = cfg.demo_password.as_deref().unwrap_or("");
+        let tctx = f1_f2::run_f1_f2(&pool, superadmin_id, demo_pw).await?;
+        let f3_ctx = f3::run_f3(&pool, &tctx).await?;
+        f4::run_f4(&pool, &tctx, &f3_ctx).await?;
+        println!(
+            "dev seed complete: tenants=[oven-ibu, roti-nusantara] items={} recipes={} po=3 batches=3",
+            f3_ctx.items.len(),
+            f3_ctx.recipes.len()
+        );
+    }
+
+    Ok(())
+}
