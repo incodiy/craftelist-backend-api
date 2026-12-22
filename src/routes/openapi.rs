@@ -22,6 +22,13 @@ use crate::routes::order_dto::{
     VoidOrRefundOrderRequest,
 };
 use crate::routes::po_quota_routes::{PoQuotaDto, UpsertPoQuotaRequest};
+use crate::routes::public_storefront_dto::{
+    CreatePublicOrderRequest, GuestPaymentProofRequest, GuestPaymentProofUploadUrlRequest,
+    GuestProofUploadUrlDto, PublicDeliveryZoneDto, PublicModifierDto, PublicModifierGroupDto,
+    PublicOrderCreatedDto, PublicOrderItemDto, PublicOrderPaymentDto, PublicOrderStatusDto,
+    PublicOutletDto, PublicPaymentMethodDto, PublicProductDto, PublicStorefrontDto,
+    PublicVariantDto,
+};
 use crate::routes::production_dto::{
     BatchStockCheckDto, BatchStockItemDto, CompleteProductionBatchRequest,
     CreateProductionBatchRequest, LinkedOrderInput, ProductionBatchDto,
@@ -154,7 +161,23 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         AddOrderPaymentRequest,
         VerifyPaymentRequest,
         TransitionOrderStatusRequest,
-        VoidOrRefundOrderRequest
+        VoidOrRefundOrderRequest,
+        PublicOutletDto,
+        PublicPaymentMethodDto,
+        PublicDeliveryZoneDto,
+        PublicStorefrontDto,
+        PublicModifierDto,
+        PublicModifierGroupDto,
+        PublicVariantDto,
+        PublicProductDto,
+        CreatePublicOrderRequest,
+        PublicOrderCreatedDto,
+        PublicOrderItemDto,
+        PublicOrderPaymentDto,
+        PublicOrderStatusDto,
+        GuestPaymentProofUploadUrlRequest,
+        GuestProofUploadUrlDto,
+        GuestPaymentProofRequest
     ))
 )]
 pub struct ApiDoc;

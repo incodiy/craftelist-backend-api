@@ -86,8 +86,27 @@ where
     let mut tx = pool.begin().await?;
     set_local_role(&mut tx, "craftelist_role_public").await?;
     if let Some(tid) = tenant_id {
-        set_local_cfg(&mut tx, "app.current_tenant_id", &tid.to_string()).await?;
+        set_local_cfg(&mut tx, "app.public_tenant_id", &tid.to_string()).await?;
     }
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
+pub async fn with_public_tracking_tx<T, F, Fut>(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    tracking_token_hash: &str,
+    f: F,
+) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_public").await?;
+    set_local_cfg(&mut tx, "app.public_tenant_id", &tenant_id.to_string()).await?;
+    set_local_cfg(&mut tx, "app.public_tracking_token_hash", tracking_token_hash).await?;
     let (val, tx) = f(tx).await?;
     tx.commit().await?;
     Ok(val)

@@ -24,8 +24,9 @@ use crate::routes::{
     import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
     order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
-    privacy_routes, production_routes, production_shortage_routes, purchase_routes, recipe_routes,
-    shift_routes, tenant_routes, webhook_routes,
+    privacy_routes, production_routes, production_shortage_routes, public_order_routes,
+    public_storefront_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes,
+    webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -377,6 +378,31 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route(
             "/api/v1/orders/{order_id}/void-or-refund",
             post(order_void_routes::void_or_refund_order),
+        )
+        // Task 5f (F6): PRD-F-11 Public Storefront Ruang A & PRD-F-12 Guest Proof Upload
+        .route(
+            "/api/v1/public/tenants/{slug}/storefront",
+            get(public_storefront_routes::get_public_storefront),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/products",
+            get(public_storefront_routes::list_public_products),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/orders",
+            post(public_order_routes::create_public_order),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/orders/{order_no}",
+            get(public_order_routes::track_public_order),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/orders/{order_no}/payment-proof/upload-url",
+            post(public_order_routes::request_guest_payment_proof_upload_url),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/orders/{order_no}/payment-proof",
+            post(public_order_routes::upload_guest_payment_proof),
         )
         .layer(TraceLayer::new_for_http())
         .layer(cors)

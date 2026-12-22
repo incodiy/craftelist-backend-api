@@ -4,6 +4,7 @@ mod f1_f2_helpers;
 mod f3;
 mod f4;
 mod f5;
+mod f6;
 mod seed_config;
 
 use std::process::ExitCode;
@@ -44,8 +45,9 @@ async fn run() -> craftelist_api::error::AppResult<()> {
         let f3_ctx = f3::run_f3(&pool, &tctx).await?;
         f4::run_f4(&pool, &tctx, &f3_ctx).await?;
         f5::run_f5(&pool, &tctx).await?;
+        f6::run_f6(&pool, &tctx, demo_pw).await?;
         println!(
-            "dev seed complete: tenants=[oven-ibu, roti-nusantara] items={} recipes={} po=3 batches=3 shifts=2 orders=4",
+            "dev seed complete: tenants=[oven-ibu, roti-nusantara] items={} recipes={} po=3 batches=3 shifts=2 orders=5",
             f3_ctx.items.len(),
             f3_ctx.recipes.len()
         );

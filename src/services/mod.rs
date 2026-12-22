@@ -9,6 +9,7 @@ pub mod member_service;
 pub mod order_lines_service;
 pub mod order_service;
 pub mod payment_gateway_service;
+pub mod public_storefront_service;
 pub mod quota_guard;
 pub mod recipe_hpp_service;
 pub mod recipe_hpp_types;
