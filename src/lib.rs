@@ -21,9 +21,10 @@ use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
     admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, health,
-    import_routes, inventory_item_routes, master_extra_routes, master_misc_routes, master_routes,
-    media, member_routes, modifier_routes, openapi, payment_gateway_routes, privacy_routes,
-    recipe_routes, tenant_routes, webhook_routes,
+    import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
+    master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
+    payment_gateway_routes, privacy_routes, production_routes, production_shortage_routes,
+    purchase_routes, recipe_routes, tenant_routes, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -302,6 +303,47 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route(
             "/api/v1/recipes/{recipe_id}/simulate-hpp",
             post(recipe_routes::simulate_recipe_hpp),
+        )
+        // PRD-F-06, PRD-F-07 & PRD-F-15 (Wave 1): Purchasing, FEFO Lots, Production & Alerts
+        .route(
+            "/api/v1/purchases",
+            get(purchase_routes::list_purchases).post(purchase_routes::create_purchase),
+        )
+        .route(
+            "/api/v1/inventory/lots",
+            get(inventory_lot_routes::list_inventory_lots),
+        )
+        .route(
+            "/api/v1/inventory/lots/write-off",
+            post(inventory_lot_routes::write_off_inventory_lot),
+        )
+        .route(
+            "/api/v1/inventory/alerts",
+            get(inventory_lot_routes::get_inventory_alerts),
+        )
+        .route(
+            "/api/v1/production/material-shortages",
+            get(production_shortage_routes::get_material_shortages),
+        )
+        .route(
+            "/api/v1/production/batches",
+            get(production_routes::list_batches).post(production_routes::create_batch),
+        )
+        .route(
+            "/api/v1/production/batches/{batch_id}/check-stock",
+            get(production_routes::check_batch_stock),
+        )
+        .route(
+            "/api/v1/production/batches/{batch_id}/start",
+            post(production_routes::start_batch),
+        )
+        .route(
+            "/api/v1/production/batches/{batch_id}/cancel",
+            post(production_routes::cancel_batch),
+        )
+        .route(
+            "/api/v1/production/batches/{batch_id}/complete",
+            post(production_routes::complete_batch),
         )
         .layer(TraceLayer::new_for_http())
         .layer(cors)

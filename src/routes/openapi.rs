@@ -7,6 +7,7 @@ use crate::routes::catalog_routes::{
 };
 use crate::routes::catalog_variant_routes::{ProductVariantDto, UpsertProductVariantRequest};
 use crate::routes::inventory_item_routes::{InventoryItemDto, UpsertInventoryItemRequest};
+use crate::routes::inventory_lot_routes::{InventoryLotDto, LotWriteOffDto, LotWriteOffRequest};
 use crate::routes::master_extra_routes::{
     ExpenseCategoryDto, PaymentMethodDto, SupplierDto, WasteReasonDto,
 };
@@ -15,10 +16,19 @@ use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, War
 use crate::routes::modifier_routes::{
     ModifierDto, ModifierGroupDto, UpsertModifierGroupRequest, UpsertModifierRequest,
 };
+use crate::routes::production_dto::{
+    BatchStockCheckDto, BatchStockItemDto, CompleteProductionBatchRequest,
+    CreateProductionBatchRequest, LinkedOrderInput, ProductionBatchDto,
+};
+use crate::routes::production_shortage_routes::{MaterialShortageDto, MaterialShortageItemDto};
+use crate::routes::purchase_routes::{
+    CreatePurchaseRequest, PurchaseOrderDto, PurchaseOrderItemInput,
+};
 use crate::routes::recipe_dto::{
     CloneRecipeRequest, RecipeDto, RecipeIngredientDto, UpsertRecipeRequest,
 };
 use crate::routes::{auth, health, media};
+use crate::services::alerts_service::{InventoryAlertItemDto, InventoryAlertsDto};
 use crate::services::auth_service::{
     AuthUserDto, LoginRequest, RefreshRequest, RegisterRequest, RegisterResponse, TokenPair,
 };
@@ -104,7 +114,23 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         RecipeIngredientInput,
         HppSimulateInput,
         HppSimulationDto,
-        ExpandedLineDto
+        ExpandedLineDto,
+        PurchaseOrderItemInput,
+        CreatePurchaseRequest,
+        PurchaseOrderDto,
+        InventoryLotDto,
+        LotWriteOffRequest,
+        LotWriteOffDto,
+        InventoryAlertItemDto,
+        InventoryAlertsDto,
+        LinkedOrderInput,
+        CreateProductionBatchRequest,
+        CompleteProductionBatchRequest,
+        ProductionBatchDto,
+        BatchStockItemDto,
+        BatchStockCheckDto,
+        MaterialShortageItemDto,
+        MaterialShortageDto
     ))
 )]
 pub struct ApiDoc;
