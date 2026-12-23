@@ -3,6 +3,10 @@ use std::time::Duration;
 
 use craftelist_api::config::AppConfig;
 use craftelist_api::db::create_pg_pool;
+use craftelist_api::storage::s3::S3Signer;
+use craftelist_api::worker::jobs::{
+    process_privacy_exports, sweep_expired_reservations, transition_billing_grace,
+};
 use craftelist_api::worker::{acquire_lock, release_lock};
 use tracing_subscriber::EnvFilter;
 
@@ -22,19 +26,47 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::from_env()?;
-    let _pg = create_pg_pool(&config).await?;
+    let pg = create_pg_pool(&config).await?;
+    let s3 = S3Signer::from_config(&config);
     let redis_client = redis::Client::open(config.redis_url.as_str())?;
     let mut redis = redis_client.get_connection_manager().await?;
 
-    tracing::info!("craftelist-worker skeleton started");
-    let mut interval = tokio::time::interval(Duration::from_secs(30));
+    tracing::info!(
+        "craftelist-worker started (TTL sweeper 60s, billing grace 5m, privacy export 60s)"
+    );
+    let mut fast_interval = tokio::time::interval(Duration::from_secs(60));
+    let mut billing_interval = tokio::time::interval(Duration::from_secs(300));
 
     loop {
         tokio::select! {
-            _ = interval.tick() => {
-                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:heartbeat", 25).await? {
-                    tracing::debug!(lock_key = %guard.key, "worker tick lock acquired");
-                    let _ = release_lock(&mut redis, &guard).await?;
+            _ = fast_interval.tick() => {
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:ttl_sweeper", 50).await? {
+                    match sweep_expired_reservations(&pg).await {
+                        Ok(n) if n > 0 => tracing::info!(expired_orders = n, "TTL sweeper expired reservations"),
+                        Ok(_) => tracing::debug!("TTL sweeper tick ok (0 expired)"),
+                        Err(err) => tracing::error!(error = %err, "TTL sweeper failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
+                }
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:privacy_export", 50).await? {
+                    match process_privacy_exports(&pg, &s3).await {
+                        Ok(n) if n > 0 => tracing::info!(exports_done = n, "privacy export job completed"),
+                        Ok(_) => tracing::debug!("privacy export tick ok (0 pending)"),
+                        Err(err) => tracing::error!(error = %err, "privacy export job failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
+                }
+            }
+            _ = billing_interval.tick() => {
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:billing_grace", 120).await? {
+                    match transition_billing_grace(&pg).await {
+                        Ok((g, e)) if g > 0 || e > 0 => {
+                            tracing::info!(to_grace = g, to_expired = e, "billing grace job transitioned subscriptions");
+                        }
+                        Ok(_) => tracing::debug!("billing grace tick ok"),
+                        Err(err) => tracing::error!(error = %err, "billing grace job failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
                 }
             }
             _ = tokio::signal::ctrl_c() => {

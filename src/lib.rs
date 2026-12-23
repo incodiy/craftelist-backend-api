@@ -20,8 +20,8 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, health,
-    import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
+    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, finance_routes,
+    health, import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
     order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
     privacy_routes, production_routes, production_shortage_routes, public_order_routes,
@@ -404,6 +404,12 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             "/api/v1/public/tenants/{slug}/orders/{order_no}/payment-proof",
             post(public_order_routes::upload_guest_payment_proof),
         )
+        // Task 5g (F7): PRD-F-13 Cash Ledger (BISNIS/PRIBADI) & Dual-Costing P&L
+        .route(
+            "/api/v1/finance/cash-ledger",
+            get(finance_routes::list_cash_ledger).post(finance_routes::create_cash_ledger_entry),
+        )
+        .route("/api/v1/finance/pnl", get(finance_routes::get_pnl))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state);

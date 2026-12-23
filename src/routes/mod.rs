@@ -4,6 +4,7 @@ pub mod auth;
 pub mod billing_routes;
 pub mod catalog_routes;
 pub mod catalog_variant_routes;
+pub mod finance_routes;
 pub mod health;
 pub mod import_routes;
 pub mod inventory_item_routes;

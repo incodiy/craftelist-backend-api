@@ -1,3 +1,5 @@
+pub mod jobs;
+
 use redis::aio::ConnectionManager;
 use redis::Script;
 use uuid::Uuid;

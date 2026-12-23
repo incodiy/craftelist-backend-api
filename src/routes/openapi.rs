@@ -48,6 +48,9 @@ use crate::services::auth_service::{
     UserTenantMembershipDto,
 };
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
+use crate::services::finance_service::{
+    CashLedgerEntryDto, CreateCashLedgerRequest, ProfitAndLossDto,
+};
 use crate::services::import_service::ImportJobDto;
 use crate::services::member_service::{MemberDto, PrivacyRequestDto};
 use crate::services::payment_gateway_service::{
@@ -177,7 +180,10 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         PublicOrderStatusDto,
         GuestPaymentProofUploadUrlRequest,
         GuestProofUploadUrlDto,
-        GuestPaymentProofRequest
+        GuestPaymentProofRequest,
+        CashLedgerEntryDto,
+        CreateCashLedgerRequest,
+        ProfitAndLossDto
     ))
 )]
 pub struct ApiDoc;
