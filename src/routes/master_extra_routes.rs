@@ -275,6 +275,18 @@ pub struct UpsertPaymentMethodRequest {
     pub is_active: Option<bool>,
 }
 
+fn map_payment_method(r: PaymentMethodRow) -> PaymentMethodDto {
+    PaymentMethodDto {
+        id: r.0,
+        code: r.1,
+        name: r.2,
+        channel_type: r.3,
+        is_offline_allowed: r.4,
+        requires_manual_verification: r.5,
+        is_active: r.6,
+    }
+}
+
 pub async fn list_payment_methods(
     State(st): State<AppState>,
     ctx: TenantContext,
@@ -287,9 +299,7 @@ pub async fn list_payment_methods(
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(
-        rows.into_iter()
-            .map(|r| PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 })
-            .collect(),
+        rows.into_iter().map(map_payment_method).collect(),
         page_meta(p, pp, tot),
         "Daftar metode bayar",
     )))
@@ -315,7 +325,7 @@ pub async fn create_payment_method(
         Ok((row, tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok(
-        PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 },
+        map_payment_method(r),
         "Metode bayar dibuat",
     )))
 }
@@ -341,7 +351,7 @@ pub async fn update_payment_method(
     }).await?;
     let r = r.ok_or_else(|| AppError::NotFound("Metode bayar tidak ditemukan".to_owned()))?;
     Ok(Json(ApiEnvelope::ok(
-        PaymentMethodDto { id: r.0, code: r.1, name: r.2, channel_type: r.3, is_offline_allowed: r.4, requires_manual_verification: r.5, is_active: r.6 },
+        map_payment_method(r),
         "Metode bayar diperbarui",
     )))
 }

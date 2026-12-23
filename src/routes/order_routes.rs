@@ -3,7 +3,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{Duration, NaiveTime, Utc};
 use craftelist_core::{
-    round_scale4, validate_order_transition, OrderStatus, OrderTransitionContext,
+    compute_order_totals, validate_order_transition, OrderPricingInput, OrderStatus,
+    OrderTransitionContext,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -19,10 +20,12 @@ use crate::routes::order_dto::{
 };
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
-use crate::services::order_lines_service::{insert_order_items_in_tx, LineInsertCtx};
+use crate::services::order_lines_service::{
+    fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
+};
 use crate::services::order_service::{
     generate_order_no, load_order_detail_in_tx, map_order_header, parse_order_status,
-    OrderHeaderRow,
+    reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx, OrderHeaderRow,
 };
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
@@ -73,20 +76,23 @@ pub async fn list_orders(
             .map_err(map_db_err)?;
 
             let list: Vec<OrderHeaderRow> = sqlx::query_as(
-                "SELECT id, order_no, outlet_id, cashier_shift_id, channel::text AS channel, \
-                    order_type::text AS order_type, fulfillment_type::text AS fulfillment_type, \
-                    status::text AS status, pickup_date, reservation_expires_at, \
-                    subtotal_amount, tax_amount, service_charge_amount, total_amount, paid_amount, \
-                    deposit_liability_amount, total_direct_cogs_snapshot, \
-                    void_reason_kind::text AS void_reason_kind, offline_stock_conflict, notes, \
-                    completed_at, created_at \
-             FROM orders \
-             WHERE tenant_id=$1 \
-               AND ($2::uuid IS NULL OR outlet_id=$2) \
-               AND ($3::text IS NULL OR status::text=$3) \
-               AND ($4::text IS NULL OR order_type::text=$4) \
-               AND ($5::date IS NULL OR pickup_date=$5) \
-             ORDER BY created_at DESC \
+                "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
+                    o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
+                    o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
+                    o.subtotal_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
+                    o.total_amount, o.paid_amount, o.deposit_liability_amount, \
+                    o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
+                    tc.phone AS customer_phone, o.delivery_address, \
+                    o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
+                    o.completed_at, o.created_at \
+             FROM orders o \
+             LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
+             WHERE o.tenant_id=$1 \
+               AND ($2::uuid IS NULL OR o.outlet_id=$2) \
+               AND ($3::text IS NULL OR o.status::text=$3) \
+               AND ($4::text IS NULL OR o.order_type::text=$4) \
+               AND ($5::date IS NULL OR o.pickup_date=$5) \
+             ORDER BY o.created_at DESC \
              LIMIT $6 OFFSET $7",
             )
             .bind(t.tenant_id)
@@ -181,228 +187,214 @@ pub async fn create_order(
         .as_deref()
         .map(|s| ammonia::clean(s.trim()));
 
-    let dto = with_tenant_tx(&st.pg, t.tenant_id, t.user.user_id, move |mut tx| async move {
-        let existing: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM orders WHERE tenant_id=$1 AND idempotency_key=$2")
-                .bind(t.tenant_id)
-                .bind(&idem_key)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-        if let Some((eid,)) = existing {
-            let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, eid).await?;
-            return Ok((detail, tx));
-        }
+    let dto = with_tenant_tx(
+        &st.pg,
+        t.tenant_id,
+        t.user.user_id,
+        move |mut tx| async move {
+            let existing: Option<(Uuid,)> =
+                sqlx::query_as("SELECT id FROM orders WHERE tenant_id=$1 AND idempotency_key=$2")
+                    .bind(t.tenant_id)
+                    .bind(&idem_key)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+            if let Some((eid,)) = existing {
+                let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, eid).await?;
+                return Ok((detail, tx));
+            }
 
-        let outlet: Option<(bool, i32, Option<NaiveTime>, i32)> = sqlx::query_as(
-            "SELECT is_open, daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes \
+            let outlet: Option<(bool, i32, Option<NaiveTime>, i32)> = sqlx::query_as(
+                "SELECT is_open, daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes \
              FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
-        )
-        .bind(req.outlet_id)
-        .bind(t.tenant_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
-        let Some((_, default_quota, cutoff_time, ttl_minutes)) = outlet else {
-            return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
-        };
-
-        let mut resolved_shift_id = req.cashier_shift_id;
-        if channel == "WEB_POS" || order_type == "WALK_IN" {
-            let shift_row: Option<(Uuid,)> = if let Some(sid) = req.cashier_shift_id {
-                sqlx::query_as(
-                    "SELECT id FROM cashier_shifts \
-                     WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND status='OPEN'",
-                )
-                .bind(sid)
-                .bind(t.tenant_id)
-                .bind(req.outlet_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?
-            } else {
-                sqlx::query_as(
-                    "SELECT id FROM cashier_shifts \
-                     WHERE tenant_id=$1 AND outlet_id=$2 AND cashier_user_id=$3 AND status='OPEN'",
-                )
-                .bind(t.tenant_id)
-                .bind(req.outlet_id)
-                .bind(t.user.user_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?
+            )
+            .bind(req.outlet_id)
+            .bind(t.tenant_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let Some((_, default_quota, cutoff_time, ttl_minutes)) = outlet else {
+                return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
             };
-            let Some((sid,)) = shift_row else {
-                return Err(AppError::Conflict(
+
+            let mut resolved_shift_id = req.cashier_shift_id;
+            if channel == "WEB_POS" || order_type == "WALK_IN" {
+                let shift_row: Option<(Uuid,)> = if let Some(sid) = req.cashier_shift_id {
+                    sqlx::query_as(
+                        "SELECT id FROM cashier_shifts \
+                     WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND status='OPEN'",
+                    )
+                    .bind(sid)
+                    .bind(t.tenant_id)
+                    .bind(req.outlet_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?
+                } else {
+                    sqlx::query_as(
+                        "SELECT id FROM cashier_shifts \
+                     WHERE tenant_id=$1 AND outlet_id=$2 AND cashier_user_id=$3 AND status='OPEN'",
+                    )
+                    .bind(t.tenant_id)
+                    .bind(req.outlet_id)
+                    .bind(t.user.user_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?
+                };
+                let Some((sid,)) = shift_row else {
+                    return Err(AppError::Conflict(
                     "Shift kasir berstatus OPEN wajib dibuka terlebih dahulu sebelum transaksi POS"
                         .to_owned(),
                 ));
-            };
-            resolved_shift_id = Some(sid);
-        }
+                };
+                resolved_shift_id = Some(sid);
+            }
 
-        let (tax_enabled, tax_pct, svc_pct): (bool, Decimal, Decimal) = sqlx::query_as(
-            "SELECT tax_enabled, tax_rate_pct, service_charge_pct FROM tenants WHERE id=$1",
-        )
-        .bind(t.tenant_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
+            let (tax_enabled, tax_pct, svc_pct): (bool, Decimal, Decimal) = sqlx::query_as(
+                "SELECT tax_enabled, tax_rate_pct, service_charge_pct FROM tenants WHERE id=$1",
+            )
+            .bind(t.tenant_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
 
-        let today = Utc::now().date_naive();
-        if order_type == "PRE_ORDER" {
-            if let Some(pd) = req.pickup_date {
-                if pd < today {
-                    return Err(AppError::validation(
-                        "pickup_date",
-                        "Tanggal ambil PO tidak boleh di masa lalu",
-                    ));
-                }
-                if pd == today {
-                    if let Some(cutoff) = cutoff_time {
-                        if Utc::now().time() > cutoff {
-                            return Err(AppError::Conflict(
-                                "Slot Pre-Order hari ini sudah melewati jam cut-off (SP-11)"
-                                    .to_owned(),
-                            ));
+            let (local_today, local_now_time) =
+                tenant_local_now_in_tx(&mut tx, t.tenant_id).await?;
+            let today = local_today;
+            if order_type == "PRE_ORDER" {
+                if let Some(pd) = req.pickup_date {
+                    if pd < local_today {
+                        return Err(AppError::validation(
+                            "pickup_date",
+                            "Tanggal ambil PO tidak boleh di masa lalu",
+                        ));
+                    }
+                    if pd == local_today {
+                        if let Some(cutoff) = cutoff_time {
+                            if local_now_time > cutoff {
+                                return Err(AppError::Conflict(
+                                    "Slot Pre-Order hari ini sudah melewati jam cut-off (SP-11)"
+                                        .to_owned(),
+                                ));
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let order_no = generate_order_no(
-            if order_type == "PRE_ORDER" {
-                "PO"
-            } else {
-                "POS"
-            },
-            order_id,
-        );
-        let reservation_expires_at = if order_type == "PRE_ORDER" {
-            Some(Utc::now() + Duration::minutes(i64::from(ttl_minutes)))
-        } else {
-            None
-        };
+            let delivery_fee = resolve_delivery_fee_in_tx(
+                &mut tx,
+                t.tenant_id,
+                req.outlet_id,
+                &fulfillment,
+                req.delivery_zone_id,
+            )
+            .await?;
 
-        sqlx::query(
-            "INSERT INTO orders \
-                (id, tenant_id, outlet_id, cashier_shift_id, customer_id, delivery_address, \
-                 notes, order_no, channel, order_type, fulfillment_type, status, pickup_date, \
-                 reservation_expires_at, idempotency_key) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::order_channel,$10::order_type,\
-                     $11::order_fulfillment_type,'PENDING_PAYMENT'::order_status,$12,$13,$14)",
-        )
-        .bind(order_id)
-        .bind(t.tenant_id)
-        .bind(req.outlet_id)
-        .bind(resolved_shift_id)
-        .bind(req.customer_id)
-        .bind(&clean_addr)
-        .bind(&clean_notes)
-        .bind(&order_no)
-        .bind(&channel)
-        .bind(&order_type)
-        .bind(&fulfillment)
-        .bind(req.pickup_date)
-        .bind(reservation_expires_at)
-        .bind(&idem_key)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
-
-        let sum = insert_order_items_in_tx(
-            &mut tx,
-            LineInsertCtx {
-                tenant_id: t.tenant_id,
-                outlet_id: req.outlet_id,
-                user_id: t.user.user_id,
+            let order_no = generate_order_no(
+                if order_type == "PRE_ORDER" {
+                    "PO"
+                } else {
+                    "POS"
+                },
                 order_id,
-                order_type: &order_type,
-                idem_key: &idem_key,
-                today,
-            },
-            &req.items,
-        )
-        .await?;
+            );
+            let reservation_expires_at = if order_type == "PRE_ORDER" {
+                Some(Utc::now() + Duration::minutes(i64::from(ttl_minutes)))
+            } else {
+                None
+            };
 
-        if order_type == "PRE_ORDER" {
-            let pd = req
-                .pickup_date
-                .ok_or_else(|| AppError::validation("pickup_date", "Wajib diisi"))?;
             sqlx::query(
-                "INSERT INTO po_daily_quotas \
-                    (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed) \
-                 VALUES ($1,$2,$3,$4,$5,0,0) \
-                 ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
+                "INSERT INTO orders \
+                (id, tenant_id, outlet_id, cashier_shift_id, customer_id, delivery_zone_id, \
+                 delivery_address, notes, order_no, channel, order_type, fulfillment_type, \
+                 status, pickup_date, reservation_expires_at, idempotency_key) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::order_channel,$11::order_type,\
+                     $12::order_fulfillment_type,'PENDING_PAYMENT'::order_status,$13,$14,$15)",
             )
-            .bind(Uuid::now_v7())
+            .bind(order_id)
             .bind(t.tenant_id)
             .bind(req.outlet_id)
-            .bind(pd)
-            .bind(default_quota)
+            .bind(resolved_shift_id)
+            .bind(req.customer_id)
+            .bind(req.delivery_zone_id)
+            .bind(&clean_addr)
+            .bind(&clean_notes)
+            .bind(&order_no)
+            .bind(&channel)
+            .bind(&order_type)
+            .bind(&fulfillment)
+            .bind(req.pickup_date)
+            .bind(reservation_expires_at)
+            .bind(&idem_key)
             .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
 
-            let (qid, qlimit, qres, qconf): (Uuid, i32, i32, i32) = sqlx::query_as(
-                "SELECT id, quota_limit, quota_reserved, quota_confirmed \
-                 FROM po_daily_quotas \
-                 WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
+            let sum = insert_order_items_in_tx(
+                &mut tx,
+                LineInsertCtx {
+                    tenant_id: t.tenant_id,
+                    outlet_id: req.outlet_id,
+                    user_id: t.user.user_id,
+                    order_id,
+                    order_type: &order_type,
+                    idem_key: &idem_key,
+                    today,
+                },
+                &req.items,
             )
-            .bind(t.tenant_id)
-            .bind(req.outlet_id)
-            .bind(pd)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-            if qlimit > 0 && qres + qconf + sum.total_quota_weight > qlimit {
-                return Err(AppError::Conflict(format!(
-                    "Kuota harian PO penuh untuk tanggal {pd} (sisa {}, dibutuhkan {})",
-                    (qlimit - qres - qconf).max(0),
-                    sum.total_quota_weight
-                )));
+            .await?;
+
+            if order_type == "PRE_ORDER" {
+                let pd = req
+                    .pickup_date
+                    .ok_or_else(|| AppError::validation("pickup_date", "Wajib diisi"))?;
+                reserve_po_quota_in_tx(
+                    &mut tx,
+                    t.tenant_id,
+                    req.outlet_id,
+                    pd,
+                    default_quota,
+                    sum.total_quota_weight,
+                    None,
+                )
+                .await?;
             }
+
+            let pricing = compute_order_totals(OrderPricingInput {
+                subtotal: sum.subtotal,
+                delivery_fee,
+                tax_enabled,
+                tax_rate_pct: tax_pct,
+                service_charge_pct: svc_pct,
+            });
+
             sqlx::query(
-                "UPDATE po_daily_quotas SET quota_reserved = quota_reserved + $3, updated_at=NOW() \
-                 WHERE id=$1 AND tenant_id=$2",
+                "UPDATE orders \
+             SET subtotal_amount=$3, tax_amount=$4, service_charge_amount=$5, \
+                 delivery_fee_amount=$6, total_amount=$7, total_direct_cogs_snapshot=$8, \
+                 updated_at=NOW() \
+             WHERE id=$1 AND tenant_id=$2",
             )
-            .bind(qid)
+            .bind(order_id)
             .bind(t.tenant_id)
-            .bind(sum.total_quota_weight)
+            .bind(pricing.subtotal_amount)
+            .bind(pricing.tax_amount)
+            .bind(pricing.service_charge_amount)
+            .bind(pricing.delivery_fee_amount)
+            .bind(pricing.total_amount)
+            .bind(craftelist_core::round_scale4(sum.total_direct_cogs))
             .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
-        }
 
-        let tax_amount = if tax_enabled {
-            round_scale4(sum.subtotal * tax_pct / Decimal::from(100))
-        } else {
-            Decimal::ZERO
-        };
-        let svc_amount = round_scale4(sum.subtotal * svc_pct / Decimal::from(100));
-        let total_amount = round_scale4(sum.subtotal + tax_amount + svc_amount);
-
-        sqlx::query(
-            "UPDATE orders \
-             SET subtotal_amount=$3, tax_amount=$4, service_charge_amount=$5, \
-                 total_amount=$6, total_direct_cogs_snapshot=$7, updated_at=NOW() \
-             WHERE id=$1 AND tenant_id=$2",
-        )
-        .bind(order_id)
-        .bind(t.tenant_id)
-        .bind(sum.subtotal)
-        .bind(tax_amount)
-        .bind(svc_amount)
-        .bind(total_amount)
-        .bind(round_scale4(sum.total_direct_cogs))
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
-
-        let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
-        Ok((detail, tx))
-    })
+            let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
+            Ok((detail, tx))
+        },
+    )
     .await?;
 
     invalidate_alerts_cache(&st.redis, t.tenant_id, Some(req.outlet_id)).await;
@@ -427,8 +419,8 @@ pub async fn transition_order_status(
         t.tenant_id,
         t.user.user_id,
         move |mut tx| async move {
-            let locked: Option<(String, Decimal, Decimal)> = sqlx::query_as(
-                "SELECT status::text, total_amount, paid_amount FROM orders \
+            let locked: Option<(Uuid, String, String, Decimal, Decimal)> = sqlx::query_as(
+                "SELECT outlet_id, order_type::text, status::text, total_amount, paid_amount FROM orders \
              WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
             )
             .bind(order_id)
@@ -436,7 +428,7 @@ pub async fn transition_order_status(
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let Some((cur_raw, total, paid)) = locked else {
+            let Some((outlet_id, order_type, cur_raw, total, paid)) = locked else {
                 return Err(AppError::NotFound("Pesanan tidak ditemukan".to_owned()));
             };
             let cur_enum = parse_order_status(&cur_raw)?;
@@ -451,14 +443,30 @@ pub async fn transition_order_status(
             }
 
             if target_enum == OrderStatus::Completed {
+                let cogs_snapshot = if order_type == "PRE_ORDER" {
+                    let (local_today, _) = tenant_local_now_in_tx(&mut tx, t.tenant_id).await?;
+                    fulfill_preorder_fefo_in_tx(
+                        &mut tx,
+                        t.tenant_id,
+                        outlet_id,
+                        order_id,
+                        t.user.user_id,
+                        local_today,
+                    )
+                    .await?
+                } else {
+                    Decimal::ZERO
+                };
                 sqlx::query(
                     "UPDATE orders \
                  SET status='COMPLETED'::order_status, deposit_liability_amount=0, \
+                     total_direct_cogs_snapshot = CASE WHEN $3 > 0 THEN $3 ELSE total_direct_cogs_snapshot END, \
                      completed_at=NOW(), updated_at=NOW() \
                  WHERE id=$1 AND tenant_id=$2",
                 )
                 .bind(order_id)
                 .bind(t.tenant_id)
+                .bind(cogs_snapshot)
                 .execute(&mut *tx)
                 .await
                 .map_err(map_db_err)?;

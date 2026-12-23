@@ -52,16 +52,7 @@ pub async fn resolve_public_tenant(
     raw_slug: &str,
 ) -> AppResult<ResolvedPublicTenant> {
     let slug = normalize_slug(raw_slug)?;
-    type Row = (
-        Uuid,
-        String,
-        String,
-        String,
-        bool,
-        bool,
-        Decimal,
-        Decimal,
-    );
+    type Row = (Uuid, String, String, String, bool, bool, Decimal, Decimal);
     let found: Option<Row> = with_public_tx(&state.pg, None, move |mut tx| async move {
         let row = sqlx::query_as(
             "SELECT id, slug, business_name, timezone, white_label_enabled, \

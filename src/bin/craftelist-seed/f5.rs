@@ -25,6 +25,8 @@ struct OrderSeed<'a> {
     pm_code: &'a str,
     payment_kind: &'a str,
     verification_status: &'a str,
+    proof_asset_id: Option<Uuid>,
+    void_reason_kind: Option<&'a str>,
 }
 
 async fn ensure_order(
@@ -38,19 +40,33 @@ async fn ensure_order(
             .bind(s.order_no)
             .fetch_optional(&mut **tx)
             .await?;
-    if exists.is_some() {
+    if let Some((oid,)) = exists {
+        if let Some(pid) = s.proof_asset_id {
+            sqlx::query(
+                "UPDATE order_payments SET proof_asset_id=$3 \
+                 WHERE tenant_id=$1 AND order_id=$2 AND proof_asset_id IS NULL",
+            )
+            .bind(tctx.oven_tenant_id)
+            .bind(oid)
+            .bind(pid)
+            .execute(&mut **tx)
+            .await?;
+        }
         return Ok(());
     }
 
-    let var: Option<(Uuid, String, Decimal, i32)> = sqlx::query_as(
-        "SELECT id, name, selling_price, po_quota_weight FROM product_variants \
-         WHERE tenant_id=$1 AND sku_code=$2 AND deleted_at IS NULL LIMIT 1",
+    let var: Option<(Uuid, String, Decimal, i32, Decimal)> = sqlx::query_as(
+        "SELECT pv.id, pv.name, pv.selling_price, pv.po_quota_weight, \
+                COALESCE(ii.reference_unit_cost, 0) \
+         FROM product_variants pv \
+         LEFT JOIN inventory_items ii ON ii.id = pv.linked_inventory_item_id \
+         WHERE pv.tenant_id=$1 AND pv.sku_code=$2 AND pv.deleted_at IS NULL LIMIT 1",
     )
     .bind(tctx.oven_tenant_id)
     .bind(s.variant_sku)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((vid, vname, unit_price, quota_w)) = var else {
+    let Some((vid, vname, unit_price, quota_w, unit_cogs)) = var else {
         return Err(AppError::Internal(format!(
             "seed variant missing: {}",
             s.variant_sku
@@ -79,6 +95,7 @@ async fn ensure_order(
     let today = Utc::now().date_naive();
     let pickup_date = s.pickup_offset_days.map(|d| today + Duration::days(d));
     let completed = s.status == "COMPLETED";
+    let voided = s.status == "VOIDED";
     let res_exp = if s.order_type == "PRE_ORDER" && s.status == "AWAITING_VERIFICATION" {
         Some(Utc::now() + Duration::minutes(45))
     } else {
@@ -90,10 +107,12 @@ async fn ensure_order(
             (id, tenant_id, outlet_id, cashier_shift_id, order_no, channel, order_type, \
              fulfillment_type, status, pickup_date, reservation_expires_at, \
              subtotal_amount, total_amount, paid_amount, deposit_liability_amount, \
-             total_direct_cogs_snapshot, idempotency_key, completed_at) \
+             total_direct_cogs_snapshot, void_reason_kind, idempotency_key, completed_at, voided_at) \
          VALUES ($1,$2,$3,$4,$5,'WEB_POS'::order_channel,$6::order_type,\
                  'PICKUP'::order_fulfillment_type,$7::order_status,$8,$9,$10,$10,$11,$12,\
-                 $13,$14,CASE WHEN $15 THEN NOW() ELSE NULL END)",
+                 $13,$14::order_void_reason_kind,$15,\
+                 CASE WHEN $16 THEN NOW() ELSE NULL END,\
+                 CASE WHEN $17 THEN NOW() ELSE NULL END)",
     )
     .bind(order_id)
     .bind(tctx.oven_tenant_id)
@@ -107,9 +126,11 @@ async fn ensure_order(
     .bind(total)
     .bind(paid)
     .bind(dep)
-    .bind(dec("35027") * qty_dec)
+    .bind((unit_cogs * qty_dec).round_dp(4))
+    .bind(s.void_reason_kind)
     .bind(format!("seed-{}", s.order_no.to_ascii_lowercase()))
     .bind(completed)
+    .bind(voided)
     .execute(&mut **tx)
     .await?;
 
@@ -118,7 +139,7 @@ async fn ensure_order(
             (id, tenant_id, order_id, product_variant_id, sku_snapshot, name_snapshot, \
              qty, po_quota_weight_snapshot, unit_price_snapshot, unit_direct_cogs_snapshot, \
              line_total, notes) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,35027,$10,'Seed sample item')",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Seed sample item')",
     )
     .bind(Uuid::now_v7())
     .bind(tctx.oven_tenant_id)
@@ -129,6 +150,7 @@ async fn ensure_order(
     .bind(qty_dec)
     .bind(quota_w)
     .bind(unit_price)
+    .bind(unit_cogs.round_dp(4))
     .bind(total)
     .execute(&mut **tx)
     .await?;
@@ -141,9 +163,9 @@ async fn ensure_order(
     sqlx::query(
         "INSERT INTO order_payments \
             (id, tenant_id, order_id, payment_method_id, payment_kind, verification_status, \
-             amount, idempotency_key, paid_at) \
+             amount, proof_asset_id, idempotency_key, paid_at) \
          VALUES ($1,$2,$3,$4,$5::order_payment_kind,$6::payment_verification_status,\
-                 $7,$8,NOW()) \
+                 $7,$8,$9,NOW()) \
          ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
     )
     .bind(Uuid::now_v7())
@@ -153,6 +175,7 @@ async fn ensure_order(
     .bind(s.payment_kind)
     .bind(s.verification_status)
     .bind(pay_amt)
+    .bind(s.proof_asset_id)
     .bind(format!("seed-pay-{}", s.order_no.to_ascii_lowercase()))
     .execute(&mut **tx)
     .await?;
@@ -250,6 +273,22 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                 .await?;
             }
 
+            // Private payment proof asset for SEED-PO-ORD-001 (Invariant #4)
+            let proof_id = Uuid::parse_str("01960000-0000-7000-8000-00000000f501").unwrap();
+            let proof_key = format!("private/{}/PAYMENT_PROOF/{proof_id}.png", tctx_c.oven_tenant_id);
+            sqlx::query(
+                "INSERT INTO private_assets \
+                    (id, tenant_id, owner_user_id, asset_kind, storage_bucket, object_key, mime_type, size_bytes) \
+                 VALUES ($1,$2,$3,'PAYMENT_PROOF'::private_asset_kind,'craftelist-private-assets',$4,'image/png',1024) \
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(proof_id)
+            .bind(tctx_c.oven_tenant_id)
+            .bind(tctx_c.owner_id)
+            .bind(&proof_key)
+            .execute(&mut *tx)
+            .await?;
+
             ensure_order(
                 &mut tx,
                 &tctx_c,
@@ -266,6 +305,8 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                     pm_code: "TUNAI",
                     payment_kind: "FULL",
                     verification_status: "AUTO_VERIFIED",
+                    proof_asset_id: None,
+                    void_reason_kind: None,
                 },
             )
             .await?;
@@ -285,6 +326,8 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                     pm_code: "TRF-BCA",
                     payment_kind: "DEPOSIT_DP",
                     verification_status: "PENDING_MANUAL",
+                    proof_asset_id: Some(proof_id),
+                    void_reason_kind: None,
                 },
             )
             .await?;
@@ -304,6 +347,8 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                     pm_code: "TUNAI",
                     payment_kind: "DEPOSIT_DP",
                     verification_status: "AUTO_VERIFIED",
+                    proof_asset_id: None,
+                    void_reason_kind: None,
                 },
             )
             .await?;
@@ -323,6 +368,29 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                     pm_code: "QRIS",
                     payment_kind: "DEPOSIT_DP",
                     verification_status: "AUTO_VERIFIED",
+                    proof_asset_id: None,
+                    void_reason_kind: None,
+                },
+            )
+            .await?;
+            ensure_order(
+                &mut tx,
+                &tctx_c,
+                OrderSeed {
+                    order_no: "SEED-POS-VOID-001",
+                    shift_id: Some(closed_id),
+                    order_type: "WALK_IN",
+                    status: "VOIDED",
+                    pickup_offset_days: None,
+                    variant_sku: "CRB-01",
+                    qty: "1",
+                    paid_amount: "0",
+                    deposit_liability: "0",
+                    pm_code: "TUNAI",
+                    payment_kind: "FULL",
+                    verification_status: "AUTO_VERIFIED",
+                    proof_asset_id: None,
+                    void_reason_kind: Some("INPUT_ERROR_UNHANDLED"),
                 },
             )
             .await?;

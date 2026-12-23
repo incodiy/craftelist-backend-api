@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use craftelist_core::{round_scale4, OrderStatus};
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
@@ -23,10 +23,14 @@ pub struct OrderHeaderRow {
     pub subtotal_amount: Decimal,
     pub tax_amount: Decimal,
     pub service_charge_amount: Decimal,
+    pub delivery_fee_amount: Decimal,
     pub total_amount: Decimal,
     pub paid_amount: Decimal,
     pub deposit_liability_amount: Decimal,
     pub total_direct_cogs_snapshot: Decimal,
+    pub customer_name: Option<String>,
+    pub customer_phone: Option<String>,
+    pub delivery_address: Option<String>,
     pub void_reason_kind: Option<String>,
     pub offline_stock_conflict: bool,
     pub notes: Option<String>,
@@ -50,11 +54,15 @@ pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
         subtotal_amount: round_scale4(r.subtotal_amount).to_string(),
         tax_amount: round_scale4(r.tax_amount).to_string(),
         service_charge_amount: round_scale4(r.service_charge_amount).to_string(),
+        delivery_fee_amount: round_scale4(r.delivery_fee_amount).to_string(),
         total_amount: round_scale4(r.total_amount).to_string(),
         paid_amount: round_scale4(r.paid_amount).to_string(),
         balance_due: round_scale4(balance).to_string(),
         deposit_liability_amount: round_scale4(r.deposit_liability_amount).to_string(),
         total_direct_cogs_snapshot: round_scale4(r.total_direct_cogs_snapshot).to_string(),
+        customer_name: r.customer_name,
+        customer_phone: r.customer_phone,
+        delivery_address: r.delivery_address,
         void_reason_kind: r.void_reason_kind,
         offline_stock_conflict: r.offline_stock_conflict,
         notes: r.notes,
@@ -63,6 +71,115 @@ pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
         items: Vec::new(),
         payments: Vec::new(),
     }
+}
+
+/// Resolves current local date & time in the tenant's IANA timezone via PostgreSQL 16.
+pub async fn tenant_local_now_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> AppResult<(NaiveDate, NaiveTime)> {
+    let row: (NaiveDate, NaiveTime) = sqlx::query_as(
+        "SELECT (NOW() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'Asia/Jakarta'))::date, \
+                (NOW() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'Asia/Jakarta'))::time \
+         FROM tenants WHERE id=$1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(row)
+}
+
+/// Resolves flat delivery fee for an active outlet delivery zone (returns 0 for pickup/unspecified).
+pub async fn resolve_delivery_fee_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    fulfillment: &str,
+    zone_id: Option<Uuid>,
+) -> AppResult<Decimal> {
+    if fulfillment != "DELIVERY" {
+        return Ok(Decimal::ZERO);
+    }
+    let Some(zid) = zone_id else {
+        return Ok(Decimal::ZERO);
+    };
+    let zrow: Option<(Decimal,)> = sqlx::query_as(
+        "SELECT flat_fee FROM delivery_zones \
+         WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND is_active=TRUE AND deleted_at IS NULL",
+    )
+    .bind(zid)
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let Some((fee,)) = zrow else {
+        return Err(AppError::NotFound(
+            "Zona pengiriman tidak ditemukan".to_owned(),
+        ));
+    };
+    Ok(round_scale4(fee))
+}
+
+/// Locks `po_daily_quotas` row with `FOR UPDATE` and reserves weighted PO capacity (`SP-11`).
+pub async fn reserve_po_quota_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    pickup_date: NaiveDate,
+    default_quota: i32,
+    weight: i32,
+    err_msg_override: Option<&str>,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO po_daily_quotas \
+            (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed) \
+         VALUES ($1,$2,$3,$4,$5,0,0) \
+         ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(pickup_date)
+    .bind(default_quota)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let (qid, qlimit, qres, qconf): (Uuid, i32, i32, i32) = sqlx::query_as(
+        "SELECT id, quota_limit, quota_reserved, quota_confirmed \
+         FROM po_daily_quotas \
+         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(pickup_date)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    if qlimit > 0 && qres + qconf + weight > qlimit {
+        let msg = err_msg_override.map(str::to_owned).unwrap_or_else(|| {
+            format!(
+                "Kuota harian PO penuh untuk tanggal {pickup_date} (sisa {}, dibutuhkan {weight})",
+                (qlimit - qres - qconf).max(0)
+            )
+        });
+        return Err(AppError::Conflict(msg));
+    }
+
+    sqlx::query(
+        "UPDATE po_daily_quotas SET quota_reserved = quota_reserved + $3, updated_at=NOW() \
+         WHERE id=$1 AND tenant_id=$2",
+    )
+    .bind(qid)
+    .bind(tenant_id)
+    .bind(weight)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(())
 }
 
 pub fn generate_order_no(prefix: &str, id: Uuid) -> String {
@@ -94,14 +211,18 @@ pub async fn load_order_detail_in_tx(
     order_id: Uuid,
 ) -> AppResult<OrderDto> {
     let row: Option<OrderHeaderRow> = sqlx::query_as(
-        "SELECT id, order_no, outlet_id, cashier_shift_id, channel::text AS channel, \
-                order_type::text AS order_type, fulfillment_type::text AS fulfillment_type, \
-                status::text AS status, pickup_date, reservation_expires_at, \
-                subtotal_amount, tax_amount, service_charge_amount, total_amount, paid_amount, \
-                deposit_liability_amount, total_direct_cogs_snapshot, \
-                void_reason_kind::text AS void_reason_kind, offline_stock_conflict, notes, \
-                completed_at, created_at \
-         FROM orders WHERE id=$1 AND tenant_id=$2",
+        "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
+                o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
+                o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
+                o.subtotal_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
+                o.total_amount, o.paid_amount, o.deposit_liability_amount, \
+                o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
+                tc.phone AS customer_phone, o.delivery_address, \
+                o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
+                o.completed_at, o.created_at \
+         FROM orders o \
+         LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
+         WHERE o.id=$1 AND o.tenant_id=$2",
     )
     .bind(order_id)
     .bind(tenant_id)

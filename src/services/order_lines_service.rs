@@ -198,3 +198,129 @@ pub async fn insert_order_items_in_tx(
         total_quota_weight,
     })
 }
+
+/// Deducts FEFO finished-good & `ON_SALE_FULFILLMENT` modifier stock when a `PRE_ORDER`
+/// transitions to `COMPLETED`, updating `unit_direct_cogs_snapshot` and `total_direct_cogs_snapshot`.
+pub async fn fulfill_preorder_fefo_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    order_id: Uuid,
+    user_id: Uuid,
+    reference_date: NaiveDate,
+) -> AppResult<Decimal> {
+    type ItemRow = (Uuid, Uuid, Decimal);
+    let items: Vec<ItemRow> = sqlx::query_as(
+        "SELECT oi.id, pv.linked_inventory_item_id, oi.qty \
+         FROM order_items oi \
+         JOIN product_variants pv ON pv.id = oi.product_variant_id AND pv.tenant_id = oi.tenant_id \
+         WHERE oi.tenant_id=$1 AND oi.order_id=$2 ORDER BY oi.created_at ASC",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let mut total_direct_cogs = Decimal::ZERO;
+    for (idx, (order_item_id, fg_item_id, qty)) in items.into_iter().enumerate() {
+        let existing_sale: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM stock_movements \
+             WHERE tenant_id=$1 AND ref_table='orders' AND ref_id=$2 \
+               AND movement_type='SALE_CONSUME' AND idempotency_key LIKE $3",
+        )
+        .bind(tenant_id)
+        .bind(order_id)
+        .bind(format!("po-fulfill:{order_id}:item:{idx}:%"))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if existing_sale.0 > 0 {
+            continue;
+        }
+
+        let item_cost = deduct_fefo_in_tx(
+            tx,
+            FefoDeductParams {
+                tenant_id,
+                outlet_id,
+                item_id: fg_item_id,
+                required_qty: qty,
+                reference_date,
+                movement_type: "SALE_CONSUME",
+                ref_table: "orders",
+                ref_id: order_id,
+                idem_prefix: &format!("po-fulfill:{order_id}:item:{idx}"),
+                user_id,
+            },
+        )
+        .await?;
+        let unit_cogs = if qty > Decimal::ZERO {
+            round_scale4(item_cost / qty)
+        } else {
+            Decimal::ZERO
+        };
+        sqlx::query(
+            "UPDATE order_items SET unit_direct_cogs_snapshot=$3 WHERE id=$1 AND tenant_id=$2",
+        )
+        .bind(order_item_id)
+        .bind(tenant_id)
+        .bind(unit_cogs)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        total_direct_cogs += item_cost;
+
+        type ModRow = (Uuid, Option<Uuid>, Option<Decimal>, Option<String>);
+        let mods: Vec<ModRow> = sqlx::query_as(
+            "SELECT id, linked_inventory_item_id, linked_qty_base, deduction_trigger_snapshot::text \
+             FROM order_item_modifiers \
+             WHERE tenant_id=$1 AND order_item_id=$2 AND stock_deducted_at IS NULL \
+             ORDER BY created_at ASC",
+        )
+        .bind(tenant_id)
+        .bind(order_item_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+
+        for (mi, (oim_id, opt_item, opt_qty, trigger)) in mods.into_iter().enumerate() {
+            if trigger.as_deref() != Some("ON_SALE_FULFILLMENT") {
+                continue;
+            }
+            if let (Some(link_id), Some(link_qty)) = (opt_item, opt_qty) {
+                let mod_cost = deduct_fefo_in_tx(
+                    tx,
+                    FefoDeductParams {
+                        tenant_id,
+                        outlet_id,
+                        item_id: link_id,
+                        required_qty: round_scale4(link_qty * qty),
+                        reference_date,
+                        movement_type: "MODIFIER_CONSUME",
+                        ref_table: "orders",
+                        ref_id: order_id,
+                        idem_prefix: &format!("po-fulfill:{order_id}:item:{idx}:mod:{mi}"),
+                        user_id,
+                    },
+                )
+                .await?;
+                sqlx::query(
+                    "UPDATE order_item_modifiers \
+                     SET direct_cogs_snapshot=$3, stock_deducted_at=$4 \
+                     WHERE id=$1 AND tenant_id=$2",
+                )
+                .bind(oim_id)
+                .bind(tenant_id)
+                .bind(mod_cost)
+                .bind(Utc::now())
+                .execute(&mut **tx)
+                .await
+                .map_err(map_db_err)?;
+                total_direct_cogs += mod_cost;
+            }
+        }
+    }
+
+    Ok(round_scale4(total_direct_cogs))
+}

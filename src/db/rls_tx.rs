@@ -106,7 +106,12 @@ where
     let mut tx = pool.begin().await?;
     set_local_role(&mut tx, "craftelist_role_public").await?;
     set_local_cfg(&mut tx, "app.public_tenant_id", &tenant_id.to_string()).await?;
-    set_local_cfg(&mut tx, "app.public_tracking_token_hash", tracking_token_hash).await?;
+    set_local_cfg(
+        &mut tx,
+        "app.public_tracking_token_hash",
+        tracking_token_hash,
+    )
+    .await?;
     let (val, tx) = f(tx).await?;
     tx.commit().await?;
     Ok(val)

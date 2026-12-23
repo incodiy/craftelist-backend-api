@@ -664,3 +664,289 @@ async fn t_5e_04_void_sp09_and_cross_tenant_rls_isolation() {
     // Keep unused fixture fields referenced cleanly
     assert!(!a.loc_id.is_empty() && !a.sup_id.is_empty());
 }
+
+#[tokio::test]
+async fn t_5e_05_preorder_fefo_completion_cogs_and_manual_balance_no_regression() {
+    let r = setup_app().await;
+    let f = setup_fixture(&r, "fefo").await;
+    let tomorrow = (Utc::now().date_naive() + Duration::days(1)).to_string();
+
+    let (_, _sh) = send(
+        &r,
+        Method::POST,
+        "/api/v1/shifts/open",
+        &f.tok,
+        &f.tid,
+        Some("shift-fefo-001"),
+        Some(json!({ "outlet_id": f.outlet_id, "opening_cash": "100000" })),
+    )
+    .await;
+
+    // Create PO qty 2 (total 100,000, fg cost 20,000/unit -> expected COGS 40,000 on COMPLETED)
+    let (st, po) = send(
+        &r,
+        Method::POST,
+        "/api/v1/orders",
+        &f.tok,
+        &f.tid,
+        Some("po-fefo-001"),
+        Some(json!({
+            "outlet_id": f.outlet_id, "channel": "WEB_POS", "order_type": "PRE_ORDER",
+            "fulfillment_type": "PICKUP", "pickup_date": tomorrow,
+            "items": [{ "product_variant_id": f.variant_id, "qty": "2" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "po fefo: {po}");
+    let oid = po["data"]["id"].as_str().unwrap();
+
+    // Idempotent replay of DP payment returns same payment id
+    let (st1, p1) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments"),
+        &f.tok,
+        &f.tid,
+        Some("po-fefo-dp-idem"),
+        Some(json!({
+            "payment_method_id": f.cash_pm_id, "payment_kind": "DEPOSIT_DP", "amount": "50000"
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::CREATED, "dp1: {p1}");
+    let (st2, p2) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments"),
+        &f.tok,
+        &f.tid,
+        Some("po-fefo-dp-idem"),
+        Some(json!({
+            "payment_method_id": f.cash_pm_id, "payment_kind": "DEPOSIT_DP", "amount": "50000"
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CREATED, "dp2 replay: {p2}");
+    assert_eq!(p1["data"]["id"], p2["data"]["id"]);
+
+    // Overpayment rejected 409
+    let (st, _) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments"),
+        &f.tok,
+        &f.tid,
+        Some("po-fefo-overpay"),
+        Some(json!({
+            "payment_method_id": f.cash_pm_id, "payment_kind": "BALANCE_SETTLEMENT", "amount": "90000"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Advance CONFIRMED -> IN_PRODUCTION -> READY
+    let (st, _) = send(
+        &r,
+        Method::PATCH,
+        &format!("/api/v1/orders/{oid}/status"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "target_status": "IN_PRODUCTION" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send(
+        &r,
+        Method::PATCH,
+        &format!("/api/v1/orders/{oid}/status"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "target_status": "READY" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Manual balance settlement while READY must NOT regress status to AWAITING_VERIFICATION or CONFIRMED
+    let (st, man) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments"),
+        &f.tok,
+        &f.tid,
+        Some("po-fefo-man-bal"),
+        Some(json!({
+            "payment_method_id": f.manual_pm_id, "payment_kind": "BALANCE_SETTLEMENT", "amount": "50000"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "man bal: {man}");
+    let man_pid = man["data"]["id"].as_str().unwrap();
+
+    let (_, mid) = send(
+        &r,
+        Method::GET,
+        &format!("/api/v1/orders/{oid}"),
+        &f.tok,
+        &f.tid,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(mid["data"]["status"], "READY");
+
+    let (st, ver) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments/{man_pid}/verify"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "decision": "APPROVE", "notes": "Transfer pelunasan valid" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "ver bal: {ver}");
+    assert_eq!(ver["data"]["status"], "READY");
+    assert_eq!(ver["data"]["paid_amount"], "100000.0000");
+
+    // Complete PO -> deducts FEFO (20 - 2 = 18) and updates total_direct_cogs_snapshot = 40000
+    let (st, done) = send(
+        &r,
+        Method::PATCH,
+        &format!("/api/v1/orders/{oid}/status"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "target_status": "COMPLETED" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "complete po fefo: {done}");
+    let cogs: Decimal = done["data"]["total_direct_cogs_snapshot"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(cogs, Decimal::from(40000));
+
+    let (_, lots) = send(
+        &r,
+        Method::GET,
+        &format!("/api/v1/inventory/lots?outlet_id={}", f.outlet_id),
+        &f.tok,
+        &f.tid,
+        None,
+        None,
+    )
+    .await;
+    let rem: Decimal = lots["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["inventory_item_id"] == f.fg_item_id)
+        .unwrap()["qty_remaining"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(rem, Decimal::from(18));
+
+    // COMPLETED -> VOIDED with DAMAGED_FOOD_RETURN must be rejected 409 (ADR-017)
+    let (st, _) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/void-or-refund"),
+        &f.tok,
+        &f.tid,
+        Some("void-bad-reason-01"),
+        Some(json!({
+            "action": "VOID", "void_reason_kind": "DAMAGED_FOOD_RETURN", "reason": "Salah pakai void"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn t_5e_06_close_shift_excludes_voided_orders() {
+    let r = setup_app().await;
+    let f = setup_fixture(&r, "shvoid").await;
+
+    let (_, sh) = send(
+        &r,
+        Method::POST,
+        "/api/v1/shifts/open",
+        &f.tok,
+        &f.tid,
+        Some("shift-void-001"),
+        Some(json!({ "outlet_id": f.outlet_id, "opening_cash": "100000" })),
+    )
+    .await;
+    let sid = sh["data"]["id"].as_str().unwrap();
+
+    // Paid walk-in order (50,000) then VOIDED (INPUT_ERROR_UNHANDLED) while shift OPEN
+    let (_, ord) = send(
+        &r,
+        Method::POST,
+        "/api/v1/orders",
+        &f.tok,
+        &f.tid,
+        Some("ord-shvoid-001"),
+        Some(json!({
+            "outlet_id": f.outlet_id, "cashier_shift_id": sid, "channel": "WEB_POS",
+            "order_type": "WALK_IN", "fulfillment_type": "PICKUP",
+            "items": [{ "product_variant_id": f.variant_id, "qty": "1" }]
+        })),
+    )
+    .await;
+    let oid = ord["data"]["id"].as_str().unwrap();
+    let (st, _) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments"),
+        &f.tok,
+        &f.tid,
+        Some("pay-shvoid-001"),
+        Some(json!({
+            "payment_method_id": f.cash_pm_id, "payment_kind": "FULL", "amount": "50000"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/void-or-refund"),
+        &f.tok,
+        &f.tid,
+        Some("void-shvoid-001"),
+        Some(json!({
+            "action": "VOID", "void_reason_kind": "INPUT_ERROR_UNHANDLED", "reason": "Salah klik"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Expected cash must remain 100000 (excluding the VOIDED order's 50000 payment)
+    let (st, closed) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/shifts/{sid}/close"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "actual_counted_cash": "100000" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "close shift after void: {closed}");
+    assert_eq!(closed["data"]["expected_cash"], "100000.0000");
+    assert_eq!(
+        closed["data"]["cash_variance"]
+            .as_str()
+            .unwrap()
+            .parse::<Decimal>()
+            .unwrap(),
+        Decimal::ZERO
+    );
+}

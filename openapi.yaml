@@ -1202,7 +1202,12 @@ paths:
       tags: [Orders, PO & Payments]
       summary: Kuota produksi Pre-Order harian berbobot unit/loyang per outlet
       operationId: listPoQuotas
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaListEnvelope' } } } }
     put:
@@ -1220,8 +1225,10 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string } }
         - { name: order_type, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: pickup_date, in: query, schema: { type: string, format: date } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderListEnvelope' } } } }
     post:
@@ -2224,6 +2231,7 @@ components:
         id: { type: string, format: uuid }
         outlet_id: { type: string, format: uuid }
         cashier_user_id: { type: string, format: uuid }
+        device_id: { type: string, nullable: true }
         opened_at: { type: string, format: date-time }
         opening_cash: { $ref: '#/components/schemas/DecimalString' }
         closed_at: { type: string, format: date-time }
@@ -2289,10 +2297,33 @@ components:
             lots: { type: array, items: { $ref: '#/components/schemas/InventoryLotDto' } }
 
     UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 } } }
-    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer } } }] }
+    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer } } }] }
     PoQuotaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PoQuotaDto' } } }
     PoQuotaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoQuotaDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
+    OrderItemModifierDto:
+      type: object
+      required: [id, product_modifier_id, modifier_name, price_delta]
+      properties:
+        id: { type: string, format: uuid }
+        product_modifier_id: { type: string, format: uuid }
+        modifier_name: { type: string }
+        price_delta: { $ref: '#/components/schemas/DecimalString' }
+        stock_deducted_at: { type: string, format: date-time, nullable: true }
+    OrderItemDto:
+      type: object
+      required: [id, product_variant_id, sku_snapshot, name_snapshot, qty, po_quota_weight_snapshot, unit_price_snapshot, line_total, modifiers]
+      properties:
+        id: { type: string, format: uuid }
+        product_variant_id: { type: string, format: uuid }
+        sku_snapshot: { type: string }
+        name_snapshot: { type: string }
+        qty: { $ref: '#/components/schemas/DecimalString' }
+        po_quota_weight_snapshot: { type: integer }
+        unit_price_snapshot: { $ref: '#/components/schemas/DecimalString' }
+        line_total: { $ref: '#/components/schemas/DecimalString' }
+        notes: { type: string, nullable: true }
+        modifiers: { type: array, items: { $ref: '#/components/schemas/OrderItemModifierDto' } }
     OrderItemInput: { type: object, required: [product_variant_id, qty], properties: { product_variant_id: { type: string, format: uuid }, qty: { $ref: '#/components/schemas/DecimalString' }, modifier_ids: { type: array, items: { type: string, format: uuid } }, notes: { type: string } } }
     CreateOrderRequest:
       type: object
@@ -2302,29 +2333,47 @@ components:
         outlet_id: { type: string, format: uuid }
         cashier_shift_id: { type: string, format: uuid }
         customer_id: { type: string, format: uuid }
+        delivery_zone_id: { type: string, format: uuid }
         channel: { type: string, enum: [WEB_POS, DESKTOP_POS, MOBILE_POS, STOREFRONT_WEB, CUSTOMER_APP] }
         order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
         fulfillment_type: { type: string, enum: [PICKUP, DELIVERY] }
         pickup_date: { type: string, format: date }
+        delivery_address: { type: string }
+        notes: { type: string }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     OrderDto:
       type: object
-      required: [id, order_no, outlet_id, channel, order_type, status, total_amount, paid_amount, deposit_liability_amount, total_direct_cogs_snapshot, offline_stock_conflict]
+      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, total_direct_cogs_snapshot, offline_stock_conflict, created_at]
       properties:
         id: { type: string, format: uuid }
         order_no: { type: string }
         outlet_id: { type: string, format: uuid }
+        cashier_shift_id: { type: string, format: uuid, nullable: true }
         channel: { type: string, enum: [WEB_POS, DESKTOP_POS, MOBILE_POS, STOREFRONT_WEB, CUSTOMER_APP] }
         order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
+        fulfillment_type: { type: string, enum: [PICKUP, DELIVERY] }
         status: { type: string, enum: [PENDING_PAYMENT, AWAITING_VERIFICATION, CONFIRMED, IN_PRODUCTION, READY, COMPLETED, EXPIRED, VOIDED, REFUNDED] }
-        pickup_date: { type: string, format: date }
+        pickup_date: { type: string, format: date, nullable: true }
+        reservation_expires_at: { type: string, format: date-time, nullable: true }
+        subtotal_amount: { $ref: '#/components/schemas/DecimalString' }
+        tax_amount: { $ref: '#/components/schemas/DecimalString' }
+        service_charge_amount: { $ref: '#/components/schemas/DecimalString' }
+        delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }
         total_amount: { $ref: '#/components/schemas/DecimalString' }
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        balance_due: { $ref: '#/components/schemas/DecimalString' }
         deposit_liability_amount: { $ref: '#/components/schemas/DecimalString' }
         total_direct_cogs_snapshot: { $ref: '#/components/schemas/DecimalString' }
-        void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO] }
+        customer_name: { type: string, nullable: true }
+        customer_phone: { type: string, nullable: true }
+        delivery_address: { type: string, nullable: true }
+        void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO], nullable: true }
         offline_stock_conflict: { type: boolean }
-        completed_at: { type: string, format: date-time }
+        notes: { type: string, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/OrderItemDto' } }
+        payments: { type: array, items: { $ref: '#/components/schemas/OrderPaymentDto' } }
     OrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderDto' } } }
     OrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     AddOrderPaymentRequest: { type: object, required: [payment_method_id, payment_kind, amount], properties: { payment_method_id: { type: string, format: uuid }, payment_kind: { type: string, enum: [FULL, DEPOSIT_DP, BALANCE_SETTLEMENT, REFUND, DP_FORFEIT] }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid } } }

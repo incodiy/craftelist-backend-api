@@ -32,7 +32,10 @@ async fn setup_app() -> (axum::Router, AppState) {
         .await
         .expect("connect pg16");
     let redis_client = redis::Client::open(redis_url).expect("redis client");
-    let redis = redis_client.get_connection_manager().await.expect("redis conn");
+    let redis = redis_client
+        .get_connection_manager()
+        .await
+        .expect("redis conn");
     let cfg = AppConfig {
         app_host: "0.0.0.0".to_owned(),
         app_port: 8080,
@@ -96,7 +99,8 @@ async fn send(
     let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024)
         .await
         .expect("bytes");
-    let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    let val: Value =
+        serde_json::from_slice(&bytes).unwrap_or(json!({ "raw": String::from_utf8_lossy(&bytes) }));
     (status, val)
 }
 
@@ -210,7 +214,16 @@ async fn t_5f_01_storefront_and_products_sterile_projection() {
     let f = create_fixture(&st, "proj").await;
     let _other = create_fixture(&st, "other").await;
 
-    let (status, body) = send(&r, Method::GET, &format!("/api/v1/public/tenants/{}/storefront", f.slug), None, None, None, None).await;
+    let (status, body) = send(
+        &r,
+        Method::GET,
+        &format!("/api/v1/public/tenants/{}/storefront", f.slug),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "storefront: {body}");
     assert_eq!(body["data"]["outlets"].as_array().unwrap().len(), 1);
     assert_eq!(body["data"]["payment_methods"].as_array().unwrap().len(), 1);
@@ -220,18 +233,37 @@ async fn t_5f_01_storefront_and_products_sterile_projection() {
     let (status, prods) = send(
         &r,
         Method::GET,
-        &format!("/api/v1/public/tenants/{}/products?outlet_id={}&pickup_date={}", f.slug, f.outlet_id, tomorrow),
-        None, None, None, None,
+        &format!(
+            "/api/v1/public/tenants/{}/products?outlet_id={}&pickup_date={}",
+            f.slug, f.outlet_id, tomorrow
+        ),
+        None,
+        None,
+        None,
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "products: {prods}");
     let arr = prods["data"].as_array().unwrap();
-    assert_eq!(arr.len(), 1, "only published storefront products must be visible");
+    assert_eq!(
+        arr.len(),
+        1,
+        "only published storefront products must be visible"
+    );
     assert_eq!(arr[0]["remaining_po_quota"], 5);
     let raw = prods.to_string();
     assert!(!raw.contains("cogs") && !raw.contains("hpp") && !raw.contains("owner_user_id"));
 
-    let (nf, _) = send(&r, Method::GET, "/api/v1/public/tenants/non-existent-slug-999/storefront", None, None, None, None).await;
+    let (nf, _) = send(
+        &r,
+        Method::GET,
+        "/api/v1/public/tenants/non-existent-slug-999/storefront",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(nf, StatusCode::NOT_FOUND);
 }
 
@@ -264,13 +296,38 @@ async fn t_5f_02_public_po_checkout_idempotency_cutoff_and_safe_error() {
         "customer_name": "Budi", "customer_phone": "0811111111",
         "items": [{ "product_variant_id": f.pub_variant_id, "qty": "2" }]
     });
-    let (st_ok, ok) = send(&r, Method::POST, &format!("/api/v1/public/tenants/{}/orders", f.slug), None, None, Some("pub-po-ok-1"), Some(payload.clone())).await;
+    let (st_ok, ok) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/public/tenants/{}/orders", f.slug),
+        None,
+        None,
+        Some("pub-po-ok-1"),
+        Some(payload.clone()),
+    )
+    .await;
     assert_eq!(st_ok, StatusCode::CREATED, "po ok: {ok}");
-    assert_eq!(ok["data"]["total_amount"].as_str().unwrap().parse::<rust_decimal::Decimal>().unwrap(), rust_decimal::Decimal::from(125000));
+    assert_eq!(
+        ok["data"]["total_amount"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::from(125000)
+    );
     assert!(ok["data"]["tracking_token"].as_str().unwrap().len() >= 32);
 
     // Duplicate Idempotency-Key -> 409
-    let (st_dup, _) = send(&r, Method::POST, &format!("/api/v1/public/tenants/{}/orders", f.slug), None, None, Some("pub-po-ok-1"), Some(payload)).await;
+    let (st_dup, _) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/public/tenants/{}/orders", f.slug),
+        None,
+        None,
+        Some("pub-po-ok-1"),
+        Some(payload),
+    )
+    .await;
     assert_eq!(st_dup, StatusCode::CONFLICT);
 }
 
@@ -281,55 +338,161 @@ async fn t_5f_03_guest_tracking_and_payment_proof_end_to_end() {
     let tomorrow = (Utc::now().date_naive() + Duration::days(1)).to_string();
 
     let (_, created) = send(
-        &r, Method::POST, &format!("/api/v1/public/tenants/{}/orders", f.slug),
-        None, None, Some("pub-proof-ord-1"),
+        &r,
+        Method::POST,
+        &format!("/api/v1/public/tenants/{}/orders", f.slug),
+        None,
+        None,
+        Some("pub-proof-ord-1"),
         Some(json!({
             "outlet_id": f.outlet_id, "order_type": "PRE_ORDER", "fulfillment_type": "PICKUP",
             "pickup_date": tomorrow, "customer_name": "Siti", "customer_phone": "0822222222",
             "items": [{ "product_variant_id": f.pub_variant_id, "qty": "1" }]
         })),
-    ).await;
+    )
+    .await;
     let order_no = created["data"]["order_no"].as_str().unwrap();
     let token = created["data"]["tracking_token"].as_str().unwrap();
 
     // Short / wrong token -> 401 / 404
-    let (bad, _) = send(&r, Method::GET, &format!("/api/v1/public/tenants/{}/orders/{order_no}?token=short", f.slug), None, None, None, None).await;
+    let (bad, _) = send(
+        &r,
+        Method::GET,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}?token=short",
+            f.slug
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(bad, StatusCode::UNAUTHORIZED);
-    let (wrong, _) = send(&r, Method::GET, &format!("/api/v1/public/tenants/{}/orders/{order_no}?token={}", f.slug, "a".repeat(64)), None, None, None, None).await;
+    let (wrong, _) = send(
+        &r,
+        Method::GET,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}?token={}",
+            f.slug,
+            "a".repeat(64)
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(wrong, StatusCode::NOT_FOUND);
 
     // Valid tracking
-    let (ok, trk) = send(&r, Method::GET, &format!("/api/v1/public/tenants/{}/orders/{order_no}?token={token}", f.slug), None, None, None, None).await;
+    let (ok, trk) = send(
+        &r,
+        Method::GET,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}?token={token}",
+            f.slug
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(ok, StatusCode::OK, "track: {trk}");
     assert_eq!(trk["data"]["status"], "PENDING_PAYMENT");
 
     // Bad MIME / oversize rejected
-    let (bad_mime, _) = send(&r, Method::POST, &format!("/api/v1/public/tenants/{}/orders/{order_no}/payment-proof/upload-url", f.slug), None, None, None, Some(json!({
-        "tracking_token": token, "mime_type": "text/html", "size_bytes": 100
-    }))).await;
+    let (bad_mime, _) = send(
+        &r,
+        Method::POST,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}/payment-proof/upload-url",
+            f.slug
+        ),
+        None,
+        None,
+        None,
+        Some(json!({
+            "tracking_token": token, "mime_type": "text/html", "size_bytes": 100
+        })),
+    )
+    .await;
     assert_eq!(bad_mime, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Valid presigned PUT URL (private bucket)
-    let (up_st, up) = send(&r, Method::POST, &format!("/api/v1/public/tenants/{}/orders/{order_no}/payment-proof/upload-url", f.slug), None, None, None, Some(json!({
-        "tracking_token": token, "mime_type": "image/jpeg", "size_bytes": 2048
-    }))).await;
+    let (up_st, up) = send(
+        &r,
+        Method::POST,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}/payment-proof/upload-url",
+            f.slug
+        ),
+        None,
+        None,
+        None,
+        Some(json!({
+            "tracking_token": token, "mime_type": "image/jpeg", "size_bytes": 2048
+        })),
+    )
+    .await;
     assert_eq!(up_st, StatusCode::CREATED, "upload url: {up}");
-    assert!(up["data"]["object_key"].as_str().unwrap().starts_with("private/"));
+    assert!(up["data"]["object_key"]
+        .as_str()
+        .unwrap()
+        .starts_with("private/"));
     let asset_id = up["data"]["asset_id"].as_str().unwrap();
 
     // Attach payment proof -> AWAITING_VERIFICATION
-    let (pf_st, pf) = send(&r, Method::POST, &format!("/api/v1/public/tenants/{}/orders/{order_no}/payment-proof", f.slug), None, None, None, Some(json!({
-        "tracking_token": token, "payment_method_id": f.pm_manual_id,
-        "amount": "55000", "proof_asset_id": asset_id
-    }))).await;
+    let (pf_st, pf) = send(
+        &r,
+        Method::POST,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}/payment-proof",
+            f.slug
+        ),
+        None,
+        None,
+        None,
+        Some(json!({
+            "tracking_token": token, "payment_method_id": f.pm_manual_id,
+            "amount": "55000", "proof_asset_id": asset_id
+        })),
+    )
+    .await;
     assert_eq!(pf_st, StatusCode::OK, "proof submit: {pf}");
     assert_eq!(pf["data"]["status"], "AWAITING_VERIFICATION");
     let payment_id = pf["data"]["payments"][0]["id"].as_str().unwrap();
 
     // Cashier verifies in W-08 tenant endpoint -> CONFIRMED
-    let (_, list) = send(&r, Method::GET, "/api/v1/orders", Some(&f.tok), Some(&f.tid), None, None).await;
-    let oid = list["data"].as_array().unwrap().iter().find(|o| o["order_no"] == order_no).unwrap()["id"].as_str().unwrap();
-    let (ver_st, ver) = send(&r, Method::POST, &format!("/api/v1/orders/{oid}/payments/{payment_id}/verify"), Some(&f.tok), Some(&f.tid), None, Some(json!({ "decision": "APPROVE" }))).await;
+    let (_, list) = send(
+        &r,
+        Method::GET,
+        "/api/v1/orders",
+        Some(&f.tok),
+        Some(&f.tid),
+        None,
+        None,
+    )
+    .await;
+    let oid = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["order_no"] == order_no)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let (ver_st, ver) = send(
+        &r,
+        Method::POST,
+        &format!("/api/v1/orders/{oid}/payments/{payment_id}/verify"),
+        Some(&f.tok),
+        Some(&f.tid),
+        None,
+        Some(json!({ "decision": "APPROVE" })),
+    )
+    .await;
     assert_eq!(ver_st, StatusCode::OK, "verify: {ver}");
     assert_eq!(ver["data"]["status"], "CONFIRMED");
 }
@@ -342,32 +505,53 @@ async fn t_5f_04_cross_tenant_rls_and_optional_bearer_isolation() {
     let tomorrow = (Utc::now().date_naive() + Duration::days(1)).to_string();
 
     let (st_c, created) = send(
-        &r, Method::POST, &format!("/api/v1/public/tenants/{}/orders", a.slug),
-        Some(&a.tok), None, Some("pub-rls-ord-1"),
+        &r,
+        Method::POST,
+        &format!("/api/v1/public/tenants/{}/orders", a.slug),
+        Some(&a.tok),
+        None,
+        Some("pub-rls-ord-1"),
         Some(json!({
             "outlet_id": a.outlet_id, "order_type": "PRE_ORDER", "fulfillment_type": "PICKUP",
             "pickup_date": tomorrow, "customer_name": "Auth Cust", "customer_phone": "0833333333",
             "items": [{ "product_variant_id": a.pub_variant_id, "qty": "1" }]
         })),
-    ).await;
+    )
+    .await;
     assert_eq!(st_c, StatusCode::CREATED, "auth order: {created}");
     let order_no = created["data"]["order_no"].as_str().unwrap();
     let token = created["data"]["tracking_token"].as_str().unwrap();
 
     // Cross-tenant tracking must fail
-    let (xt, _) = send(&r, Method::GET, &format!("/api/v1/public/tenants/{}/orders/{order_no}?token={token}", b.slug), None, None, None, None).await;
+    let (xt, _) = send(
+        &r,
+        Method::GET,
+        &format!(
+            "/api/v1/public/tenants/{}/orders/{order_no}?token={token}",
+            b.slug
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(xt, StatusCode::NOT_FOUND);
 
     // Optional BearerAuth linked global_user_id on tenant_customers
     let tid_uuid = uuid::Uuid::parse_str(&a.tid).unwrap();
     let uid = a.user_id;
     let linked: (i64,) = with_tenant_tx(&st.pg, tid_uuid, uid, move |mut tx| async move {
-        let c = sqlx::query_as("SELECT COUNT(*) FROM tenant_customers WHERE tenant_id=$1 AND global_user_id=$2")
-            .bind(tid_uuid)
-            .bind(uid)
-            .fetch_one(&mut *tx)
-            .await?;
+        let c = sqlx::query_as(
+            "SELECT COUNT(*) FROM tenant_customers WHERE tenant_id=$1 AND global_user_id=$2",
+        )
+        .bind(tid_uuid)
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
         Ok((c, tx))
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(linked.0, 1);
 }

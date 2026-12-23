@@ -2,8 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{Duration, NaiveTime, Utc};
-use craftelist_core::round_scale4;
-use rust_decimal::Decimal;
+use craftelist_core::{compute_order_totals, round_scale4, OrderPricingInput};
 use uuid::Uuid;
 
 use crate::db::rls_tx::{with_public_tracking_tx, with_public_tx};
@@ -15,7 +14,9 @@ use crate::routes::public_storefront_dto::{
 };
 use crate::services::inventory_fefo_service::require_idempotency_key;
 use crate::services::order_lines_service::{insert_order_items_in_tx, LineInsertCtx};
-use crate::services::order_service::generate_order_no;
+use crate::services::order_service::{
+    generate_order_no, reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
+};
 use crate::services::public_storefront_service::{
     check_guest_proof_rate_limit, extract_optional_user_id, generate_tracking_token,
     load_public_order_status_in_tx, proof_mime_to_ext, resolve_public_tenant,
@@ -98,11 +99,16 @@ pub async fn create_public_order(
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db_err)?;
-        let Some((_is_open, default_quota, cutoff_time, ttl_minutes)) = outlet else {
+        let Some((is_open, default_quota, cutoff_time, ttl_minutes)) = outlet else {
             return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
         };
+        if order_type == "WALK_IN" && !is_open {
+            return Err(AppError::Conflict(
+                "Outlet sedang tutup dan tidak menerima pesanan siap saji saat ini".to_owned(),
+            ));
+        }
 
-        let today = Utc::now().date_naive();
+        let (today, local_now_time) = tenant_local_now_in_tx(&mut tx, tid).await?;
         if order_type == "PRE_ORDER" {
             if let Some(pd) = req.pickup_date {
                 if pd < today {
@@ -110,7 +116,7 @@ pub async fn create_public_order(
                 }
                 if pd == today {
                     if let Some(cut) = cutoff_time {
-                        if Utc::now().time() > cut {
+                        if local_now_time > cut {
                             return Err(AppError::Conflict(SAFE_PO_UNAVAILABLE_MSG.to_owned()));
                         }
                     }
@@ -118,25 +124,14 @@ pub async fn create_public_order(
             }
         }
 
-        let mut delivery_fee = Decimal::ZERO;
-        if fulfillment == "DELIVERY" {
-            if let Some(zid) = req.delivery_zone_id {
-                let zrow: Option<(Decimal,)> = sqlx::query_as(
-                    "SELECT flat_fee FROM delivery_zones \
-                     WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND is_active=TRUE AND deleted_at IS NULL",
-                )
-                .bind(zid)
-                .bind(tid)
-                .bind(req.outlet_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-                let Some((fee,)) = zrow else {
-                    return Err(AppError::NotFound("Zona pengiriman tidak ditemukan".to_owned()));
-                };
-                delivery_fee = round_scale4(fee);
-            }
-        }
+        let delivery_fee = resolve_delivery_fee_in_tx(
+            &mut tx,
+            tid,
+            req.outlet_id,
+            &fulfillment,
+            req.delivery_zone_id,
+        )
+        .await?;
 
         let customer_id = upsert_public_customer_in_tx(
             &mut tx,
@@ -216,55 +211,26 @@ pub async fn create_public_order(
 
         if order_type == "PRE_ORDER" {
             if let Some(pd) = req.pickup_date {
-                sqlx::query(
-                    "INSERT INTO po_daily_quotas (id, tenant_id, outlet_id, target_date, quota_limit) \
-                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
+                reserve_po_quota_in_tx(
+                    &mut tx,
+                    tid,
+                    req.outlet_id,
+                    pd,
+                    default_quota,
+                    summary.total_quota_weight,
+                    Some(SAFE_PO_UNAVAILABLE_MSG),
                 )
-                .bind(Uuid::now_v7())
-                .bind(tid)
-                .bind(req.outlet_id)
-                .bind(pd)
-                .bind(default_quota)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-
-                let (lim, res, conf): (i32, i32, i32) = sqlx::query_as(
-                    "SELECT quota_limit, quota_reserved, quota_confirmed \
-                     FROM po_daily_quotas WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
-                )
-                .bind(tid)
-                .bind(req.outlet_id)
-                .bind(pd)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-
-                if res + conf + summary.total_quota_weight > lim {
-                    return Err(AppError::Conflict(SAFE_PO_UNAVAILABLE_MSG.to_owned()));
-                }
-                sqlx::query(
-                    "UPDATE po_daily_quotas SET quota_reserved = quota_reserved + $4, updated_at=NOW() \
-                     WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
-                )
-                .bind(tid)
-                .bind(req.outlet_id)
-                .bind(pd)
-                .bind(summary.total_quota_weight)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
+                .await?;
             }
         }
 
-        let hundred = Decimal::from(100);
-        let svc_amt = round_scale4(summary.subtotal * svc_pct / hundred);
-        let tax_amt = if tax_enabled {
-            round_scale4((summary.subtotal + svc_amt) * tax_pct / hundred)
-        } else {
-            Decimal::ZERO
-        };
-        let total = round_scale4(summary.subtotal + svc_amt + tax_amt + delivery_fee);
+        let pricing = compute_order_totals(OrderPricingInput {
+            subtotal: summary.subtotal,
+            delivery_fee,
+            tax_enabled,
+            tax_rate_pct: tax_pct,
+            service_charge_pct: svc_pct,
+        });
 
         sqlx::query(
             "UPDATE orders \
@@ -275,11 +241,11 @@ pub async fn create_public_order(
         )
         .bind(order_id)
         .bind(tid)
-        .bind(summary.subtotal)
-        .bind(tax_amt)
-        .bind(svc_amt)
-        .bind(delivery_fee)
-        .bind(total)
+        .bind(pricing.subtotal_amount)
+        .bind(pricing.tax_amount)
+        .bind(pricing.service_charge_amount)
+        .bind(pricing.delivery_fee_amount)
+        .bind(pricing.total_amount)
         .bind(summary.total_direct_cogs)
         .execute(&mut *tx)
         .await
@@ -289,11 +255,11 @@ pub async fn create_public_order(
             order_no,
             tracking_token: raw_token_ret,
             status: "PENDING_PAYMENT".to_owned(),
-            subtotal_amount: round_scale4(summary.subtotal).to_string(),
-            delivery_fee_amount: round_scale4(delivery_fee).to_string(),
-            tax_amount: round_scale4(tax_amt).to_string(),
-            service_charge_amount: round_scale4(svc_amt).to_string(),
-            total_amount: round_scale4(total).to_string(),
+            subtotal_amount: pricing.subtotal_amount.to_string(),
+            delivery_fee_amount: pricing.delivery_fee_amount.to_string(),
+            tax_amount: pricing.tax_amount.to_string(),
+            service_charge_amount: pricing.service_charge_amount.to_string(),
+            total_amount: pricing.total_amount.to_string(),
             pickup_date: req.pickup_date,
             reservation_expires_at: expires_at,
         };
