@@ -2564,6 +2564,10 @@ components:
             products: { type: array, items: { $ref: '#/components/schemas/ProductDto' } }
             payment_methods: { type: array, items: { $ref: '#/components/schemas/PaymentMethodDto' } }
             lots: { type: array, items: { $ref: '#/components/schemas/InventoryLotDto' } }
+            tax_enabled: { type: boolean }
+            tax_rate_pct: { $ref: '#/components/schemas/DecimalString' }
+            service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
+            promotions: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } }
 
     UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 } } }
     PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer } } }] }

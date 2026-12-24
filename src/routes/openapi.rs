@@ -68,6 +68,10 @@ use crate::services::payable_service::{
 use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
 };
+use crate::services::pos_sync_types::{
+    PosSyncBatchData, PosSyncBatchRequest, PosSyncEventInput, PosSyncEventResultDto,
+    PosSyncPullData,
+};
 use crate::services::promotion_service::{
     CreatePromotionRequest, PromotionDto, PublicPromotionDto, UpdatePromotionRequest,
 };
@@ -233,7 +237,12 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         RegisterDeviceTokenRequest,
         NotificationLogDto,
         SendOrderNotificationRequest,
-        OrderNotificationResultDto
+        OrderNotificationResultDto,
+        PosSyncEventInput,
+        PosSyncBatchRequest,
+        PosSyncEventResultDto,
+        PosSyncBatchData,
+        PosSyncPullData
     ))
 )]
 pub struct ApiDoc;
