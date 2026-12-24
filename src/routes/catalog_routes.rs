@@ -363,6 +363,7 @@ pub async fn create_product_with_recipe(
             validate_recipe_ingredients_depth(
                 &mut tx,
                 ctx.tenant_id,
+                fg_id,
                 "FINISHED_GOOD",
                 &req.recipe.ingredients,
             )

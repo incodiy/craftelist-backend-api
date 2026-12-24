@@ -166,10 +166,11 @@ pub fn infer_weight_grams_per_unit(unit_code: &str, is_packaging: bool) -> Decim
     }
 }
 
-/// Enforces max 1-level SUB_RECIPE depth in both directions.
+/// Enforces max 1-level SUB_RECIPE depth in both directions and rejects self-reference.
 pub async fn validate_recipe_ingredients_depth(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    output_item_id: Uuid,
     output_item_type: &str,
     ingredients: &[RecipeIngredientInput],
 ) -> AppResult<()> {
@@ -181,6 +182,12 @@ pub async fn validate_recipe_ingredients_depth(
     }
     let mut seen = HashSet::with_capacity(ingredients.len());
     for ing in ingredients {
+        if ing.inventory_item_id == output_item_id {
+            return Err(AppError::validation(
+                "ingredients",
+                "Resep tidak boleh mereferensikan item output-nya sendiri sebagai bahan",
+            ));
+        }
         if !seen.insert(ing.inventory_item_id) {
             return Err(AppError::validation(
                 "ingredients",

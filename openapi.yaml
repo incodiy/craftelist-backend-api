@@ -949,12 +949,12 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
         '422': { $ref: '#/components/responses/ValidationError' }
-  /recipes/{id}:
+  /recipes/{recipe_id}:
     patch:
       tags: [Catalog, Modifiers & Recipes]
       summary: Memperbarui resep BOM
       operationId: updateRecipe
-      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
@@ -962,7 +962,7 @@ paths:
       tags: [Catalog, Modifiers & Recipes]
       summary: Soft-delete resep BOM
       operationId: deleteRecipe
-      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /recipes/{recipe_id}/clone:
     post:

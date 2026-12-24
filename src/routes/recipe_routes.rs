@@ -11,8 +11,9 @@ use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::{non_empty, page_meta};
 use crate::routes::recipe_dto::{
-    fetch_recipe_ing_dtos, get_output_item_type, insert_recipe_ingredients, map_recipe,
-    CloneRecipeRequest, RecipeDto, RecipeRow, UpsertRecipeRequest,
+    fetch_recipe_ing_dtos, fetch_recipe_ing_dtos_batch, get_output_item_type,
+    insert_recipe_ingredients, map_recipe, sync_recipe_ingredients, CloneRecipeRequest, RecipeDto,
+    RecipeRow, UpsertRecipeRequest,
 };
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
@@ -38,40 +39,42 @@ struct ParsedOverhead {
     p_hi: Decimal,
 }
 
-fn parse_recipe_nums(req: &UpsertRecipeRequest) -> AppResult<ParsedOverhead> {
+struct ExistingOverhead {
+    l_lo: Decimal,
+    l_hi: Decimal,
+    o_lo: Decimal,
+    o_hi: Decimal,
+    risk: Decimal,
+    p_lo: Decimal,
+    p_hi: Decimal,
+}
+
+fn parse_recipe_nums(
+    req: &UpsertRecipeRequest,
+    defaults: Option<ExistingOverhead>,
+) -> AppResult<ParsedOverhead> {
+    let d = defaults.unwrap_or(ExistingOverhead {
+        l_lo: Decimal::from(20),
+        l_hi: Decimal::from(30),
+        o_lo: Decimal::from(10),
+        o_hi: Decimal::from(20),
+        risk: Decimal::from(5),
+        p_lo: Decimal::from(30),
+        p_hi: Decimal::from(50),
+    });
     Ok(ParsedOverhead {
         mult: parse_pos_dec(
             "base_recipe_multiplier",
             req.base_recipe_multiplier.as_deref().unwrap_or("1"),
         )?,
         yield_qty: parse_pos_dec("expected_yield_qty", &req.expected_yield_qty)?,
-        l_lo: parse_pct(
-            "labor_low_pct",
-            req.labor_low_pct.as_deref(),
-            Decimal::from(20),
-        )?,
-        l_hi: parse_pct(
-            "labor_high_pct",
-            req.labor_high_pct.as_deref(),
-            Decimal::from(30),
-        )?,
-        o_lo: parse_pct("ops_low_pct", req.ops_low_pct.as_deref(), Decimal::from(10))?,
-        o_hi: parse_pct(
-            "ops_high_pct",
-            req.ops_high_pct.as_deref(),
-            Decimal::from(20),
-        )?,
-        risk: parse_pct("risk_pct", req.risk_pct.as_deref(), Decimal::from(5))?,
-        p_lo: parse_pct(
-            "profit_low_pct",
-            req.profit_low_pct.as_deref(),
-            Decimal::from(30),
-        )?,
-        p_hi: parse_pct(
-            "profit_high_pct",
-            req.profit_high_pct.as_deref(),
-            Decimal::from(50),
-        )?,
+        l_lo: parse_pct("labor_low_pct", req.labor_low_pct.as_deref(), d.l_lo)?,
+        l_hi: parse_pct("labor_high_pct", req.labor_high_pct.as_deref(), d.l_hi)?,
+        o_lo: parse_pct("ops_low_pct", req.ops_low_pct.as_deref(), d.o_lo)?,
+        o_hi: parse_pct("ops_high_pct", req.ops_high_pct.as_deref(), d.o_hi)?,
+        risk: parse_pct("risk_pct", req.risk_pct.as_deref(), d.risk)?,
+        p_lo: parse_pct("profit_low_pct", req.profit_low_pct.as_deref(), d.p_lo)?,
+        p_hi: parse_pct("profit_high_pct", req.profit_high_pct.as_deref(), d.p_hi)?,
     })
 }
 
@@ -80,6 +83,7 @@ pub async fn list_recipes(
     ctx: TenantContext,
     Query(q): Query<MasterPaginationQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<RecipeDto>>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let (p, pp, off) = normalize_pagination(&q);
     let sql = format!(
         "SELECT {RECIPE_COLS} FROM recipes WHERE tenant_id=$1 AND deleted_at IS NULL \
@@ -104,11 +108,15 @@ pub async fn list_recipes(
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for r in rows {
-                let ings = fetch_recipe_ing_dtos(&mut tx, ctx.tenant_id, r.0).await?;
-                out.push(map_recipe(r, ings));
-            }
+            let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+            let mut ing_map = fetch_recipe_ing_dtos_batch(&mut tx, ctx.tenant_id, &ids).await?;
+            let out = rows
+                .into_iter()
+                .map(|r| {
+                    let ings = ing_map.remove(&r.0).unwrap_or_default();
+                    map_recipe(r, ings)
+                })
+                .collect();
             Ok(((out, tot.0), tx))
         },
     )
@@ -127,7 +135,7 @@ pub async fn create_recipe(
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<RecipeDto>>)> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let name = non_empty("name", &req.name)?;
-    let n = parse_recipe_nums(&req)?;
+    let n = parse_recipe_nums(&req, None)?;
     let id = Uuid::now_v7();
     let sql = format!(
         "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, is_active, \
@@ -142,8 +150,14 @@ pub async fn create_recipe(
         move |mut tx| async move {
             let out_type =
                 get_output_item_type(&mut tx, ctx.tenant_id, req.output_inventory_item_id).await?;
-            validate_recipe_ingredients_depth(&mut tx, ctx.tenant_id, &out_type, &req.ingredients)
-                .await?;
+            validate_recipe_ingredients_depth(
+                &mut tx,
+                ctx.tenant_id,
+                req.output_inventory_item_id,
+                &out_type,
+                &req.ingredients,
+            )
+            .await?;
             let ver: (i32,) = sqlx::query_as(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM recipes \
                  WHERE tenant_id=$1 AND output_inventory_item_id=$2",
@@ -191,7 +205,6 @@ pub async fn update_recipe(
 ) -> AppResult<Json<ApiEnvelope<RecipeDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let name = non_empty("name", &req.name)?;
-    let n = parse_recipe_nums(&req)?;
     let sql = format!(
         "UPDATE recipes SET output_inventory_item_id=$3, name=$4, base_recipe_multiplier=$5, \
          expected_yield_qty=$6, labor_low_pct=$7, labor_high_pct=$8, ops_low_pct=$9, \
@@ -203,10 +216,49 @@ pub async fn update_recipe(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let existing: Option<(
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+            )> = sqlx::query_as(
+                "SELECT labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, \
+                        risk_pct, profit_low_pct, profit_high_pct \
+                 FROM recipes WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL FOR UPDATE",
+            )
+            .bind(recipe_id)
+            .bind(ctx.tenant_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let Some(ex) = existing else {
+                return Ok((None, tx));
+            };
+            let n = parse_recipe_nums(
+                &req,
+                Some(ExistingOverhead {
+                    l_lo: ex.0,
+                    l_hi: ex.1,
+                    o_lo: ex.2,
+                    o_hi: ex.3,
+                    risk: ex.4,
+                    p_lo: ex.5,
+                    p_hi: ex.6,
+                }),
+            )?;
             let out_type =
                 get_output_item_type(&mut tx, ctx.tenant_id, req.output_inventory_item_id).await?;
-            validate_recipe_ingredients_depth(&mut tx, ctx.tenant_id, &out_type, &req.ingredients)
-                .await?;
+            validate_recipe_ingredients_depth(
+                &mut tx,
+                ctx.tenant_id,
+                req.output_inventory_item_id,
+                &out_type,
+                &req.ingredients,
+            )
+            .await?;
             let row: Option<RecipeRow> = sqlx::query_as(&sql)
                 .bind(recipe_id)
                 .bind(ctx.tenant_id)
@@ -227,13 +279,7 @@ pub async fn update_recipe(
             let Some(r) = row else {
                 return Ok((None, tx));
             };
-            sqlx::query("DELETE FROM recipe_ingredients WHERE tenant_id=$1 AND recipe_id=$2")
-                .bind(ctx.tenant_id)
-                .bind(recipe_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-            insert_recipe_ingredients(&mut tx, ctx.tenant_id, recipe_id, &req.ingredients).await?;
+            sync_recipe_ingredients(&mut tx, ctx.tenant_id, recipe_id, &req.ingredients).await?;
             let ings = fetch_recipe_ing_dtos(&mut tx, ctx.tenant_id, recipe_id).await?;
             Ok((Some(map_recipe(r, ings)), tx))
         },
@@ -338,8 +384,14 @@ pub async fn clone_recipe(
             let out_type =
                 get_output_item_type(&mut tx, ctx.tenant_id, req.target_output_inventory_item_id)
                     .await?;
-            validate_recipe_ingredients_depth(&mut tx, ctx.tenant_id, &out_type, &ing_inputs)
-                .await?;
+            validate_recipe_ingredients_depth(
+                &mut tx,
+                ctx.tenant_id,
+                req.target_output_inventory_item_id,
+                &out_type,
+                &ing_inputs,
+            )
+            .await?;
             let ver: (i32,) = sqlx::query_as(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM recipes \
                  WHERE tenant_id=$1 AND output_inventory_item_id=$2",
@@ -385,6 +437,7 @@ pub async fn simulate_recipe_hpp(
     Path(recipe_id): Path<Uuid>,
     Json(req): Json<HppSimulateInput>,
 ) -> AppResult<Json<ApiEnvelope<HppSimulationDto>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let dto = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,

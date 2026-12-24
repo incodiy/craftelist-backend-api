@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
+use std::collections::HashMap;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -146,6 +147,107 @@ pub(crate) async fn fetch_recipe_ing_dtos(
             reference_unit_cost: x.8.to_string(),
         })
         .collect())
+}
+
+pub(crate) async fn fetch_recipe_ing_dtos_batch(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    recipe_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, Vec<RecipeIngredientDto>>> {
+    let mut grouped: HashMap<Uuid, Vec<RecipeIngredientDto>> = HashMap::new();
+    if recipe_ids.is_empty() {
+        return Ok(grouped);
+    }
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        Decimal,
+        bool,
+        bool,
+        Option<String>,
+        String,
+        String,
+        String,
+        Decimal,
+    )> = sqlx::query_as(
+        "SELECT ri.recipe_id, ri.inventory_item_id, ri.qty_per_base_recipe, ri.scales_with_yield, \
+                ri.is_packaging, COALESCE(ri.substitution_group, ii.substitution_group), \
+                ii.sku_code, ii.name, ii.item_type::text, ii.reference_unit_cost \
+         FROM recipe_ingredients ri \
+         JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
+         WHERE ri.tenant_id = $1 AND ri.recipe_id = ANY($2) AND ri.deleted_at IS NULL \
+         ORDER BY ri.created_at ASC, ii.sku_code ASC",
+    )
+    .bind(tenant_id)
+    .bind(recipe_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    for x in rows {
+        grouped.entry(x.0).or_default().push(RecipeIngredientDto {
+            inventory_item_id: x.1,
+            qty_per_base_recipe: x.2.to_string(),
+            scales_with_yield: x.3,
+            is_packaging: x.4,
+            substitution_group: x.5,
+            sku_code: x.6,
+            item_name: x.7,
+            item_type: x.8,
+            reference_unit_cost: x.9.to_string(),
+        });
+    }
+    Ok(grouped)
+}
+
+pub(crate) async fn sync_recipe_ingredients(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    recipe_id: Uuid,
+    ingredients: &[RecipeIngredientInput],
+) -> AppResult<()> {
+    let active_ids: Vec<Uuid> = ingredients.iter().map(|i| i.inventory_item_id).collect();
+    sqlx::query(
+        "UPDATE recipe_ingredients SET deleted_at = NOW(), updated_at = NOW() \
+         WHERE tenant_id = $1 AND recipe_id = $2 AND deleted_at IS NULL \
+           AND inventory_item_id <> ALL($3)",
+    )
+    .bind(tenant_id)
+    .bind(recipe_id)
+    .bind(&active_ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    for ing in ingredients {
+        let qty = parse_dec("qty_per_base_recipe", &ing.qty_per_base_recipe)?;
+        let sub_grp = norm_opt_str(ing.substitution_group.clone());
+        sqlx::query(
+            "INSERT INTO recipe_ingredients \
+                (id, tenant_id, recipe_id, inventory_item_id, qty_per_base_recipe, \
+                 scales_with_yield, is_packaging, substitution_group) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
+             ON CONFLICT (tenant_id, recipe_id, inventory_item_id) DO UPDATE SET \
+                qty_per_base_recipe = EXCLUDED.qty_per_base_recipe, \
+                scales_with_yield = EXCLUDED.scales_with_yield, \
+                is_packaging = EXCLUDED.is_packaging, \
+                substitution_group = EXCLUDED.substitution_group, \
+                deleted_at = NULL, \
+                updated_at = NOW()",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(recipe_id)
+        .bind(ing.inventory_item_id)
+        .bind(qty)
+        .bind(ing.scales_with_yield)
+        .bind(ing.is_packaging)
+        .bind(sub_grp)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn insert_recipe_ingredients(
