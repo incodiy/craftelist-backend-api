@@ -1,0 +1,380 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use craftelist_core::round_scale4;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::services::order_service::tenant_local_now_in_tx;
+use crate::services::recipe_hpp_types::map_db_err;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SupplierPayableDto {
+    pub purchase_order_id: Uuid,
+    pub po_number: String,
+    pub outlet_id: Uuid,
+    pub supplier_id: Uuid,
+    pub supplier_name: String,
+    pub purchase_date: NaiveDate,
+    pub due_date: Option<NaiveDate>,
+    pub payment_status: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub total_amount: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub paid_amount: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub balance_due: Decimal,
+    pub is_overdue: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SupplierPaymentDto {
+    pub id: Uuid,
+    pub purchase_order_id: Uuid,
+    pub payment_method_id: Uuid,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub amount: Decimal,
+    pub paid_at: DateTime<Utc>,
+    pub proof_asset_id: Option<Uuid>,
+    pub idempotency_key: String,
+    pub resulting_payment_status: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub remaining_balance: Decimal,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct RecordSupplierPaymentRequest {
+    pub payment_method_id: Uuid,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub amount: Decimal,
+    pub paid_at: Option<DateTime<Utc>>,
+    pub proof_asset_id: Option<Uuid>,
+    pub notes: Option<String>,
+}
+
+type PayableRow = (
+    Uuid,
+    String,
+    Uuid,
+    Uuid,
+    String,
+    NaiveDate,
+    Option<NaiveDate>,
+    String,
+    Decimal,
+    Decimal,
+);
+
+type SupplierPaymentRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    Decimal,
+    DateTime<Utc>,
+    Option<Uuid>,
+    String,
+);
+
+pub async fn list_payables_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Option<Uuid>,
+    include_settled: bool,
+    page: i64,
+    per_page: i64,
+) -> AppResult<(Vec<SupplierPayableDto>, i64)> {
+    let limit = per_page.clamp(1, 100);
+    let offset = (page.max(1) - 1) * limit;
+    let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
+
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM purchase_orders po \
+         WHERE po.tenant_id=$1 AND po.deleted_at IS NULL \
+           AND ($2::uuid IS NULL OR po.outlet_id=$2) \
+           AND ($3::bool OR po.payment_status IN ('TEMPO'::purchase_payment_status, 'PARTIAL'::purchase_payment_status))",
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(include_settled)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let rows: Vec<PayableRow> = sqlx::query_as(
+        "SELECT po.id, po.po_number, po.outlet_id, po.supplier_id, s.name, \
+                po.purchase_date, po.due_date, po.payment_status::text, \
+                po.total_amount, po.paid_amount \
+         FROM purchase_orders po \
+         JOIN suppliers s ON s.id = po.supplier_id \
+         WHERE po.tenant_id=$1 AND po.deleted_at IS NULL \
+           AND ($2::uuid IS NULL OR po.outlet_id=$2) \
+           AND ($3::bool OR po.payment_status IN ('TEMPO'::purchase_payment_status, 'PARTIAL'::purchase_payment_status)) \
+         ORDER BY po.due_date ASC NULLS LAST, po.purchase_date DESC \
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(include_settled)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            let balance_due = round_scale4((r.8 - r.9).max(Decimal::ZERO));
+            let is_overdue = balance_due > Decimal::ZERO && r.6.is_some_and(|d| d < today);
+            SupplierPayableDto {
+                purchase_order_id: r.0,
+                po_number: r.1,
+                outlet_id: r.2,
+                supplier_id: r.3,
+                supplier_name: r.4,
+                purchase_date: r.5,
+                due_date: r.6,
+                payment_status: r.7,
+                total_amount: r.8,
+                paid_amount: r.9,
+                balance_due,
+                is_overdue,
+            }
+        })
+        .collect();
+
+    Ok((items, total))
+}
+
+pub async fn list_supplier_payments_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    purchase_id: Uuid,
+) -> AppResult<Vec<SupplierPaymentDto>> {
+    let po: Option<(Decimal, Decimal, String)> = sqlx::query_as(
+        "SELECT total_amount, paid_amount, payment_status::text \
+         FROM purchase_orders WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(purchase_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let Some((tot, paid, pstatus)) = po else {
+        return Err(AppError::NotFound("Pembelian tidak ditemukan".to_owned()));
+    };
+    let rem = round_scale4((tot - paid).max(Decimal::ZERO));
+
+    let rows: Vec<SupplierPaymentRow> = sqlx::query_as(
+        "SELECT id, purchase_order_id, payment_method_id, amount, paid_at, proof_asset_id, idempotency_key \
+         FROM supplier_payments WHERE tenant_id=$1 AND purchase_order_id=$2 \
+         ORDER BY paid_at DESC, created_at DESC",
+    )
+    .bind(tenant_id)
+    .bind(purchase_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| SupplierPaymentDto {
+            id: r.0,
+            purchase_order_id: r.1,
+            payment_method_id: r.2,
+            amount: r.3,
+            paid_at: r.4,
+            proof_asset_id: r.5,
+            idempotency_key: r.6,
+            resulting_payment_status: pstatus.clone(),
+            remaining_balance: rem,
+        })
+        .collect())
+}
+
+/// Records an idempotent supplier payment (`PRD-F-31`), locks `purchase_orders` (`FOR UPDATE`),
+/// blocks overpayment, transitions `TEMPO -> PARTIAL -> LUNAS`, and writes a corresponding
+/// `BISNIS`/`OUT`/`SUPPLIER_PAYMENT` entry into `cash_ledger_entries` (excluded from P&L opex!).
+pub async fn record_supplier_payment_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    purchase_id: Uuid,
+    idem_key: &str,
+    req: &RecordSupplierPaymentRequest,
+) -> AppResult<(SupplierPaymentDto, bool)> {
+    if req.amount <= Decimal::ZERO {
+        return Err(AppError::validation(
+            "amount",
+            "Nominal pembayaran hutang supplier harus lebih besar dari 0",
+        ));
+    }
+
+    // Idempotent replay check
+    let existing: Option<SupplierPaymentRow> =
+        sqlx::query_as(
+            "SELECT id, purchase_order_id, payment_method_id, amount, paid_at, proof_asset_id, idempotency_key \
+             FROM supplier_payments WHERE tenant_id=$1 AND idempotency_key=$2 LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(idem_key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    if let Some(ex) = existing {
+        let (tot, paid, pstatus): (Decimal, Decimal, String) = sqlx::query_as(
+            "SELECT total_amount, paid_amount, payment_status::text \
+             FROM purchase_orders WHERE id=$1 AND tenant_id=$2",
+        )
+        .bind(ex.1)
+        .bind(tenant_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        return Ok((
+            SupplierPaymentDto {
+                id: ex.0,
+                purchase_order_id: ex.1,
+                payment_method_id: ex.2,
+                amount: ex.3,
+                paid_at: ex.4,
+                proof_asset_id: ex.5,
+                idempotency_key: ex.6,
+                resulting_payment_status: pstatus,
+                remaining_balance: round_scale4((tot - paid).max(Decimal::ZERO)),
+            },
+            false,
+        ));
+    }
+
+    let po: Option<(Uuid, String, Decimal, Decimal, String)> = sqlx::query_as(
+        "SELECT outlet_id, po_number, total_amount, paid_amount, payment_status::text \
+         FROM purchase_orders WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(purchase_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let Some((outlet_id, po_number, total_amount, paid_amount, cur_status)) = po else {
+        return Err(AppError::NotFound("Pembelian tidak ditemukan".to_owned()));
+    };
+
+    if cur_status == "LUNAS" {
+        return Err(AppError::Conflict(
+            "Pembelian sudah berstatus LUNAS".to_owned(),
+        ));
+    }
+
+    let pm_ok: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM payment_methods WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(req.payment_method_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    if pm_ok.is_none() {
+        return Err(AppError::NotFound(
+            "Metode pembayaran tidak ditemukan".to_owned(),
+        ));
+    }
+
+    let balance_due = round_scale4(total_amount - paid_amount);
+    let pay_amt = round_scale4(req.amount);
+    if pay_amt > balance_due {
+        return Err(AppError::validation(
+            "amount",
+            "Nominal pembayaran melebihi sisa hutang supplier",
+        ));
+    }
+
+    let new_paid = round_scale4(paid_amount + pay_amt);
+    let new_rem = round_scale4((total_amount - new_paid).max(Decimal::ZERO));
+    let next_status = if new_rem == Decimal::ZERO {
+        "LUNAS"
+    } else {
+        "PARTIAL"
+    };
+    let paid_at = req.paid_at.unwrap_or_else(Utc::now);
+    let pay_id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO supplier_payments \
+            (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, proof_asset_id) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(pay_id)
+    .bind(tenant_id)
+    .bind(purchase_id)
+    .bind(req.payment_method_id)
+    .bind(pay_amt)
+    .bind(paid_at)
+    .bind(idem_key)
+    .bind(req.proof_asset_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    sqlx::query(
+        "UPDATE purchase_orders SET paid_amount=$3, payment_status=$4::purchase_payment_status, updated_at=NOW() \
+         WHERE id=$1 AND tenant_id=$2",
+    )
+    .bind(purchase_id)
+    .bind(tenant_id)
+    .bind(new_paid)
+    .bind(next_status)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let clean_notes = req
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ammonia::clean)
+        .unwrap_or_else(|| format!("Pembayaran hutang supplier {po_number}"));
+
+    sqlx::query(
+        "INSERT INTO cash_ledger_entries \
+            (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, \
+             occurred_at, ref_table, ref_id, notes, idempotency_key) \
+         VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,\
+                 'SUPPLIER_PAYMENT'::cash_entry_kind,$4,$5,'supplier_payments',$6,$7,$8) \
+         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .bind(pay_amt)
+    .bind(paid_at)
+    .bind(pay_id)
+    .bind(clean_notes)
+    .bind(format!("{idem_key}:cash"))
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok((
+        SupplierPaymentDto {
+            id: pay_id,
+            purchase_order_id: purchase_id,
+            payment_method_id: req.payment_method_id,
+            amount: pay_amt,
+            paid_at,
+            proof_asset_id: req.proof_asset_id,
+            idempotency_key: idem_key.to_owned(),
+            resulting_payment_status: next_status.to_owned(),
+            remaining_balance: new_rem,
+        },
+        true,
+    ))
+}

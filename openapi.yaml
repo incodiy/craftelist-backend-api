@@ -1026,17 +1026,37 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreatePurchaseRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PurchaseOrderEnvelope' } } } }
+  /purchases/payables:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Daftar hutang supplier TEMPO / PARTIAL beserta status jatuh tempo (Wave 1.5 PRD-F-31)
+      operationId: listSupplierPayables
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: include_settled, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPayableListEnvelope' } } } }
   /purchases/{purchase_id}/payments:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Riwayat cicilan / pembayaran hutang supplier per PO (Wave 1.5 PRD-F-31)
+      operationId: listSupplierPayments
+      parameters:
+        - { name: purchase_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentListEnvelope' } } } }
     post:
       tags: [Purchasing & Inventory FEFO]
-      summary: Pelunasan hutang supplier / pembelian TEMPO (PRD-F-31)
+      summary: Pelunasan / cicilan hutang supplier TEMPO idempoten (PRD-F-31)
       operationId: recordSupplierPayment
       parameters:
         - { name: purchase_id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentRequest' } } } }
       responses:
-        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PurchaseOrderEnvelope' } } } }
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentEnvelope' } } } }
   /inventory/lots:
     get:
       tags: [Purchasing & Inventory FEFO]
@@ -1068,6 +1088,16 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryAlertsEnvelope' } } } }
   /inventory/opnames:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Daftar sesi stock opname beserta baris selisih lot (Wave 1.5 PRD-F-17)
+      operationId: listStockOpnames
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StockOpnameListEnvelope' } } } }
     post:
       tags: [Purchasing & Inventory FEFO]
       summary: Membuat sesi stock opname berkala (Wave 1.5 PRD-F-17)
@@ -1075,7 +1105,39 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateOpnameRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/StockOpnameEnvelope' } } } }
+  /inventory/opnames/{opname_id}/post:
+    post:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Memposting penyesuaian stock opname (DRAFT -> POSTED, 0g == Rp 0, write-off susut)
+      operationId: postStockOpname
+      parameters:
+        - { name: opname_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StockOpnameEnvelope' } } } }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /inventory/waste-analytics:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Analitik waste & spoilage single-source berdasarkan alasan waste (Wave 1.5 PRD-F-17)
+      operationId: getWasteAnalytics
+      parameters:
+        - { name: date_from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/WasteAnalyticsEnvelope' } } } }
   /inventory/transfers:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Daftar mutasi transfer lot FEFO antar-outlet (Wave 1.5 PRD-F-20)
+      operationId: listStockTransfers
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StockTransferListEnvelope' } } } }
     post:
       tags: [Purchasing & Inventory FEFO]
       summary: Membuat mutasi transfer lot FEFO antar-outlet (Wave 1.5 PRD-F-20)
@@ -1083,6 +1145,29 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateTransferRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/StockTransferEnvelope' } } } }
+  /inventory/transfers/{transfer_id}/ship:
+    post:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Mengirim lot dari outlet asal (DRAFT -> IN_TRANSIT)
+      operationId: shipStockTransfer
+      parameters:
+        - { name: transfer_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StockTransferEnvelope' } } } }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /inventory/transfers/{transfer_id}/receive:
+    post:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Menerima lot di lokasi simpan outlet tujuan (IN_TRANSIT -> RECEIVED)
+      operationId: receiveStockTransfer
+      parameters:
+        - { name: transfer_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReceiveTransferRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StockTransferEnvelope' } } } }
+        '409': { $ref: '#/components/responses/ConflictError' }
 
   /production/material-shortages:
     get:
@@ -2090,7 +2175,39 @@ components:
         status: { type: string, enum: [DRAFT, RECEIVED, CANCELLED] }
     PurchaseOrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PurchaseOrderDto' } } }
     PurchaseOrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    SupplierPaymentRequest: { type: object, required: [payment_method_id, amount, paid_at], properties: { payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, paid_at: { type: string, format: date-time }, proof_asset_id: { type: string, format: uuid } } }
+    SupplierPaymentRequest: { type: object, required: [payment_method_id, amount], properties: { payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, paid_at: { type: string, format: date-time }, proof_asset_id: { type: string, format: uuid, nullable: true }, notes: { type: string, nullable: true } } }
+    SupplierPayableDto:
+      type: object
+      required: [purchase_order_id, po_number, outlet_id, supplier_id, supplier_name, purchase_date, payment_status, total_amount, paid_amount, balance_due, is_overdue]
+      properties:
+        purchase_order_id: { type: string, format: uuid }
+        po_number: { type: string }
+        outlet_id: { type: string, format: uuid }
+        supplier_id: { type: string, format: uuid }
+        supplier_name: { type: string }
+        purchase_date: { type: string, format: date }
+        due_date: { type: string, format: date, nullable: true }
+        payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        balance_due: { $ref: '#/components/schemas/DecimalString' }
+        is_overdue: { type: boolean }
+    SupplierPayableListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SupplierPayableDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    SupplierPaymentDto:
+      type: object
+      required: [id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, resulting_payment_status, remaining_balance]
+      properties:
+        id: { type: string, format: uuid }
+        purchase_order_id: { type: string, format: uuid }
+        payment_method_id: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+        idempotency_key: { type: string }
+        resulting_payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
+        remaining_balance: { $ref: '#/components/schemas/DecimalString' }
+    SupplierPaymentEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/SupplierPaymentDto' } } }
+    SupplierPaymentListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SupplierPaymentDto' } } } }
 
     InventoryLotDto:
       type: object
@@ -2118,10 +2235,84 @@ components:
     LotWriteOffDto: { allOf: [{ $ref: '#/components/schemas/LotWriteOffRequest' }, { type: object, required: [id, value_written_off], properties: { id: { type: string, format: uuid }, value_written_off: { $ref: '#/components/schemas/DecimalString' } } }] }
     LotWriteOffEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/LotWriteOffDto' } } }
 
-    CreateOpnameRequest: { type: object, required: [outlet_id, warehouse_id], properties: { outlet_id: { type: string, format: uuid }, warehouse_id: { type: string, format: uuid } } }
-    StockOpnameEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [id, opname_code, status], properties: { id: { type: string, format: uuid }, opname_code: { type: string }, status: { type: string, enum: [DRAFT, COUNTING, POSTED, CANCELLED] } } } } }
+    CreateOpnameLineInput: { type: object, required: [inventory_lot_id, counted_qty], properties: { inventory_lot_id: { type: string, format: uuid }, counted_qty: { $ref: '#/components/schemas/DecimalString' }, waste_reason_id: { type: string, format: uuid, nullable: true } } }
+    CreateOpnameRequest: { type: object, required: [outlet_id, warehouse_id, lines], properties: { outlet_id: { type: string, format: uuid }, warehouse_id: { type: string, format: uuid }, lines: { type: array, items: { $ref: '#/components/schemas/CreateOpnameLineInput' } } } }
+    StockOpnameLineDto:
+      type: object
+      required: [id, inventory_lot_id, lot_code, item_name, system_qty, counted_qty, variance_qty]
+      properties:
+        id: { type: string, format: uuid }
+        inventory_lot_id: { type: string, format: uuid }
+        lot_code: { type: string }
+        item_name: { type: string }
+        system_qty: { $ref: '#/components/schemas/DecimalString' }
+        counted_qty: { $ref: '#/components/schemas/DecimalString' }
+        variance_qty: { $ref: '#/components/schemas/DecimalString' }
+        waste_reason_id: { type: string, format: uuid, nullable: true }
+    StockOpnameDto:
+      type: object
+      required: [id, opname_code, outlet_id, warehouse_id, status, created_at, lines]
+      properties:
+        id: { type: string, format: uuid }
+        opname_code: { type: string }
+        outlet_id: { type: string, format: uuid }
+        warehouse_id: { type: string, format: uuid }
+        status: { type: string, enum: [DRAFT, COUNTING, POSTED, CANCELLED] }
+        posted_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        lines: { type: array, items: { $ref: '#/components/schemas/StockOpnameLineDto' } }
+    StockOpnameEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/StockOpnameDto' } } }
+    StockOpnameListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/StockOpnameDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    WasteReasonBreakdownDto:
+      type: object
+      required: [reason_name, total_value, incident_count]
+      properties:
+        waste_reason_id: { type: string, format: uuid, nullable: true }
+        reason_name: { type: string }
+        total_value: { $ref: '#/components/schemas/DecimalString' }
+        incident_count: { type: integer }
+    WasteAnalyticsDto:
+      type: object
+      required: [date_from, date_to, lot_write_off_value, batch_failure_value, total_waste_value, by_reason]
+      properties:
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        lot_write_off_value: { $ref: '#/components/schemas/DecimalString' }
+        batch_failure_value: { $ref: '#/components/schemas/DecimalString' }
+        total_waste_value: { $ref: '#/components/schemas/DecimalString' }
+        by_reason: { type: array, items: { $ref: '#/components/schemas/WasteReasonBreakdownDto' } }
+    WasteAnalyticsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/WasteAnalyticsDto' } } }
     CreateTransferRequest: { type: object, required: [from_outlet_id, to_outlet_id, items], properties: { from_outlet_id: { type: string, format: uuid }, to_outlet_id: { type: string, format: uuid }, items: { type: array, items: { type: object, required: [source_lot_id, qty_sent], properties: { source_lot_id: { type: string, format: uuid }, qty_sent: { $ref: '#/components/schemas/DecimalString' } } } } } }
-    StockTransferEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [id, transfer_code, status], properties: { id: { type: string, format: uuid }, transfer_code: { type: string }, status: { type: string, enum: [DRAFT, IN_TRANSIT, RECEIVED, CANCELLED] } } } } }
+    ReceiveTransferItemInput: { type: object, required: [transfer_item_id, qty_received], properties: { transfer_item_id: { type: string, format: uuid }, qty_received: { $ref: '#/components/schemas/DecimalString' }, waste_reason_id: { type: string, format: uuid, nullable: true } } }
+    ReceiveTransferRequest: { type: object, required: [dest_storage_location_id], properties: { dest_storage_location_id: { type: string, format: uuid }, items: { type: array, nullable: true, items: { $ref: '#/components/schemas/ReceiveTransferItemInput' } } } }
+    StockTransferItemDto:
+      type: object
+      required: [id, source_lot_id, lot_code, item_name, qty_sent]
+      properties:
+        id: { type: string, format: uuid }
+        source_lot_id: { type: string, format: uuid }
+        dest_lot_id: { type: string, format: uuid, nullable: true }
+        lot_code: { type: string }
+        item_name: { type: string }
+        expiry_date: { type: string, format: date, nullable: true }
+        qty_sent: { $ref: '#/components/schemas/DecimalString' }
+        qty_received: { $ref: '#/components/schemas/DecimalString', nullable: true }
+    StockTransferDto:
+      type: object
+      required: [id, transfer_code, from_outlet_id, to_outlet_id, status, created_at, items]
+      properties:
+        id: { type: string, format: uuid }
+        transfer_code: { type: string }
+        from_outlet_id: { type: string, format: uuid }
+        to_outlet_id: { type: string, format: uuid }
+        status: { type: string, enum: [DRAFT, IN_TRANSIT, RECEIVED, CANCELLED] }
+        shipped_at: { type: string, format: date-time, nullable: true }
+        received_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/StockTransferItemDto' } }
+    StockTransferEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/StockTransferDto' } } }
+    StockTransferListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/StockTransferDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     CreateProductionBatchRequest:
       type: object

@@ -53,6 +53,12 @@ use crate::services::finance_service::{
 };
 use crate::services::import_service::ImportJobDto;
 use crate::services::member_service::{MemberDto, PrivacyRequestDto};
+use crate::services::opname_service::{
+    CreateOpnameLineInput, CreateOpnameRequest, StockOpnameDto, StockOpnameLineDto,
+};
+use crate::services::payable_service::{
+    RecordSupplierPaymentRequest, SupplierPayableDto, SupplierPaymentDto,
+};
 use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
 };
@@ -60,6 +66,11 @@ use crate::services::recipe_hpp_types::{
     ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
+use crate::services::transfer_service::{
+    CreateTransferItemInput, CreateTransferRequest, ReceiveTransferItemInput,
+    ReceiveTransferRequest, StockTransferDto, StockTransferItemDto,
+};
+use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBreakdownDto};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -183,7 +194,22 @@ use crate::services::tenant_service::{OutletDto, TenantProfileDto};
         GuestPaymentProofRequest,
         CashLedgerEntryDto,
         CreateCashLedgerRequest,
-        ProfitAndLossDto
+        ProfitAndLossDto,
+        CreateOpnameLineInput,
+        CreateOpnameRequest,
+        StockOpnameLineDto,
+        StockOpnameDto,
+        WasteReasonBreakdownDto,
+        WasteAnalyticsDto,
+        CreateTransferItemInput,
+        CreateTransferRequest,
+        ReceiveTransferItemInput,
+        ReceiveTransferRequest,
+        StockTransferItemDto,
+        StockTransferDto,
+        SupplierPayableDto,
+        SupplierPaymentDto,
+        RecordSupplierPaymentRequest
     ))
 )]
 pub struct ApiDoc;
