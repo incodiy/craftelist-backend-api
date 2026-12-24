@@ -50,6 +50,9 @@ use crate::services::auth_service::{
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
 use crate::services::capex_service::{CapexAssetDto, CreateCapexRequest, UpdateCapexRequest};
 use crate::services::cockpit_service::{OutletCockpitSummaryDto, OwnerCockpitDto, TopSkuProfitDto};
+use crate::services::customer_hybrid_service::{
+    CustomerOrderSummaryDto, CustomerSavedTenantDto, DirectoryOutletDto, SaveCustomerTenantRequest,
+};
 use crate::services::device_token_service::{DeviceTokenDto, RegisterDeviceTokenRequest};
 use crate::services::finance_service::{
     CashLedgerEntryDto, CreateCashLedgerRequest, ProfitAndLossDto,
@@ -242,7 +245,11 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         PosSyncBatchRequest,
         PosSyncEventResultDto,
         PosSyncBatchData,
-        PosSyncPullData
+        PosSyncPullData,
+        DirectoryOutletDto,
+        SaveCustomerTenantRequest,
+        CustomerSavedTenantDto,
+        CustomerOrderSummaryDto
     ))
 )]
 pub struct ApiDoc;

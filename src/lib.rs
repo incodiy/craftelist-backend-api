@@ -26,7 +26,7 @@ use crate::routes::{
     order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
     privacy_routes, production_routes, production_shortage_routes, public_order_routes,
     public_storefront_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes,
-    w15_router, w2_router, webhook_routes,
+    w15_router, w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -414,6 +414,8 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .merge(w15_router::build_w15_router())
         // Phase 7 (Wave 2 Offline POS Sync): Task 7a-api sub-router
         .merge(w2_router::build_w2_router())
+        // Phase 8 (Wave 3 Customer Hybrid App): Task 8a-api sub-router
+        .merge(w3_router::build_w3_router())
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state);

@@ -78,6 +78,20 @@ where
     Ok(val)
 }
 
+/// Cross-tenant customer transaction scoped strictly to `app.current_user_id` (`PRD-F-14`).
+pub async fn with_customer_user_tx<T, F, Fut>(pool: &PgPool, user_id: Uuid, f: F) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_customer").await?;
+    set_local_cfg(&mut tx, "app.current_user_id", &user_id.to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
 pub async fn with_public_tx<T, F, Fut>(pool: &PgPool, tenant_id: Option<Uuid>, f: F) -> AppResult<T>
 where
     F: FnOnce(Transaction<'static, Postgres>) -> Fut,
