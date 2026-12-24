@@ -1,0 +1,73 @@
+use axum::routing::{get, patch, post};
+use axum::Router;
+
+use crate::routes::{
+    capex_routes, cockpit_routes, opname_routes, payable_routes, promotion_routes, transfer_routes,
+};
+use crate::AppState;
+
+/// Wave 1.5 (*Should Have*) sub-router (`Phase 6`, Tasks `6a` & `6b`).
+/// Kept separate from `src/lib.rs` to stay strictly under the 500-line file cap (Invariant #13)
+/// while preserving full `/api/v1/...` paths for `verify_gate.py` `G7B` route auditing.
+pub fn build_w15_router() -> Router<AppState> {
+    Router::new()
+        // Task 6a: PRD-F-17 Opnames & Waste, PRD-F-20 Transfers, PRD-F-31 Payables
+        .route(
+            "/api/v1/inventory/opnames",
+            get(opname_routes::list_opnames).post(opname_routes::create_opname),
+        )
+        .route(
+            "/api/v1/inventory/opnames/{opname_id}/post",
+            post(opname_routes::post_opname),
+        )
+        .route(
+            "/api/v1/inventory/waste-analytics",
+            get(opname_routes::get_waste_analytics),
+        )
+        .route(
+            "/api/v1/inventory/transfers",
+            get(transfer_routes::list_transfers).post(transfer_routes::create_transfer),
+        )
+        .route(
+            "/api/v1/inventory/transfers/{transfer_id}/ship",
+            post(transfer_routes::ship_transfer),
+        )
+        .route(
+            "/api/v1/inventory/transfers/{transfer_id}/receive",
+            post(transfer_routes::receive_transfer),
+        )
+        .route(
+            "/api/v1/purchases/payables",
+            get(payable_routes::list_payables),
+        )
+        .route(
+            "/api/v1/purchases/{purchase_id}/payments",
+            get(payable_routes::list_purchase_payments)
+                .post(payable_routes::record_purchase_payment),
+        )
+        // Task 6b: PRD-F-18 CapEx & ROI, PRD-F-21 Owner Cockpit, PRD-F-22 Promotions
+        .route(
+            "/api/v1/finance/capex",
+            get(capex_routes::list_capex_assets).post(capex_routes::create_capex_asset),
+        )
+        .route(
+            "/api/v1/finance/capex/{capex_id}",
+            patch(capex_routes::update_capex_asset).delete(capex_routes::delete_capex_asset),
+        )
+        .route(
+            "/api/v1/finance/owner-cockpit",
+            get(cockpit_routes::get_owner_cockpit),
+        )
+        .route(
+            "/api/v1/promotions",
+            get(promotion_routes::list_promotions).post(promotion_routes::create_promotion),
+        )
+        .route(
+            "/api/v1/promotions/{promotion_id}",
+            patch(promotion_routes::update_promotion).delete(promotion_routes::delete_promotion),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/promotions",
+            get(promotion_routes::list_public_promotions),
+        )
+}

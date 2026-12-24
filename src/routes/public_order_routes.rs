@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{Duration, NaiveTime, Utc};
-use craftelist_core::{compute_order_totals, round_scale4, OrderPricingInput};
+use craftelist_core::{round_scale4, OrderPricingInput};
 use uuid::Uuid;
 
 use crate::db::rls_tx::{with_public_tracking_tx, with_public_tx};
@@ -17,6 +17,7 @@ use crate::services::order_lines_service::{insert_order_items_in_tx, LineInsertC
 use crate::services::order_service::{
     generate_order_no, reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
 };
+use crate::services::promotion_service::redeem_promo_and_price_order_in_tx;
 use crate::services::public_storefront_service::{
     check_guest_proof_rate_limit, extract_optional_user_id, generate_tracking_token,
     load_public_order_status_in_tx, proof_mime_to_ext, resolve_public_tenant,
@@ -193,7 +194,7 @@ pub async fn create_public_order(
             LineInsertCtx {
                 tenant_id: tid,
                 outlet_id: req.outlet_id,
-                user_id: opt_user_id.unwrap_or(customer_id),
+                user_id: opt_user_id,
                 order_id,
                 order_type: &order_type,
                 idem_key: &idem_key,
@@ -224,24 +225,32 @@ pub async fn create_public_order(
             }
         }
 
-        let pricing = compute_order_totals(OrderPricingInput {
-            subtotal: summary.subtotal,
-            delivery_fee,
-            tax_enabled,
-            tax_rate_pct: tax_pct,
-            service_charge_pct: svc_pct,
-        });
+        let pricing = redeem_promo_and_price_order_in_tx(
+            &mut tx,
+            tid,
+            req.promo_code.as_deref(),
+            summary.total_item_qty,
+            OrderPricingInput {
+                subtotal: summary.subtotal,
+                delivery_fee,
+                tax_enabled,
+                tax_rate_pct: tax_pct,
+                service_charge_pct: svc_pct,
+            },
+        )
+        .await?;
 
         sqlx::query(
             "UPDATE orders \
-             SET subtotal_amount=$3, tax_amount=$4, service_charge_amount=$5, \
-                 delivery_fee_amount=$6, total_amount=$7, total_direct_cogs_snapshot=$8, \
+             SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
+                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, \
                  updated_at=NOW() \
              WHERE id=$1 AND tenant_id=$2",
         )
         .bind(order_id)
         .bind(tid)
         .bind(pricing.subtotal_amount)
+        .bind(pricing.discount_amount)
         .bind(pricing.tax_amount)
         .bind(pricing.service_charge_amount)
         .bind(pricing.delivery_fee_amount)
@@ -256,6 +265,7 @@ pub async fn create_public_order(
             tracking_token: raw_token_ret,
             status: "PENDING_PAYMENT".to_owned(),
             subtotal_amount: pricing.subtotal_amount.to_string(),
+            discount_amount: pricing.discount_amount.to_string(),
             delivery_fee_amount: pricing.delivery_fee_amount.to_string(),
             tax_amount: pricing.tax_amount.to_string(),
             service_charge_amount: pricing.service_charge_amount.to_string(),

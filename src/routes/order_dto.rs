@@ -35,6 +35,7 @@ pub struct CreateOrderRequest {
     pub pickup_date: Option<NaiveDate>,
     pub delivery_address: Option<String>,
     pub notes: Option<String>,
+    pub promo_code: Option<String>,
     pub items: Vec<OrderItemInput>,
 }
 
@@ -85,6 +86,7 @@ pub struct OrderDto {
     pub pickup_date: Option<NaiveDate>,
     pub reservation_expires_at: Option<DateTime<Utc>>,
     pub subtotal_amount: String,
+    pub discount_amount: String,
     pub tax_amount: String,
     pub service_charge_amount: String,
     pub delivery_fee_amount: String,

@@ -361,7 +361,7 @@ pub async fn complete_batch(
                     tenant_id: ctx.tenant_id, outlet_id, item_id, required_qty: req_qty,
                     reference_date: today, movement_type: "PRODUCTION_CONSUME",
                     ref_table: "production_batches", ref_id: batch_id,
-                    idem_prefix: &prefix, user_id: ctx.user.user_id,
+                    idem_prefix: &prefix, user_id: Some(ctx.user.user_id),
                 }).await?;
             }
             let costing = compute_actual_unit_cogs(total_cost, actual_yield)

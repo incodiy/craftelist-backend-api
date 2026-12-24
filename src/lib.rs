@@ -23,10 +23,10 @@ use crate::routes::{
     admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, finance_routes,
     health, import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
-    opname_routes, order_payment_routes, order_routes, order_void_routes, payable_routes,
-    payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
-    production_shortage_routes, public_order_routes, public_storefront_routes, purchase_routes,
-    recipe_routes, shift_routes, tenant_routes, transfer_routes, webhook_routes,
+    order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
+    privacy_routes, production_routes, production_shortage_routes, public_order_routes,
+    public_storefront_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes,
+    w15_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -410,40 +410,8 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(finance_routes::list_cash_ledger).post(finance_routes::create_cash_ledger_entry),
         )
         .route("/api/v1/finance/pnl", get(finance_routes::get_pnl))
-        // Phase 6 Task 6a (Wave 1.5): PRD-F-17 Opnames & Waste, PRD-F-20 Transfers, PRD-F-31 Payables
-        .route(
-            "/api/v1/inventory/opnames",
-            get(opname_routes::list_opnames).post(opname_routes::create_opname),
-        )
-        .route(
-            "/api/v1/inventory/opnames/{opname_id}/post",
-            post(opname_routes::post_opname),
-        )
-        .route(
-            "/api/v1/inventory/waste-analytics",
-            get(opname_routes::get_waste_analytics),
-        )
-        .route(
-            "/api/v1/inventory/transfers",
-            get(transfer_routes::list_transfers).post(transfer_routes::create_transfer),
-        )
-        .route(
-            "/api/v1/inventory/transfers/{transfer_id}/ship",
-            post(transfer_routes::ship_transfer),
-        )
-        .route(
-            "/api/v1/inventory/transfers/{transfer_id}/receive",
-            post(transfer_routes::receive_transfer),
-        )
-        .route(
-            "/api/v1/purchases/payables",
-            get(payable_routes::list_payables),
-        )
-        .route(
-            "/api/v1/purchases/{purchase_id}/payments",
-            get(payable_routes::list_purchase_payments)
-                .post(payable_routes::record_purchase_payment),
-        )
+        // Phase 6 (Wave 1.5 Should Have): Tasks 6a & 6b sub-router
+        .merge(w15_router::build_w15_router())
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state);

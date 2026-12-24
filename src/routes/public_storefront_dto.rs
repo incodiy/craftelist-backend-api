@@ -123,6 +123,7 @@ pub struct CreatePublicOrderRequest {
     pub notes: Option<String>,
     pub customer_name: String,
     pub customer_phone: String,
+    pub promo_code: Option<String>,
     pub items: Vec<OrderItemInput>,
 }
 
@@ -132,6 +133,7 @@ pub struct PublicOrderCreatedDto {
     pub tracking_token: String,
     pub status: String,
     pub subtotal_amount: String,
+    pub discount_amount: String,
     pub delivery_fee_amount: String,
     pub tax_amount: String,
     pub service_charge_amount: String,

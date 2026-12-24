@@ -48,6 +48,8 @@ use crate::services::auth_service::{
     UserTenantMembershipDto,
 };
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
+use crate::services::capex_service::{CapexAssetDto, CreateCapexRequest, UpdateCapexRequest};
+use crate::services::cockpit_service::{OutletCockpitSummaryDto, OwnerCockpitDto, TopSkuProfitDto};
 use crate::services::finance_service::{
     CashLedgerEntryDto, CreateCashLedgerRequest, ProfitAndLossDto,
 };
@@ -61,6 +63,9 @@ use crate::services::payable_service::{
 };
 use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
+};
+use crate::services::promotion_service::{
+    CreatePromotionRequest, PromotionDto, PublicPromotionDto, UpdatePromotionRequest,
 };
 use crate::services::recipe_hpp_types::{
     ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
@@ -209,7 +214,17 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         StockTransferDto,
         SupplierPayableDto,
         SupplierPaymentDto,
-        RecordSupplierPaymentRequest
+        RecordSupplierPaymentRequest,
+        CapexAssetDto,
+        CreateCapexRequest,
+        UpdateCapexRequest,
+        OutletCockpitSummaryDto,
+        TopSkuProfitDto,
+        OwnerCockpitDto,
+        PromotionDto,
+        PublicPromotionDto,
+        CreatePromotionRequest,
+        UpdatePromotionRequest
     ))
 )]
 pub struct ApiDoc;

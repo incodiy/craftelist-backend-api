@@ -5,7 +5,9 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::routes::order_dto::{OrderDto, OrderItemDto, OrderItemModifierDto, OrderPaymentDto};
+use crate::routes::order_dto::{
+    CreateOrderRequest, OrderDto, OrderItemDto, OrderItemModifierDto, OrderPaymentDto,
+};
 use crate::services::recipe_hpp_types::map_db_err;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -21,6 +23,7 @@ pub struct OrderHeaderRow {
     pub pickup_date: Option<NaiveDate>,
     pub reservation_expires_at: Option<DateTime<Utc>>,
     pub subtotal_amount: Decimal,
+    pub discount_amount: Decimal,
     pub tax_amount: Decimal,
     pub service_charge_amount: Decimal,
     pub delivery_fee_amount: Decimal,
@@ -52,6 +55,7 @@ pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
         pickup_date: r.pickup_date,
         reservation_expires_at: r.reservation_expires_at,
         subtotal_amount: round_scale4(r.subtotal_amount).to_string(),
+        discount_amount: round_scale4(r.discount_amount).to_string(),
         tax_amount: round_scale4(r.tax_amount).to_string(),
         service_charge_amount: round_scale4(r.service_charge_amount).to_string(),
         delivery_fee_amount: round_scale4(r.delivery_fee_amount).to_string(),
@@ -214,7 +218,7 @@ pub async fn load_order_detail_in_tx(
         "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
                 o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
                 o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
-                o.subtotal_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
+                o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                 o.total_amount, o.paid_amount, o.deposit_liability_amount, \
                 o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
                 tc.phone AS customer_phone, o.delivery_address, \
@@ -426,4 +430,51 @@ pub async fn release_po_quota_in_tx(
         .map_err(map_db_err)?;
     }
     Ok(())
+}
+
+const ALLOWED_CHANNELS: &[&str] = &[
+    "WEB_POS",
+    "DESKTOP_POS",
+    "MOBILE_POS",
+    "STOREFRONT_WEB",
+    "CUSTOMER_APP",
+];
+
+pub fn validate_create_order_input(
+    req: &CreateOrderRequest,
+) -> AppResult<(String, String, String)> {
+    let channel = req.channel.trim().to_ascii_uppercase();
+    if !ALLOWED_CHANNELS.contains(&channel.as_str()) {
+        return Err(AppError::validation(
+            "channel",
+            "Channel pesanan tidak valid",
+        ));
+    }
+    let order_type = req.order_type.trim().to_ascii_uppercase();
+    if order_type != "WALK_IN" && order_type != "PRE_ORDER" {
+        return Err(AppError::validation(
+            "order_type",
+            "order_type wajib WALK_IN atau PRE_ORDER",
+        ));
+    }
+    let fulfillment = req.fulfillment_type.trim().to_ascii_uppercase();
+    if fulfillment != "PICKUP" && fulfillment != "DELIVERY" {
+        return Err(AppError::validation(
+            "fulfillment_type",
+            "fulfillment_type wajib PICKUP atau DELIVERY",
+        ));
+    }
+    if req.items.is_empty() {
+        return Err(AppError::validation(
+            "items",
+            "Pesanan wajib memiliki minimal 1 item",
+        ));
+    }
+    if order_type == "PRE_ORDER" && req.pickup_date.is_none() {
+        return Err(AppError::validation(
+            "pickup_date",
+            "pickup_date wajib diisi untuk PRE_ORDER",
+        ));
+    }
+    Ok((channel, order_type, fulfillment))
 }

@@ -12,7 +12,7 @@ use crate::services::recipe_hpp_types::{map_db_err, parse_pos_dec};
 pub struct LineInsertCtx<'a> {
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
-    pub user_id: Uuid,
+    pub user_id: Option<Uuid>,
     pub order_id: Uuid,
     pub order_type: &'a str,
     pub idem_key: &'a str,
@@ -23,6 +23,7 @@ pub struct OrderLinesSummary {
     pub subtotal: Decimal,
     pub total_direct_cogs: Decimal,
     pub total_quota_weight: i32,
+    pub total_item_qty: Decimal,
 }
 
 pub async fn insert_order_items_in_tx(
@@ -33,9 +34,11 @@ pub async fn insert_order_items_in_tx(
     let mut subtotal = Decimal::ZERO;
     let mut total_direct_cogs = Decimal::ZERO;
     let mut total_quota_weight: i32 = 0;
+    let mut total_item_qty = Decimal::ZERO;
 
     for (i, item) in items.iter().enumerate() {
         let qty = round_scale4(parse_pos_dec("items.qty", &item.qty)?);
+        total_item_qty += qty;
         type VarRow = (String, String, Uuid, i32, Decimal);
         let var: Option<VarRow> = sqlx::query_as(
             "SELECT pv.sku_code, pv.name, pv.linked_inventory_item_id, pv.po_quota_weight, pv.selling_price \
@@ -196,6 +199,7 @@ pub async fn insert_order_items_in_tx(
         subtotal,
         total_direct_cogs,
         total_quota_weight,
+        total_item_qty,
     })
 }
 
@@ -251,7 +255,7 @@ pub async fn fulfill_preorder_fefo_in_tx(
                 ref_table: "orders",
                 ref_id: order_id,
                 idem_prefix: &format!("po-fulfill:{order_id}:item:{idx}"),
-                user_id,
+                user_id: Some(user_id),
             },
         )
         .await?;
@@ -301,7 +305,7 @@ pub async fn fulfill_preorder_fefo_in_tx(
                         ref_table: "orders",
                         ref_id: order_id,
                         idem_prefix: &format!("po-fulfill:{order_id}:item:{idx}:mod:{mi}"),
-                        user_id,
+                        user_id: Some(user_id),
                     },
                 )
                 .await?;

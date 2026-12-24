@@ -203,7 +203,7 @@ pub struct FefoDeductParams<'a> {
     pub ref_table: &'a str,
     pub ref_id: Uuid,
     pub idem_prefix: &'a str,
-    pub user_id: Uuid,
+    pub user_id: Option<Uuid>,
 }
 
 /// Locks lots deterministically (`ORDER BY id ASC`) and delegates FEFO allocation to `craftelist-core`.

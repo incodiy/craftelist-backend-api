@@ -1417,8 +1417,10 @@ paths:
   /finance/owner-cockpit:
     get:
       tags: [Finance & Analytics]
-      summary: Ringkasan eksekutif Owner lintas outlet (Wave 1.5 PRD-F-21)
+      summary: Ringkasan eksekutif Owner lintas outlet (Wave 1.5 PRD-F-21, eksklusif ROLE_OWNER)
       operationId: getOwnerCockpit
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OwnerCockpitEnvelope' } } } }
   /finance/capex:
@@ -1426,31 +1428,79 @@ paths:
       tags: [Finance & Analytics]
       summary: Daftar aset CapEx & estimasi ROI Payback (Wave 1.5 PRD-F-18)
       operationId: listCapexAssets
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CapexListEnvelope' } } } }
     post:
       tags: [Finance & Analytics]
-      summary: Mencatat aset CapEx baru
+      summary: Mencatat aset CapEx baru + entri kas CAPEX_OUT terpisah dari P&L opex
       operationId: createCapexAsset
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CapexRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CapexEnvelope' } } } }
+  /finance/capex/{capex_id}:
+    patch:
+      tags: [Finance & Analytics]
+      summary: Memperbarui metadata aset CapEx
+      operationId: updateCapexAsset
+      parameters: [{ name: capex_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateCapexRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CapexEnvelope' } } } }
+    delete:
+      tags: [Finance & Analytics]
+      summary: Soft-delete aset CapEx
+      operationId: deleteCapexAsset
+      parameters: [{ name: capex_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
   /promotions:
     get:
       tags: [Finance & Analytics]
       summary: Daftar promo, voucher, dan paket bundling (Wave 1.5 PRD-F-22)
       operationId: listPromotions
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: is_active, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionListEnvelope' } } } }
     post:
       tags: [Finance & Analytics]
-      summary: Membuat promo/voucher baru
+      summary: Membuat promo/voucher/bundling baru
       operationId: createPromotion
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionEnvelope' } } } }
+  /promotions/{promotion_id}:
+    patch:
+      tags: [Finance & Analytics]
+      summary: Memperbarui status, kuota, atau masa berlaku promo
+      operationId: updatePromotion
+      parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePromotionRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionEnvelope' } } } }
+    delete:
+      tags: [Finance & Analytics]
+      summary: Soft-delete promo/voucher
+      operationId: deletePromotion
+      parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
+
+  /public/tenants/{slug}/promotions:
+    get:
+      tags: [Public Storefront & Directory]
+      summary: Daftar promo/voucher publik aktif milik tenant (Public DTO Projection steril)
+      operationId: listPublicPromotions
+      security: []
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicPromotionListEnvelope' } } } }
 
   /public/tenants/{slug}/storefront:
     get:
@@ -2536,10 +2586,11 @@ components:
         pickup_date: { type: string, format: date }
         delivery_address: { type: string }
         notes: { type: string }
+        promo_code: { type: string }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     OrderDto:
       type: object
-      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, total_direct_cogs_snapshot, offline_stock_conflict, created_at]
+      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, total_direct_cogs_snapshot, offline_stock_conflict, created_at]
       properties:
         id: { type: string, format: uuid }
         order_no: { type: string }
@@ -2552,6 +2603,7 @@ components:
         pickup_date: { type: string, format: date, nullable: true }
         reservation_expires_at: { type: string, format: date-time, nullable: true }
         subtotal_amount: { $ref: '#/components/schemas/DecimalString' }
+        discount_amount: { $ref: '#/components/schemas/DecimalString' }
         tax_amount: { $ref: '#/components/schemas/DecimalString' }
         service_charge_amount: { $ref: '#/components/schemas/DecimalString' }
         delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }
@@ -2607,15 +2659,63 @@ components:
             net_business_profit: { $ref: '#/components/schemas/DecimalString' }
             personal_cash_out: { $ref: '#/components/schemas/DecimalString' }
             po_deposit_liability_balance: { $ref: '#/components/schemas/DecimalString' }
-    OwnerCockpitEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [today_revenue, po_receivables, personal_cash_out, active_alerts_count], properties: { today_revenue: { $ref: '#/components/schemas/DecimalString' }, po_receivables: { $ref: '#/components/schemas/DecimalString' }, personal_cash_out: { $ref: '#/components/schemas/DecimalString' }, active_alerts_count: { type: integer } } } } }
-    CapexRequest: { type: object, required: [name, purchase_date, acquisition_cost], properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, purchase_date: { type: string, format: date }, acquisition_cost: { $ref: '#/components/schemas/DecimalString' }, target_payback_months: { type: integer } } }
-    CapexDto: { allOf: [{ $ref: '#/components/schemas/CapexRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    OutletCockpitSummaryDto:
+      type: object
+      required: [outlet_id, outlet_code, outlet_name, is_open, today_revenue, today_orders_count, po_receivables, active_shifts_count]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        outlet_code: { type: string }
+        outlet_name: { type: string }
+        is_open: { type: boolean }
+        today_revenue: { $ref: '#/components/schemas/DecimalString' }
+        today_orders_count: { type: integer }
+        po_receivables: { $ref: '#/components/schemas/DecimalString' }
+        active_shifts_count: { type: integer }
+    TopSkuProfitDto:
+      type: object
+      required: [product_variant_id, sku_code, variant_name, qty_sold, gross_revenue, direct_cogs, gross_profit]
+      properties:
+        product_variant_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        variant_name: { type: string }
+        qty_sold: { $ref: '#/components/schemas/DecimalString' }
+        gross_revenue: { $ref: '#/components/schemas/DecimalString' }
+        direct_cogs: { $ref: '#/components/schemas/DecimalString' }
+        gross_profit: { $ref: '#/components/schemas/DecimalString' }
+    OwnerCockpitEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [as_of_date, today_revenue, today_cash_in, po_receivables, po_deposit_liability, business_cash_out_month, personal_cash_out, supplier_payables_due, active_alerts_count, outlets, top_skus, urgent_alerts]
+          properties:
+            as_of_date: { type: string, format: date }
+            today_revenue: { $ref: '#/components/schemas/DecimalString' }
+            today_cash_in: { $ref: '#/components/schemas/DecimalString' }
+            po_receivables: { $ref: '#/components/schemas/DecimalString' }
+            po_deposit_liability: { $ref: '#/components/schemas/DecimalString' }
+            business_cash_out_month: { $ref: '#/components/schemas/DecimalString' }
+            personal_cash_out: { $ref: '#/components/schemas/DecimalString' }
+            supplier_payables_due: { $ref: '#/components/schemas/DecimalString' }
+            active_alerts_count: { type: integer }
+            outlets: { type: array, items: { $ref: '#/components/schemas/OutletCockpitSummaryDto' } }
+            top_skus: { type: array, items: { $ref: '#/components/schemas/TopSkuProfitDto' } }
+            urgent_alerts: { type: array, items: { type: object, required: [category, severity, title, message, entity_id], properties: { category: { type: string }, severity: { type: string }, title: { type: string }, message: { type: string }, entity_id: { type: string, format: uuid } } } }
+    CapexRequest: { type: object, required: [name, purchase_date, acquisition_cost], properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, purchase_date: { type: string, format: date }, acquisition_cost: { $ref: '#/components/schemas/DecimalString' }, target_payback_months: { type: integer }, notes: { type: string }, record_cash_out: { type: boolean } } }
+    UpdateCapexRequest: { type: object, properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, purchase_date: { type: string, format: date }, acquisition_cost: { $ref: '#/components/schemas/DecimalString' }, target_payback_months: { type: integer }, notes: { type: string } } }
+    CapexDto: { allOf: [{ $ref: '#/components/schemas/CapexRequest' }, { type: object, required: [id, accumulated_net_profit, remaining_to_payback, payback_progress_pct, is_paid_back], properties: { id: { type: string, format: uuid }, accumulated_net_profit: { $ref: '#/components/schemas/DecimalString' }, remaining_to_payback: { $ref: '#/components/schemas/DecimalString' }, payback_progress_pct: { $ref: '#/components/schemas/DecimalString' }, estimated_months_to_payback: { $ref: '#/components/schemas/DecimalString', nullable: true }, is_paid_back: { type: boolean } } }] }
     CapexEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CapexDto' } } }
     CapexListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CapexDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    PromotionRequest: { type: object, required: [code, promo_type, discount_value, valid_from, valid_until], properties: { code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, quota_total: { type: integer }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time } } }
+    PromotionRequest: { type: object, required: [code, promo_type, discount_value, valid_from, valid_until], properties: { code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, quota_total: { type: integer }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time }, is_active: { type: boolean } } }
+    UpdatePromotionRequest: { type: object, properties: { is_active: { type: boolean }, quota_total: { type: integer }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time } } }
     PromotionDto: { allOf: [{ $ref: '#/components/schemas/PromotionRequest' }, { type: object, required: [id, quota_used, is_active], properties: { id: { type: string, format: uuid }, quota_used: { type: integer }, is_active: { type: boolean } } }] }
     PromotionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PromotionDto' } } }
     PromotionListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PromotionDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    PublicPromotionDto: { type: object, required: [code, promo_type, discount_value, min_order_amount, valid_until], properties: { code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, remaining_quota: { type: integer, nullable: true }, valid_until: { type: string, format: date-time } } }
+    PublicPromotionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } } } }
 
     PublicModifierDto:
       type: object
@@ -2695,6 +2795,7 @@ components:
         notes: { type: string }
         customer_name: { type: string }
         customer_phone: { type: string }
+        promo_code: { type: string }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     GuestPaymentProofUploadUrlRequest:
       type: object
@@ -2703,7 +2804,7 @@ components:
         tracking_token: { type: string, minLength: 24 }
         mime_type: { type: string, enum: [image/jpeg, image/png, image/webp, application/pdf] }
         size_bytes: { type: integer, minimum: 1, maximum: 5242880 }
-    PublicOrderCreatedEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, tracking_token, status, total_amount], properties: { order_no: { type: string }, tracking_token: { type: string }, status: { type: string }, total_amount: { $ref: '#/components/schemas/DecimalString' }, reservation_expires_at: { type: string, format: date-time } } } } }
+    PublicOrderCreatedEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, tracking_token, status, subtotal_amount, discount_amount, total_amount], properties: { order_no: { type: string }, tracking_token: { type: string }, status: { type: string }, subtotal_amount: { $ref: '#/components/schemas/DecimalString' }, discount_amount: { $ref: '#/components/schemas/DecimalString' }, delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }, tax_amount: { $ref: '#/components/schemas/DecimalString' }, service_charge_amount: { $ref: '#/components/schemas/DecimalString' }, total_amount: { $ref: '#/components/schemas/DecimalString' }, reservation_expires_at: { type: string, format: date-time } } } } }
     PublicOrderStatusEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, status, total_amount, paid_amount], properties: { order_no: { type: string }, status: { type: string }, total_amount: { $ref: '#/components/schemas/DecimalString' }, paid_amount: { $ref: '#/components/schemas/DecimalString' }, pickup_date: { type: string, format: date } } } } }
     GuestPaymentProofRequest: { type: object, required: [tracking_token, payment_method_id, amount, proof_asset_id], properties: { tracking_token: { type: string }, payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid } } }
     PublicDirectoryOutletDto: { type: object, required: [outlet_id, tenant_slug, business_name, outlet_name, city, is_open], properties: { outlet_id: { type: string, format: uuid }, tenant_slug: { type: string }, business_name: { type: string }, outlet_name: { type: string }, city: { type: string }, latitude: { $ref: '#/components/schemas/DecimalString' }, longitude: { $ref: '#/components/schemas/DecimalString' }, is_open: { type: boolean } } }

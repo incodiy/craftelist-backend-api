@@ -3,8 +3,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{Duration, NaiveTime, Utc};
 use craftelist_core::{
-    compute_order_totals, validate_order_transition, OrderPricingInput, OrderStatus,
-    OrderTransitionContext,
+    validate_order_transition, OrderPricingInput, OrderStatus, OrderTransitionContext,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -25,18 +24,12 @@ use crate::services::order_lines_service::{
 };
 use crate::services::order_service::{
     generate_order_no, load_order_detail_in_tx, map_order_header, parse_order_status,
-    reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx, OrderHeaderRow,
+    reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
+    validate_create_order_input, OrderHeaderRow,
 };
+use crate::services::promotion_service::redeem_promo_and_price_order_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
-
-const ALLOWED_CHANNELS: &[&str] = &[
-    "WEB_POS",
-    "DESKTOP_POS",
-    "MOBILE_POS",
-    "STOREFRONT_WEB",
-    "CUSTOMER_APP",
-];
 
 pub async fn list_orders(
     State(st): State<AppState>,
@@ -79,7 +72,7 @@ pub async fn list_orders(
                 "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
                     o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
                     o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
-                    o.subtotal_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
+                    o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                     o.total_amount, o.paid_amount, o.deposit_liability_amount, \
                     o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
                     tc.phone AS customer_phone, o.delivery_address, \
@@ -146,39 +139,7 @@ pub async fn create_order(
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<OrderDto>>)> {
     t.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_CASHIER])?;
     let idem_key = require_idempotency_key(&headers)?;
-    let channel = req.channel.trim().to_ascii_uppercase();
-    if !ALLOWED_CHANNELS.contains(&channel.as_str()) {
-        return Err(AppError::validation(
-            "channel",
-            "Channel pesanan tidak valid",
-        ));
-    }
-    let order_type = req.order_type.trim().to_ascii_uppercase();
-    if order_type != "WALK_IN" && order_type != "PRE_ORDER" {
-        return Err(AppError::validation(
-            "order_type",
-            "order_type wajib WALK_IN atau PRE_ORDER",
-        ));
-    }
-    let fulfillment = req.fulfillment_type.trim().to_ascii_uppercase();
-    if fulfillment != "PICKUP" && fulfillment != "DELIVERY" {
-        return Err(AppError::validation(
-            "fulfillment_type",
-            "fulfillment_type wajib PICKUP atau DELIVERY",
-        ));
-    }
-    if req.items.is_empty() {
-        return Err(AppError::validation(
-            "items",
-            "Pesanan wajib memiliki minimal 1 item",
-        ));
-    }
-    if order_type == "PRE_ORDER" && req.pickup_date.is_none() {
-        return Err(AppError::validation(
-            "pickup_date",
-            "pickup_date wajib diisi untuk PRE_ORDER",
-        ));
-    }
+    let (channel, order_type, fulfillment) = validate_create_order_input(&req)?;
 
     let order_id = req.client_order_id.unwrap_or_else(Uuid::now_v7);
     let clean_notes = req.notes.as_deref().map(|s| ammonia::clean(s.trim()));
@@ -338,7 +299,7 @@ pub async fn create_order(
                 LineInsertCtx {
                     tenant_id: t.tenant_id,
                     outlet_id: req.outlet_id,
-                    user_id: t.user.user_id,
+                    user_id: Some(t.user.user_id),
                     order_id,
                     order_type: &order_type,
                     idem_key: &idem_key,
@@ -364,24 +325,32 @@ pub async fn create_order(
                 .await?;
             }
 
-            let pricing = compute_order_totals(OrderPricingInput {
-                subtotal: sum.subtotal,
-                delivery_fee,
-                tax_enabled,
-                tax_rate_pct: tax_pct,
-                service_charge_pct: svc_pct,
-            });
+            let pricing = redeem_promo_and_price_order_in_tx(
+                &mut tx,
+                t.tenant_id,
+                req.promo_code.as_deref(),
+                sum.total_item_qty,
+                OrderPricingInput {
+                    subtotal: sum.subtotal,
+                    delivery_fee,
+                    tax_enabled,
+                    tax_rate_pct: tax_pct,
+                    service_charge_pct: svc_pct,
+                },
+            )
+            .await?;
 
             sqlx::query(
                 "UPDATE orders \
-             SET subtotal_amount=$3, tax_amount=$4, service_charge_amount=$5, \
-                 delivery_fee_amount=$6, total_amount=$7, total_direct_cogs_snapshot=$8, \
+             SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
+                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, \
                  updated_at=NOW() \
              WHERE id=$1 AND tenant_id=$2",
             )
             .bind(order_id)
             .bind(t.tenant_id)
             .bind(pricing.subtotal_amount)
+            .bind(pricing.discount_amount)
             .bind(pricing.tax_amount)
             .bind(pricing.service_charge_amount)
             .bind(pricing.delivery_fee_amount)
