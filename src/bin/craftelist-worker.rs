@@ -7,6 +7,9 @@ use craftelist_api::storage::s3::S3Signer;
 use craftelist_api::worker::jobs::{
     process_privacy_exports, sweep_expired_reservations, transition_billing_grace,
 };
+use craftelist_api::worker::notifications_job::{
+    enqueue_inventory_alerts, report_unconfigured_queue_health,
+};
 use craftelist_api::worker::{acquire_lock, release_lock};
 use tracing_subscriber::EnvFilter;
 
@@ -65,6 +68,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         Ok(_) => tracing::debug!("billing grace tick ok"),
                         Err(err) => tracing::error!(error = %err, "billing grace job failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
+                }
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:inventory_alerts", 120).await? {
+                    match enqueue_inventory_alerts(&pg).await {
+                        Ok(n) if n > 0 => tracing::info!(alerts_enqueued = n, "enqueued multi-channel inventory alerts"),
+                        Ok(_) => tracing::debug!("inventory alert scan ok (0 new)"),
+                        Err(err) => tracing::error!(error = %err, "inventory alert scan failed"),
+                    }
+                    if let Ok((ready, waiting)) = report_unconfigured_queue_health(&pg).await {
+                        tracing::debug!(ready_to_send = ready, waiting_env_config = waiting, "notification queue health");
                     }
                     let _ = release_lock(&mut redis, &guard).await;
                 }

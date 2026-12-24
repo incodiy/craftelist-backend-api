@@ -1,4 +1,5 @@
 pub mod jobs;
+pub mod notifications_job;
 
 use redis::aio::ConnectionManager;
 use redis::Script;

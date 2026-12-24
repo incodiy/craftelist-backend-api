@@ -2,7 +2,8 @@ use axum::routing::{get, patch, post};
 use axum::Router;
 
 use crate::routes::{
-    capex_routes, cockpit_routes, opname_routes, payable_routes, promotion_routes, transfer_routes,
+    capex_routes, cockpit_routes, device_token_routes, notification_routes, opname_routes,
+    payable_routes, promotion_routes, transfer_routes,
 };
 use crate::AppState;
 
@@ -69,5 +70,22 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/public/tenants/{slug}/promotions",
             get(promotion_routes::list_public_promotions),
+        )
+        // Task 6c: PRD-F-15 Multi-Channel Notifications & PRD-F-16 Digital Receipt / PO Status
+        .route(
+            "/api/v1/auth/me/device-tokens",
+            post(device_token_routes::register_device_token),
+        )
+        .route(
+            "/api/v1/auth/me/device-tokens/{token_id}",
+            axum::routing::delete(device_token_routes::delete_device_token),
+        )
+        .route(
+            "/api/v1/notifications/logs",
+            get(notification_routes::list_notification_logs),
+        )
+        .route(
+            "/api/v1/orders/{order_id}/notifications/send",
+            post(notification_routes::send_order_notification),
         )
 }

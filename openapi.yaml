@@ -1378,6 +1378,29 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderEnvelope' } } } }
         '409': { $ref: '#/components/responses/ConflictError' }
+  /orders/{order_id}/notifications/send:
+    post:
+      tags: [Orders, PO & Payments]
+      summary: Kirim struk digital atau pembaruan status PO via WhatsApp / Email (PRD-F-16)
+      operationId: sendOrderNotification
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SendOrderNotificationRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/OrderNotificationResultEnvelope' } } } }
+  /notifications/logs:
+    get:
+      tags: [Production, Shortages & Alerts]
+      summary: Riwayat notifikasi multi-channel (FCM_PUSH, EMAIL, WHATSAPP) dengan dedup_key 24 jam (PRD-F-15, PRD-F-16)
+      operationId: listNotificationLogs
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: channel, in: query, schema: { type: string, enum: [FCM_PUSH, EMAIL, WHATSAPP] } }
+        - { name: status, in: query, schema: { type: string, enum: [QUEUED, SENT, FAILED] } }
+        - { name: event_type, in: query, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/NotificationLogListEnvelope' } } } }
 
   /finance/cash-ledger:
     get:
@@ -2819,3 +2842,49 @@ components:
     PrivateAssetUploadRequest: { type: object, required: [asset_kind, mime_type, size_bytes], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF] }, mime_type: { type: string }, size_bytes: { type: integer } } }
     UploadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, upload_url, object_key], properties: { asset_id: { type: string, format: uuid }, upload_url: { type: string }, public_url: { type: string }, object_key: { type: string } } } } }
     SignedDownloadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [signed_url, expires_in_seconds], properties: { signed_url: { type: string }, expires_in_seconds: { type: integer, maximum: 300 } } } } }
+    NotificationLogDto:
+      type: object
+      required: [id, channel, event_type, recipient_masked, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        channel: { type: string, enum: [FCM_PUSH, EMAIL, WHATSAPP] }
+        event_type: { type: string }
+        dedup_key: { type: string, nullable: true }
+        recipient_masked: { type: string }
+        status: { type: string, enum: [QUEUED, SENT, FAILED] }
+        error_summary: { type: string, nullable: true }
+        sent_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    NotificationLogListEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/NotificationLogDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    SendOrderNotificationRequest:
+      type: object
+      required: [channel, event_type]
+      properties:
+        channel: { type: string, enum: [EMAIL, WHATSAPP] }
+        event_type: { type: string, enum: [DIGITAL_RECEIPT, PO_CONFIRMED, PO_IN_PRODUCTION, PO_READY, PO_BALANCE_REMINDER] }
+        recipient: { type: string, nullable: true }
+    OrderNotificationResultDto:
+      type: object
+      required: [log_id, channel, event_type, status, recipient_masked, message_preview]
+      properties:
+        log_id: { type: string, format: uuid }
+        channel: { type: string, enum: [EMAIL, WHATSAPP] }
+        event_type: { type: string }
+        status: { type: string, enum: [QUEUED, SENT, FAILED] }
+        recipient_masked: { type: string }
+        message_preview: { type: string }
+        whatsapp_share_url: { type: string, nullable: true }
+    OrderNotificationResultEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/OrderNotificationResultDto' }

@@ -19,6 +19,7 @@ use crate::routes::order_dto::{
 };
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
+use crate::services::notification_service::enqueue_with_24h_dedup_in_tx;
 use crate::services::order_lines_service::{
     fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
 };
@@ -450,6 +451,29 @@ pub async fn transition_order_status(
                 .execute(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
+
+                if order_type == "PRE_ORDER"
+                    && matches!(
+                        target_raw.as_str(),
+                        "CONFIRMED" | "IN_PRODUCTION" | "READY"
+                    )
+                {
+                    let event_type = match target_raw.as_str() {
+                        "CONFIRMED" => "PO_CONFIRMED",
+                        "IN_PRODUCTION" => "PO_IN_PRODUCTION",
+                        _ => "PO_READY",
+                    };
+                    let dedup = format!("ORDER_STATUS:{event_type}:{order_id}");
+                    let _ = enqueue_with_24h_dedup_in_tx(
+                        &mut tx,
+                        t.tenant_id,
+                        "WHATSAPP",
+                        event_type,
+                        &dedup,
+                        &order_id.to_string(),
+                    )
+                    .await?;
+                }
             }
 
             let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
