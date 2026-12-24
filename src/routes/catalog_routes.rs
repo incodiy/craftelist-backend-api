@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::catalog_variant_routes::{
     fetch_variants_for_product, validate_fulfillment_mode, ProductVariantDto,
@@ -117,6 +117,8 @@ pub async fn list_products(
     Query(q): Query<MasterPaginationQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ProductDto>>>> {
     let (p, pp, off) = normalize_pagination(&q);
+    let include_cost = ctx.user.is_superadmin
+        || matches!(ctx.role.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_KITCHEN);
     let (dtos, tot): (Vec<ProductDto>, i64) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
@@ -146,7 +148,8 @@ pub async fn list_products(
             .map_err(map_db_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for r in rows {
-                let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, r.0).await?;
+                let vars =
+                    fetch_variants_for_product(&mut tx, ctx.tenant_id, r.0, include_cost).await?;
                 out.push(map_product(r, vars));
             }
             Ok(((out, tot.0), tx))
@@ -246,10 +249,21 @@ pub async fn update_product(
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let Some(row) = r else {
+            let Some(mut row) = r else {
                 return Ok((None, tx));
             };
-            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, row.0).await?;
+            if let Some(asset_id) = row.8 {
+                let media: Option<(String,)> = sqlx::query_as(
+                    "SELECT public_url FROM public_media_assets WHERE id=$1 AND tenant_id=$2",
+                )
+                .bind(asset_id)
+                .bind(ctx.tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+                row.9 = media.map(|m| m.0);
+            }
+            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, row.0, true).await?;
             Ok((Some(map_product(row, vars)), tx))
         },
     )
@@ -280,6 +294,17 @@ pub async fn delete_product(
             .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
+            if res.rows_affected() > 0 {
+                sqlx::query(
+                    "UPDATE product_variants SET deleted_at=NOW(), is_active=false, updated_at=NOW() \
+                     WHERE tenant_id=$1 AND product_id=$2 AND deleted_at IS NULL",
+                )
+                .bind(ctx.tenant_id)
+                .bind(product_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+            }
             Ok((res.rows_affected(), tx))
         },
     )
@@ -453,7 +478,7 @@ pub async fn create_product_with_recipe(
 
             insert_recipe_ingredients(&mut tx, ctx.tenant_id, rec_id, &req.recipe.ingredients)
                 .await?;
-            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, prod_id).await?;
+            let vars = fetch_variants_for_product(&mut tx, ctx.tenant_id, prod_id, true).await?;
             Ok((map_product(prow, vars), tx))
         },
     )

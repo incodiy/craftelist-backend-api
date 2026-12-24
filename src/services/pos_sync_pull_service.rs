@@ -124,7 +124,7 @@ pub async fn pull_pos_catalog(
             if r.10 > max_ts {
                 max_ts = r.10;
             }
-            let variants = fetch_variants_for_product(&mut tx, tenant_id, r.0).await?;
+            let variants = fetch_variants_for_product(&mut tx, tenant_id, r.0, false).await?;
             products.push(ProductDto {
                 id: r.0,
                 category_id: r.1,

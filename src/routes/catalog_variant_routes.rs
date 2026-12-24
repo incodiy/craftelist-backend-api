@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::non_empty;
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
@@ -81,30 +81,35 @@ pub(crate) async fn enrich_variant_dto(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     r: VariantRow,
+    include_cost: bool,
 ) -> AppResult<ProductVariantDto> {
-    let active_recipe: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM recipes \
-         WHERE tenant_id=$1 AND output_inventory_item_id=$2 \
-           AND is_active=true AND deleted_at IS NULL \
-         ORDER BY version DESC LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(r.5)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    let (live_hpp, eroded) = if include_cost {
+        let active_recipe: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM recipes \
+             WHERE tenant_id=$1 AND output_inventory_item_id=$2 \
+               AND is_active=true AND deleted_at IS NULL \
+             ORDER BY version DESC LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(r.5)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
 
-    let (live_hpp, eroded) = if let Some((rid,)) = active_recipe {
-        let sim_in = HppSimulateInput {
-            custom_selling_price: Some(r.8.to_string()),
-            ..Default::default()
-        };
-        match simulate_recipe_hpp_in_tx(tx, tenant_id, rid, &sim_in).await {
-            Ok(sim) => (
-                Some(sim.hpp_murni_unit_low_rounded),
-                sim.negative_margin_warning,
-            ),
-            Err(_) => (None, false),
+        if let Some((rid,)) = active_recipe {
+            let sim_in = HppSimulateInput {
+                custom_selling_price: Some(r.8.to_string()),
+                ..Default::default()
+            };
+            match simulate_recipe_hpp_in_tx(tx, tenant_id, rid, &sim_in).await {
+                Ok(sim) => (
+                    Some(sim.hpp_murni_unit_low_rounded),
+                    sim.negative_margin_warning,
+                ),
+                Err(_) => (None, false),
+            }
+        } else {
+            (None, false)
         }
     } else {
         (None, false)
@@ -131,6 +136,7 @@ pub(crate) async fn fetch_variants_for_product(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     product_id: Uuid,
+    include_cost: bool,
 ) -> AppResult<Vec<ProductVariantDto>> {
     let rows: Vec<VariantRow> = sqlx::query_as(
         "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
@@ -148,7 +154,7 @@ pub(crate) async fn fetch_variants_for_product(
 
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        out.push(enrich_variant_dto(tx, tenant_id, r).await?);
+        out.push(enrich_variant_dto(tx, tenant_id, r, include_cost).await?);
     }
     Ok(out)
 }
@@ -158,12 +164,16 @@ pub async fn list_variants(
     ctx: TenantContext,
     Path(product_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ProductVariantDto>>>> {
+    let include_cost = ctx.user.is_superadmin
+        || matches!(ctx.role.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_KITCHEN);
     let out = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let v = fetch_variants_for_product(&mut tx, ctx.tenant_id, product_id).await?;
+            let v =
+                fetch_variants_for_product(&mut tx, ctx.tenant_id, product_id, include_cost)
+                    .await?;
             Ok((v, tx))
         },
     )
@@ -220,7 +230,7 @@ pub async fn create_variant(
             .fetch_one(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, r).await?;
+            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, r, true).await?;
             Ok((enriched, tx))
         },
     )
@@ -283,7 +293,7 @@ pub async fn update_variant(
             let Some(row) = r else {
                 return Ok((None, tx));
             };
-            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, row).await?;
+            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, row, true).await?;
             Ok((Some(enriched), tx))
         },
     )

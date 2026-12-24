@@ -112,6 +112,7 @@ pub async fn list_inventory_items(
     ctx: TenantContext,
     Query(q): Query<InventoryItemQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<InventoryItemDto>>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let p = q.page.unwrap_or(1).max(1);
     let pp = q.per_page.unwrap_or(20).clamp(1, 100);
     let off = (p - 1) * pp;
