@@ -222,6 +222,7 @@ pub async fn pull_pos_catalog(
                     supplier_name: None,
                     produced_at: None,
                     expiry_date: r.8,
+                    received_date: None,
                     qty_initial: String::new(),
                     qty_remaining: round_scale4(r.9).to_string(),
                     initial_total_value: String::new(),

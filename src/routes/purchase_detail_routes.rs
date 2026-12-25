@@ -156,7 +156,7 @@ pub async fn fetch_po_previews_batch(
     for r in rows {
         *counts.entry(r.0).or_insert(0) += 1;
         let list = previews.entry(r.0).or_default();
-        if list.len() < 3 {
+        if list.len() < 50 {
             list.push(PurchaseItemPreviewDto {
                 inventory_item_id: r.1,
                 sku_code: r.2,

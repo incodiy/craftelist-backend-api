@@ -31,6 +31,7 @@ struct LotRow {
     lot_code: String, source_type: String, source_ref_id: Option<Uuid>,
     source_ref_code: Option<String>, supplier_name: Option<String>,
     produced_at: Option<chrono::DateTime<chrono::Utc>>, expiry_date: Option<NaiveDate>,
+    received_date: Option<NaiveDate>,
     qty_initial: Decimal, qty_remaining: Decimal,
     initial_total_value: Decimal, remaining_value: Decimal,
     actual_unit_cost: Decimal, has_negative_conflict: bool,
@@ -69,6 +70,7 @@ pub struct InventoryLotDto {
     pub supplier_name: Option<String>,
     pub produced_at: Option<chrono::DateTime<chrono::Utc>>,
     pub expiry_date: Option<NaiveDate>,
+    pub received_date: Option<NaiveDate>,
     pub qty_initial: String,
     pub qty_remaining: String,
     pub initial_total_value: String,
@@ -125,6 +127,7 @@ fn map_lot(r: LotRow) -> InventoryLotDto {
         supplier_name: r.supplier_name,
         produced_at: r.produced_at,
         expiry_date: r.expiry_date,
+        received_date: r.received_date,
         qty_initial: r.qty_initial.to_string(),
         qty_remaining: r.qty_remaining.to_string(),
         initial_total_value: r.initial_total_value.to_string(),
@@ -173,6 +176,7 @@ pub async fn list_inventory_lots(
                         l.lot_code, l.source_type::text AS source_type, l.source_ref_id, \
                         COALESCE(po.po_number, pb.batch_code, st.transfer_code) AS source_ref_code, \
                         sup.name AS supplier_name, l.produced_at, l.expiry_date, \
+                        COALESCE(po.purchase_date, l.produced_at::date, l.created_at::date) AS received_date, \
                         l.qty_initial, l.qty_remaining, l.initial_total_value, \
                         l.remaining_value, l.actual_unit_cost, l.has_negative_conflict \
                  FROM inventory_lots l \
