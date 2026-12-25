@@ -81,10 +81,13 @@ pub async fn ship_transfer_in_tx(
         }
 
         let new_qty = round_scale4(cur_qty - qty_sent);
+        // ADR-015: proportional remaining_value to absorb residual rounding (0g == Rp 0).
         let new_val = if new_qty == Decimal::ZERO {
             Decimal::ZERO
+        } else if cur_qty > Decimal::ZERO {
+            round_scale4((cur_val * new_qty) / cur_qty).min(cur_val)
         } else {
-            round_scale4(new_qty * unit_cost)
+            Decimal::ZERO
         };
         let val_out = round_scale4(cur_val - new_val);
 

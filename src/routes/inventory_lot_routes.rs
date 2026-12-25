@@ -112,6 +112,7 @@ pub async fn list_inventory_lots(
     ctx: TenantContext,
     Query(q): Query<InventoryLotQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<InventoryLotDto>>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let p = q.page.unwrap_or(1).max(1);
     let pp = q.per_page.unwrap_or(50).clamp(1, 100);
     let off = (p - 1) * pp;
@@ -345,7 +346,12 @@ pub async fn get_inventory_alerts(
     ctx: TenantContext,
     Query(q): Query<AlertQuery>,
 ) -> AppResult<Json<ApiEnvelope<InventoryAlertsDto>>> {
-    let dto =
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
+    let include_margin_erosion = ctx.role == ROLE_OWNER || ctx.role == ROLE_ADMIN;
+    let mut dto =
         get_inventory_alerts_cached(&st, ctx.tenant_id, ctx.user.user_id, q.outlet_id).await?;
+    if !include_margin_erosion {
+        dto.alerts.retain(|a| a.category != "MARGIN_EROSION");
+    }
     Ok(Json(ApiEnvelope::ok(dto, "Daftar peringatan persediaan")))
 }

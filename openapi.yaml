@@ -2232,19 +2232,22 @@ components:
         purchase_date: { type: string, format: date }
         payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
-        due_date: { type: string, format: date }
+        payment_method_id: { type: string, format: uuid, nullable: true }
+        due_date: { type: string, format: date, nullable: true }
         items: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderItemInput' } }
     PurchaseOrderDto:
       type: object
-      required: [id, po_number, outlet_id, supplier_id, total_amount, paid_amount, payment_status, status]
+      required: [id, po_number, outlet_id, supplier_id, purchase_date, total_amount, paid_amount, payment_status, status]
       properties:
         id: { type: string, format: uuid }
         po_number: { type: string }
         outlet_id: { type: string, format: uuid }
         supplier_id: { type: string, format: uuid }
+        purchase_date: { type: string, format: date }
         total_amount: { $ref: '#/components/schemas/DecimalString' }
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
         payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
+        due_date: { type: string, format: date, nullable: true }
         status: { type: string, enum: [DRAFT, RECEIVED, CANCELLED] }
     PurchaseOrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PurchaseOrderDto' } } }
     PurchaseOrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }

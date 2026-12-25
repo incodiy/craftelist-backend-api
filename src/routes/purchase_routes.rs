@@ -54,6 +54,7 @@ pub struct CreatePurchaseRequest {
     pub purchase_date: NaiveDate,
     pub payment_status: String,
     pub paid_amount: Option<String>,
+    pub payment_method_id: Option<Uuid>,
     pub due_date: Option<NaiveDate>,
     pub items: Vec<PurchaseOrderItemInput>,
 }
@@ -92,6 +93,7 @@ pub async fn list_purchases(
     ctx: TenantContext,
     Query(q): Query<MasterPaginationQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<PurchaseOrderDto>>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let (p, pp, off) = normalize_pagination(&q);
     let (rows, tot): (Vec<PoRow>, i64) = with_tenant_tx(
         &st.pg,
@@ -208,6 +210,9 @@ pub async fn create_purchase(
     let short_tag = po_hex[po_hex.len() - 8..].to_ascii_uppercase();
     let po_number = format!("PO-{}-{short_tag}", req.purchase_date.format("%Y%m%d"));
     let outlet_id = req.outlet_id;
+    let pm_opt = req.payment_method_id;
+    let idem_for_pay = idem.clone();
+    let po_number_for_pay = po_number.clone();
 
     let (replayed, dto): (bool, PurchaseOrderDto) = with_tenant_tx(
         &st.pg,
@@ -236,6 +241,34 @@ pub async fn create_purchase(
                 .await
                 .map_err(map_db_err)?;
                 return Ok(((true, map_po(row)), tx));
+            }
+
+            let (today, _) = crate::services::order_service::tenant_local_now_in_tx(&mut tx, ctx.tenant_id).await?;
+            for line in &parsed_lines {
+                if let Some(exp) = line.expiry_date {
+                    if exp < today {
+                        return Err(AppError::validation(
+                            "expiry_date",
+                            "Tanggal kedaluwarsa pada pembelian baru tidak boleh sudah lewat (SP-02)",
+                        ));
+                    }
+                }
+            }
+
+            if paid_amount > Decimal::ZERO {
+                if let Some(pm_id) = pm_opt {
+                    let pm_ok: Option<(Uuid,)> = sqlx::query_as(
+                        "SELECT id FROM payment_methods WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+                    )
+                    .bind(pm_id)
+                    .bind(ctx.tenant_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+                    if pm_ok.is_none() {
+                        return Err(AppError::NotFound("Metode pembayaran tidak ditemukan".to_owned()));
+                    }
+                }
             }
 
             let row: PoRow = sqlx::query_as(
@@ -344,6 +377,51 @@ pub async fn create_purchase(
                     .map_err(map_db_err)?;
                 }
             }
+
+            if paid_amount > Decimal::ZERO {
+                let (ref_table, ref_id) = if let Some(pm_id) = pm_opt {
+                    let pay_id = Uuid::now_v7();
+                    sqlx::query(
+                        "INSERT INTO supplier_payments \
+                            (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key) \
+                         VALUES ($1,$2,$3,$4,$5,NOW(),$6) \
+                         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                    )
+                    .bind(pay_id)
+                    .bind(ctx.tenant_id)
+                    .bind(po_id)
+                    .bind(pm_id)
+                    .bind(paid_amount)
+                    .bind(format!("po:{idem_for_pay}:pay"))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+                    ("supplier_payments", pay_id)
+                } else {
+                    ("purchase_orders", po_id)
+                };
+
+                sqlx::query(
+                    "INSERT INTO cash_ledger_entries \
+                        (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, \
+                         occurred_at, ref_table, ref_id, notes, idempotency_key) \
+                     VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,\
+                             'SUPPLIER_PAYMENT'::cash_entry_kind,$4,NOW(),$5,$6,$7,$8) \
+                     ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                )
+                .bind(Uuid::now_v7())
+                .bind(ctx.tenant_id)
+                .bind(req.outlet_id)
+                .bind(paid_amount)
+                .bind(ref_table)
+                .bind(ref_id)
+                .bind(format!("Pembayaran pembelian {po_number_for_pay}"))
+                .bind(format!("po:{idem_for_pay}:cash"))
+                .execute(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+            }
+
             Ok(((false, map_po(row)), tx))
         },
     )

@@ -345,10 +345,15 @@ pub async fn post_opname_in_tx(
             .map_err(map_db_err)?;
 
         let variance = round_scale4(counted_qty - cur_qty);
+        // ADR-015: proportional remaining_value to absorb residual rounding (0g == Rp 0).
         let new_val = if counted_qty == Decimal::ZERO {
             Decimal::ZERO
+        } else if counted_qty < cur_qty && cur_qty > Decimal::ZERO {
+            round_scale4((cur_val * counted_qty) / cur_qty).min(cur_val)
+        } else if counted_qty == cur_qty {
+            cur_val
         } else {
-            round_scale4(counted_qty * unit_cost)
+            round_scale4(cur_val + (counted_qty - cur_qty) * unit_cost)
         };
         let val_delta = round_scale4(new_val - cur_val);
 

@@ -188,9 +188,17 @@ pub async fn get_inventory_alerts_cached(
             let empty_sub = HashMap::new();
             let mut po_demand: HashMap<Uuid, (String, Decimal)> = HashMap::new();
             for (rid, mult) in po_rows {
-                if let Ok(dem) = expand_recipe_demand_in_tx(&mut tx, tenant_id, rid, mult, &empty_sub).await {
-                    for (iid, (name, qty)) in dem {
-                        po_demand.entry(iid).and_modify(|e| e.1 += qty).or_insert((name, qty));
+                match expand_recipe_demand_in_tx(&mut tx, tenant_id, rid, mult, &empty_sub).await {
+                    Ok(dem) => {
+                        for (iid, (name, qty)) in dem {
+                            po_demand
+                                .entry(iid)
+                                .and_modify(|e| e.1 += qty)
+                                .or_insert((name, qty));
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%tenant_id, recipe_id=%rid, error=%err, "PO shortage expansion failed");
                     }
                 }
             }
@@ -236,8 +244,8 @@ pub async fn get_inventory_alerts_cached(
                     custom_selling_price: Some(price.to_string()),
                     ..Default::default()
                 };
-                if let Ok(sim) = simulate_recipe_hpp_in_tx(&mut tx, tenant_id, rid, &sim_in).await {
-                    if sim.negative_margin_warning {
+                match simulate_recipe_hpp_in_tx(&mut tx, tenant_id, rid, &sim_in).await {
+                    Ok(sim) if sim.negative_margin_warning => {
                         alerts.push(InventoryAlertItemDto {
                             category: "MARGIN_EROSION".to_owned(),
                             severity: "CRITICAL".to_owned(),
@@ -248,6 +256,10 @@ pub async fn get_inventory_alerts_cached(
                             ),
                             entity_id: vid,
                         });
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(%tenant_id, variant_id=%vid, recipe_id=%rid, error=%err, "Margin erosion alert check failed");
                     }
                 }
             }

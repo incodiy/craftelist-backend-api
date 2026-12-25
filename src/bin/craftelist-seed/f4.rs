@@ -109,7 +109,7 @@ async fn ensure_purchase(
         } else {
             tctx.rak_kering_id
         };
-        let lot_code = format!("LOT-{po_number}-{}", line.lot_suffix);
+        let lot_code = format!("LOT-{po_number}-{}-{}", line.sku, line.lot_suffix);
 
         sqlx::query(
             "INSERT INTO purchase_order_items \
@@ -177,6 +177,47 @@ async fn ensure_purchase(
         .bind(po_id)
         .bind(&idem)
         .bind(tctx.owner_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    if paid_amount > Decimal::ZERO {
+        let pm_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM payment_methods WHERE tenant_id=$1 AND code='TRF-BCA' AND deleted_at IS NULL LIMIT 1",
+        )
+        .bind(tctx.oven_tenant_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let pay_id = Uuid::now_v7();
+        let pay_idem = format!("seed-{}-init-pay", po_number.to_ascii_lowercase());
+        sqlx::query(
+            "INSERT INTO supplier_payments \
+             (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key) \
+             VALUES ($1, $2, $3, $4, $5, NOW(), $6) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+        )
+        .bind(pay_id)
+        .bind(tctx.oven_tenant_id)
+        .bind(po_id)
+        .bind(pm_id)
+        .bind(paid_amount)
+        .bind(&pay_idem)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO cash_ledger_entries \
+             (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, \
+              ref_table, ref_id, notes, idempotency_key) \
+             VALUES ($1, $2, $3, 'BISNIS'::expense_allocation, 'OUT'::cash_direction, \
+                     'SUPPLIER_PAYMENT'::cash_entry_kind, $4, NOW(), 'supplier_payments', $5, $6, $7) \
+             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tctx.oven_tenant_id)
+        .bind(tctx.out_pusat_id)
+        .bind(paid_amount)
+        .bind(pay_id)
+        .bind(format!("Pembayaran awal {po_number}"))
+        .bind(format!("{pay_idem}:cash"))
         .execute(&mut **tx)
         .await?;
     }
@@ -299,111 +340,21 @@ pub async fn run_f4(pool: &PgPool, tctx: &SeedTenantContext, f3: &SeedF3Context)
         tctx.owner_id,
         move |mut tx| async move {
             let po1_lines = [
-                PoLine {
-                    sku: "BHN-01",
-                    qty_base: "2500",
-                    expiry_days: 45,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-02",
-                    qty_base: "1000",
-                    expiry_days: 90,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-03",
-                    qty_base: "1000",
-                    expiry_days: 45,
-                    use_chiller: true,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-04",
-                    qty_base: "1500",
-                    expiry_days: 60,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-05",
-                    qty_base: "60",
-                    expiry_days: 14,
-                    use_chiller: true,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-06",
-                    qty_base: "3000",
-                    expiry_days: 120,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-07",
-                    qty_base: "500",
-                    expiry_days: 180,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-08",
-                    qty_base: "5000",
-                    expiry_days: 90,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-10",
-                    qty_base: "500",
-                    expiry_days: 90,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-11",
-                    qty_base: "500",
-                    expiry_days: 90,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-12",
-                    qty_base: "500",
-                    expiry_days: 60,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-16",
-                    qty_base: "500",
-                    expiry_days: 60,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "KMS-02",
-                    qty_base: "100",
-                    expiry_days: 365,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "KMS-04",
-                    qty_base: "200",
-                    expiry_days: 365,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
-                PoLine {
-                    sku: "BHN-22",
-                    qty_base: "250",
-                    expiry_days: 60,
-                    use_chiller: false,
-                    lot_suffix: "A",
-                },
+                PoLine { sku: "BHN-01", qty_base: "2500", expiry_days: 45, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-02", qty_base: "1000", expiry_days: 90, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-03", qty_base: "1000", expiry_days: 45, use_chiller: true, lot_suffix: "A" },
+                PoLine { sku: "BHN-04", qty_base: "1500", expiry_days: 60, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-05", qty_base: "60", expiry_days: 14, use_chiller: true, lot_suffix: "A" },
+                PoLine { sku: "BHN-06", qty_base: "3000", expiry_days: 120, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-07", qty_base: "500", expiry_days: 180, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-08", qty_base: "5000", expiry_days: 90, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-10", qty_base: "500", expiry_days: 90, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-11", qty_base: "500", expiry_days: 90, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-12", qty_base: "500", expiry_days: 60, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-16", qty_base: "500", expiry_days: 60, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "KMS-02", qty_base: "100", expiry_days: 365, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "KMS-04", qty_base: "200", expiry_days: 365, use_chiller: false, lot_suffix: "A" },
+                PoLine { sku: "BHN-22", qty_base: "250", expiry_days: 60, use_chiller: false, lot_suffix: "A" },
             ];
             ensure_purchase(
                 &mut tx,
