@@ -23,6 +23,8 @@ pub mod pos_sync_order_ops;
 pub mod pos_sync_pull_service;
 pub mod pos_sync_service;
 pub mod pos_sync_types;
+pub mod production_complete_service;
+pub mod production_service;
 pub mod promotion_service;
 pub mod public_storefront_service;
 pub mod purchase_service;

@@ -340,6 +340,10 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(production_routes::list_batches).post(production_routes::create_batch),
         )
         .route(
+            "/api/v1/production/batches/{batch_id}",
+            get(production_routes::get_batch_detail),
+        )
+        .route(
             "/api/v1/production/batches/{batch_id}/check-stock",
             get(production_routes::check_batch_stock),
         )

@@ -1201,11 +1201,17 @@ paths:
   /production/batches:
     get:
       tags: [Production, Shortages & Alerts]
-      summary: Daftar batch produksi dapur (termasuk sub-recipe)
+      summary: Daftar batch produksi dapur (termasuk sub-recipe) — hanya OWNER/ADMIN_OUTLET/KITCHEN_WAREHOUSE
       operationId: listProductionBatches
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [PLANNED, IN_PROGRESS, COMPLETED, FAILED_WRITTEN_OFF, CANCELLED] } }
+        - { name: search, in: query, schema: { type: string } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductionBatchListEnvelope' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [Production, Shortages & Alerts]
       summary: Merencanakan batch produksi baru (PLANNED)
@@ -1213,6 +1219,16 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateProductionBatchRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ProductionBatchEnvelope' } } } }
+  /production/batches/{batch_id}:
+    get:
+      tags: [Production, Shortages & Alerts]
+      summary: Detail batch produksi lengkap (order tertaut & substitusi bahan)
+      operationId: getProductionBatchDetail
+      parameters: [{ name: batch_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductionBatchDetailEnvelope' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /production/batches/{batch_id}/check-stock:
     get:
       tags: [Production, Shortages & Alerts]
@@ -1700,6 +1716,7 @@ components:
     AuthSessionOk: { description: Sesi aktif, content: { application/json: { schema: { $ref: '#/components/schemas/AuthSessionResponse' } } } }
     AckOk: { description: Berhasil, content: { application/json: { schema: { $ref: '#/components/schemas/AckEnvelope' } } } }
     Unauthorized: { description: Tidak diizinkan / token tidak valid, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    Forbidden: { description: Peran akun tidak memiliki akses (403), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
     NotFound: { description: Resource tidak ditemukan (404), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
     ConflictError: { description: Konflik state machine, stok, atau idempotensi (409), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
     ValidationError: { description: Validasi input gagal (422), content: { application/json: { schema: { $ref: '#/components/schemas/ValidationErrorResponse' } } } }
@@ -2639,23 +2656,67 @@ components:
               order_item_id: { type: string, format: uuid }
               allocated_qty: { $ref: '#/components/schemas/DecimalString' }
         substitution_map: { type: object, additionalProperties: { type: string, format: uuid } }
+        notes: { type: string }
     CompleteProductionBatchRequest: { type: object, required: [actual_yield_qty], properties: { actual_yield_qty: { $ref: '#/components/schemas/DecimalString' }, output_expiry_date: { type: string, format: date }, output_storage_location_id: { type: string, format: uuid }, waste_reason_id: { type: string, format: uuid }, notes: { type: string } } }
     ProductionBatchDto:
       type: object
-      required: [id, batch_code, outlet_id, recipe_id, expected_yield_qty, total_actual_material_cost, unit_direct_cogs, waste_spoilage_expense, status]
+      required: [id, batch_code, outlet_id, outlet_name, recipe_id, recipe_name, output_item_name, output_sku, base_unit_code, multiplier, expected_yield_qty, total_actual_material_cost, unit_direct_cogs, waste_spoilage_expense, status, linked_order_count, created_at]
       properties:
         id: { type: string, format: uuid }
         batch_code: { type: string }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
         recipe_id: { type: string, format: uuid }
+        recipe_name: { type: string }
+        output_item_name: { type: string }
+        output_sku: { type: string }
+        base_unit_code: { type: string }
+        image_url: { type: string, nullable: true }
+        multiplier: { $ref: '#/components/schemas/DecimalString' }
         expected_yield_qty: { $ref: '#/components/schemas/DecimalString' }
-        actual_yield_qty: { $ref: '#/components/schemas/DecimalString' }
+        actual_yield_qty: { $ref: '#/components/schemas/DecimalString', nullable: true }
         total_actual_material_cost: { $ref: '#/components/schemas/DecimalString' }
         unit_direct_cogs: { $ref: '#/components/schemas/DecimalString' }
         waste_spoilage_expense: { $ref: '#/components/schemas/DecimalString' }
-        waste_reason_id: { type: string, format: uuid }
+        waste_reason_id: { type: string, format: uuid, nullable: true }
+        waste_reason_name: { type: string, nullable: true }
         status: { type: string, enum: [PLANNED, IN_PROGRESS, COMPLETED, FAILED_WRITTEN_OFF, CANCELLED] }
+        output_lot_id: { type: string, format: uuid, nullable: true }
+        output_lot_code: { type: string, nullable: true }
+        notes: { type: string, nullable: true }
+        linked_order_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+    BatchLinkedOrderDto:
+      type: object
+      required: [id, order_id, order_no, order_status, order_item_id, variant_name, allocated_qty]
+      properties:
+        id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        order_status: { type: string }
+        pickup_date: { type: string, format: date, nullable: true }
+        order_item_id: { type: string, format: uuid }
+        variant_name: { type: string }
+        allocated_qty: { $ref: '#/components/schemas/DecimalString' }
+    BatchSubstitutionDto:
+      type: object
+      required: [group_or_sku, replacement_item_id, replacement_item_name, replacement_sku]
+      properties:
+        group_or_sku: { type: string }
+        replacement_item_id: { type: string, format: uuid }
+        replacement_item_name: { type: string }
+        replacement_sku: { type: string }
+    ProductionBatchDetailDto:
+      allOf:
+        - $ref: '#/components/schemas/ProductionBatchDto'
+        - type: object
+          required: [linked_orders, substitutions]
+          properties:
+            linked_orders: { type: array, items: { $ref: '#/components/schemas/BatchLinkedOrderDto' } }
+            substitutions: { type: array, items: { $ref: '#/components/schemas/BatchSubstitutionDto' } }
     ProductionBatchEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ProductionBatchDto' } } }
+    ProductionBatchDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ProductionBatchDetailDto' } } }
     ProductionBatchListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ProductionBatchDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     BatchStockCheckEnvelope:
       type: object
@@ -2665,19 +2726,24 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [all_sufficient, items]
+          required: [all_sufficient, has_expired_lots, items]
           properties:
             all_sufficient: { type: boolean }
+            has_expired_lots: { type: boolean }
             items:
               type: array
               items:
                 type: object
-                required: [inventory_item_id, item_name, required_qty, available_non_expired_qty, status]
+                required: [inventory_item_id, sku_code, item_name, base_unit_code, required_qty, available_non_expired_qty, expired_qty, has_expired_lot, status]
                 properties:
                   inventory_item_id: { type: string, format: uuid }
+                  sku_code: { type: string }
                   item_name: { type: string }
+                  base_unit_code: { type: string }
                   required_qty: { $ref: '#/components/schemas/DecimalString' }
                   available_non_expired_qty: { $ref: '#/components/schemas/DecimalString' }
+                  expired_qty: { $ref: '#/components/schemas/DecimalString' }
+                  has_expired_lot: { type: boolean }
                   status: { type: string, enum: [CUKUP, BELI] }
     MaterialShortageEnvelope:
       type: object
@@ -2687,20 +2753,28 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [source_warehouse_id, items]
+          required: [source_warehouse_id, source_warehouse_name, expiry_cutoff_date, in_production_order_count, items]
           properties:
             source_warehouse_id: { type: string, format: uuid }
+            source_warehouse_name: { type: string }
+            expiry_cutoff_date: { type: string, format: date }
+            in_production_order_count: { type: integer }
             items:
               type: array
               items:
                 type: object
-                required: [inventory_item_id, item_name, confirmed_demand_qty, potential_demand_qty, eligible_stock_qty, shortage_qty, status]
+                required: [inventory_item_id, sku_code, item_name, base_unit_code, confirmed_demand_qty, potential_demand_qty, eligible_stock_qty, expired_excluded_qty, has_expired_stock_excluded, shortage_qty, status]
                 properties:
                   inventory_item_id: { type: string, format: uuid }
+                  sku_code: { type: string }
                   item_name: { type: string }
+                  base_unit_code: { type: string }
+                  image_url: { type: string, nullable: true }
                   confirmed_demand_qty: { $ref: '#/components/schemas/DecimalString' }
                   potential_demand_qty: { $ref: '#/components/schemas/DecimalString' }
                   eligible_stock_qty: { $ref: '#/components/schemas/DecimalString' }
+                  expired_excluded_qty: { $ref: '#/components/schemas/DecimalString' }
+                  has_expired_stock_excluded: { type: boolean }
                   shortage_qty: { $ref: '#/components/schemas/DecimalString' }
                   status: { type: string, enum: [CUKUP, BELI] }
     InventoryAlertsEnvelope:
