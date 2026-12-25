@@ -27,6 +27,7 @@ struct TenantFixture {
     waste_reason_id: String,
     cat_id: String,
     unit_id: String,
+    payment_method_id: String,
 }
 
 async fn setup_app() -> TestApp {
@@ -261,6 +262,34 @@ async fn create_tenant_fixture(app: &TestApp, label: &str) -> TenantFixture {
     )
     .await;
     let unit_id = units["data"][0]["id"].as_str().unwrap().to_owned();
+    let (_, pms) = send(
+        &app.router,
+        Method::GET,
+        "/api/v1/masters/payment-methods?page=1&per_page=10",
+        &tok,
+        &tid,
+        None,
+        None,
+    )
+    .await;
+    let payment_method_id = if let Some(id) = pms["data"][0]["id"].as_str() {
+        id.to_owned()
+    } else {
+        let (_, c) = send(
+            &app.router,
+            Method::POST,
+            "/api/v1/masters/payment-methods",
+            &tok,
+            &tid,
+            None,
+            Some(json!({
+                "code": "TUNAI", "name": "Tunai", "channel_type": "CASH",
+                "is_offline_allowed": true, "requires_manual_verification": false
+            })),
+        )
+        .await;
+        c["data"]["id"].as_str().unwrap().to_owned()
+    };
     TenantFixture {
         tok,
         tid,
@@ -271,6 +300,7 @@ async fn create_tenant_fixture(app: &TestApp, label: &str) -> TenantFixture {
         waste_reason_id,
         cat_id,
         unit_id,
+        payment_method_id,
     }
 }
 
@@ -322,7 +352,7 @@ async fn buy_lot(app: &TestApp, f: &TenantFixture, s: BuyLotSpec<'_>) -> (Status
         Some(s.idem),
         Some(json!({
             "outlet_id": f.outlet_id, "supplier_id": f.supplier_id, "purchase_date": today,
-            "payment_status": "LUNAS",
+            "payment_status": "LUNAS", "payment_method_id": f.payment_method_id,
             "items": [{
                 "inventory_item_id": s.item_id, "qty_purchased": "1", "qty_base_received": s.qty,
                 "pack_price": s.total_cost, "actual_total_cost": s.total_cost,
@@ -947,4 +977,79 @@ async fn t_5d_06_cross_tenant_rls_isolation() {
     )
     .await;
     assert!(batches_b["data"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn t_5d_06_purchase_guards_and_zero_cost_ref_protection() {
+    let app = setup_app().await;
+    let f = create_tenant_fixture(&app, "p5d6").await;
+    let fb = create_tenant_fixture(&app, "p5d6b").await;
+    let raw = new_item(&app, &f, "SUG-06", "Gula Pasir", "RAW_MATERIAL", "20", "100").await;
+    let today = Utc::now().date_naive().to_string();
+    let yesterday = (Utc::now().date_naive() - Duration::days(1)).to_string();
+    let exp = (Utc::now().date_naive() + Duration::days(30)).to_string();
+
+    // 1. P0-1: LUNAS without payment_method_id must be rejected with 422
+    let (st_no_pm, _) = send(&app.router, Method::POST, "/api/v1/purchases", &f.tok, &f.tid, Some("idem-p5d6-nopm"), Some(json!({
+        "outlet_id": f.outlet_id, "supplier_id": f.supplier_id, "purchase_date": today,
+        "payment_status": "LUNAS",
+        "items": [{ "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "100",
+            "pack_price": "2000", "actual_total_cost": "2000", "lot_code": "LOT-NOPM-1",
+            "expiry_date": exp, "storage_location_id": f.loc_id }]
+    }))).await;
+    assert_eq!(st_no_pm, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. due_date < purchase_date rejected with 422
+    let (st_due, _) = send(&app.router, Method::POST, "/api/v1/purchases", &f.tok, &f.tid, Some("idem-p5d6-due"), Some(json!({
+        "outlet_id": f.outlet_id, "supplier_id": f.supplier_id, "purchase_date": today,
+        "payment_status": "TEMPO", "due_date": yesterday,
+        "items": [{ "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "100",
+            "pack_price": "2000", "actual_total_cost": "2000", "lot_code": "LOT-DUE-1",
+            "expiry_date": exp, "storage_location_id": f.loc_id }]
+    }))).await;
+    assert_eq!(st_due, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Duplicate lot_code inside same PO rejected with 422
+    let (st_dup_in, _) = send(&app.router, Method::POST, "/api/v1/purchases", &f.tok, &f.tid, Some("idem-p5d6-dupin"), Some(json!({
+        "outlet_id": f.outlet_id, "supplier_id": f.supplier_id, "purchase_date": today,
+        "payment_status": "TEMPO",
+        "items": [
+            { "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "100", "pack_price": "2000", "actual_total_cost": "2000", "lot_code": "LOT-DUP-SAME", "expiry_date": exp, "storage_location_id": f.loc_id },
+            { "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "100", "pack_price": "2000", "actual_total_cost": "2000", "lot_code": "lot-dup-same", "expiry_date": exp, "storage_location_id": f.loc_id }
+        ]
+    }))).await;
+    assert_eq!(st_dup_in, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Bonus/sample lot Rp 0 with update_reference_cost=true MUST keep reference_unit_cost = 20
+    let (st_ok, po_ok) = buy_lot(&app, &f, BuyLotSpec { idem: "idem-p5d6-zero", item_id: &raw, lot_code: "LOT-UNIQ-06", qty: "100", total_cost: "0", exp: Some(exp.clone()), update_ref: true }).await;
+    assert_eq!(st_ok, StatusCode::CREATED, "zero-cost lot: {po_ok}");
+    let (_, items) = send(&app.router, Method::GET, "/api/v1/inventory-items?page=1&per_page=50", &f.tok, &f.tid, None, None).await;
+    let sug = items["data"].as_array().unwrap().iter().find(|it| it["sku_code"] == "SUG-06").unwrap();
+    assert_eq!(sug["reference_unit_cost"].as_str().unwrap().parse::<f64>().unwrap(), 20.0);
+
+    // 5. Duplicate lot_code across two purchases rejected with 409 Conflict
+    let (st_dup_db, _) = buy_lot(&app, &f, BuyLotSpec { idem: "idem-p5d6-dupdb", item_id: &raw, lot_code: "lot-uniq-06", qty: "50", total_cost: "1000", exp: Some(exp.clone()), update_ref: false }).await;
+    assert_eq!(st_dup_db, StatusCode::CONFLICT);
+
+    // 6. Storage location belonging to another non-central outlet rejected with 422
+    let (_, out2) = send(&app.router, Method::POST, "/api/v1/outlets", &f.tok, &f.tid, None, Some(json!({ "code": "OUT-2", "name": "Cabang 2", "address": "Jl 2", "city": "Bandung" }))).await;
+    let out2_id = out2["data"]["id"].as_str().unwrap();
+    let (_, wh2) = send(&app.router, Method::POST, "/api/v1/masters/warehouses", &f.tok, &f.tid, None, Some(json!({ "outlet_id": out2_id, "code": "WH-2", "name": "Gudang 2", "is_central_kitchen": false }))).await;
+    let wh2_id = wh2["data"]["id"].as_str().unwrap();
+    let (_, loc2) = send(&app.router, Method::POST, "/api/v1/masters/storage-locations", &f.tok, &f.tid, None, Some(json!({ "warehouse_id": wh2_id, "code": "RAK-2", "name": "Rak 2", "temperature_zone": "AMBIENT" }))).await;
+    let loc2_id = loc2["data"]["id"].as_str().unwrap();
+    let (st_loc, _) = send(&app.router, Method::POST, "/api/v1/purchases", &f.tok, &f.tid, Some("idem-p5d6-loc"), Some(json!({
+        "outlet_id": f.outlet_id, "supplier_id": f.supplier_id, "purchase_date": today,
+        "payment_status": "TEMPO",
+        "items": [{ "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "10", "pack_price": "100", "actual_total_cost": "100", "lot_code": "LOT-BADLOC-1", "expiry_date": exp, "storage_location_id": loc2_id }]
+    }))).await;
+    assert_eq!(st_loc, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 7. Cross-tenant supplier_id blocked (404)
+    let (st_xt, _) = send(&app.router, Method::POST, "/api/v1/purchases", &f.tok, &f.tid, Some("idem-p5d6-xt"), Some(json!({
+        "outlet_id": f.outlet_id, "supplier_id": fb.supplier_id, "purchase_date": today,
+        "payment_status": "TEMPO",
+        "items": [{ "inventory_item_id": raw, "qty_purchased": "1", "qty_base_received": "10", "pack_price": "100", "actual_total_cost": "100", "lot_code": "LOT-XT-1", "expiry_date": exp, "storage_location_id": f.loc_id }]
+    }))).await;
+    assert_eq!(st_xt, StatusCode::NOT_FOUND);
 }

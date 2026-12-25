@@ -13,7 +13,16 @@ use crate::services::master_service::{normalize_pagination, MasterPaginationQuer
 use crate::AppState;
 
 type WarehouseRow = (Uuid, Option<Uuid>, String, String, bool);
-type StorageLocationRow = (Uuid, Uuid, String, String, Option<String>);
+type StorageLocationRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    bool,
+);
 type CategoryRow = (Uuid, String, Option<Uuid>, String, i32);
 type UnitRow = (Uuid, String, String, String, bool);
 
@@ -153,96 +162,57 @@ pub async fn delete_warehouse(
 // 2. Storage Locations
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StorageLocationDto {
-    pub id: Uuid,
-    pub warehouse_id: Uuid,
-    pub code: String,
-    pub name: String,
-    pub temperature_zone: Option<String>,
+    pub id: Uuid, pub warehouse_id: Uuid, pub code: String, pub name: String,
+    pub temperature_zone: Option<String>, pub warehouse_name: Option<String>,
+    pub outlet_id: Option<Uuid>, pub is_central_kitchen: bool,
 }
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpsertStorageLocationRequest {
-    pub warehouse_id: Uuid,
-    pub code: String,
-    pub name: String,
-    pub temperature_zone: Option<String>,
+    pub warehouse_id: Uuid, pub code: String, pub name: String, pub temperature_zone: Option<String>,
 }
+fn map_sl(r: StorageLocationRow) -> StorageLocationDto {
+    StorageLocationDto { id: r.0, warehouse_id: r.1, code: r.2, name: r.3, temperature_zone: r.4, warehouse_name: r.5, outlet_id: r.6, is_central_kitchen: r.7 }
+}
+const SL_SEL: &str = "SELECT sl.id, sl.warehouse_id, sl.code, sl.name, sl.temperature_zone, w.name, w.outlet_id, w.is_central_kitchen FROM storage_locations sl JOIN warehouses w ON w.id = sl.warehouse_id";
 
 pub async fn list_storage_locations(
-    State(st): State<AppState>,
-    ctx: TenantContext,
-    Query(q): Query<MasterPaginationQuery>,
+    State(st): State<AppState>, ctx: TenantContext, Query(q): Query<MasterPaginationQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<StorageLocationDto>>>> {
     let (p, pp, off) = normalize_pagination(&q);
     let (rows, tot): (Vec<StorageLocationRow>, i64) = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM storage_locations WHERE tenant_id = $1 AND deleted_at IS NULL").bind(ctx.tenant_id).fetch_one(&mut *tx).await?;
-        let rows = sqlx::query_as("SELECT id, warehouse_id, code, name, temperature_zone FROM storage_locations WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT $2 OFFSET $3").bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
+        let sql = format!("{SL_SEL} WHERE sl.tenant_id = $1 AND sl.deleted_at IS NULL ORDER BY sl.created_at DESC LIMIT $2 OFFSET $3");
+        let rows = sqlx::query_as(&sql).bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
         Ok(((rows, tot.0), tx))
     }).await?;
-    Ok(Json(ApiEnvelope::ok_paginated(
-        rows.into_iter()
-            .map(|r| StorageLocationDto {
-                id: r.0,
-                warehouse_id: r.1,
-                code: r.2,
-                name: r.3,
-                temperature_zone: r.4,
-            })
-            .collect(),
-        page_meta(p, pp, tot),
-        "Daftar lokasi rak",
-    )))
+    Ok(Json(ApiEnvelope::ok_paginated(rows.into_iter().map(map_sl).collect(), page_meta(p, pp, tot), "Daftar lokasi rak")))
 }
 
 pub async fn create_storage_location(
-    State(st): State<AppState>,
-    ctx: TenantContext,
-    Json(req): Json<UpsertStorageLocationRequest>,
+    State(st): State<AppState>, ctx: TenantContext, Json(req): Json<UpsertStorageLocationRequest>,
 ) -> AppResult<Json<ApiEnvelope<StorageLocationDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let (code, name, id) = (
-        non_empty("code", &req.code)?,
-        non_empty("name", &req.name)?,
-        Uuid::now_v7(),
-    );
+    let (code, name, id) = (non_empty("code", &req.code)?, non_empty("name", &req.name)?, Uuid::now_v7());
     let r: StorageLocationRow = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("INSERT INTO storage_locations (id, tenant_id, warehouse_id, code, name, temperature_zone) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, warehouse_id, code, name, temperature_zone").bind(id).bind(ctx.tenant_id).bind(req.warehouse_id).bind(&code).bind(&name).bind(req.temperature_zone).fetch_one(&mut *tx).await?;
+        sqlx::query("INSERT INTO storage_locations (id, tenant_id, warehouse_id, code, name, temperature_zone) VALUES ($1,$2,$3,$4,$5,$6)").bind(id).bind(ctx.tenant_id).bind(req.warehouse_id).bind(&code).bind(&name).bind(req.temperature_zone).execute(&mut *tx).await?;
+        let row = sqlx::query_as(&format!("{SL_SEL} WHERE sl.id = $1 AND sl.tenant_id = $2")).bind(id).bind(ctx.tenant_id).fetch_one(&mut *tx).await?;
         Ok((row, tx))
     }).await?;
-    Ok(Json(ApiEnvelope::ok(
-        StorageLocationDto {
-            id: r.0,
-            warehouse_id: r.1,
-            code: r.2,
-            name: r.3,
-            temperature_zone: r.4,
-        },
-        "Lokasi rak dibuat",
-    )))
+    Ok(Json(ApiEnvelope::ok(map_sl(r), "Lokasi rak dibuat")))
 }
 
 pub async fn update_storage_location(
-    State(st): State<AppState>,
-    ctx: TenantContext,
-    Path(id): Path<Uuid>,
-    Json(req): Json<UpsertStorageLocationRequest>,
+    State(st): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Json(req): Json<UpsertStorageLocationRequest>,
 ) -> AppResult<Json<ApiEnvelope<StorageLocationDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let (code, name) = (non_empty("code", &req.code)?, non_empty("name", &req.name)?);
     let r: Option<StorageLocationRow> = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("UPDATE storage_locations SET warehouse_id=$3, code=$4, name=$5, temperature_zone=$6, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, warehouse_id, code, name, temperature_zone").bind(id).bind(ctx.tenant_id).bind(req.warehouse_id).bind(&code).bind(&name).bind(req.temperature_zone).fetch_optional(&mut *tx).await?;
+        let res = sqlx::query("UPDATE storage_locations SET warehouse_id=$3, code=$4, name=$5, temperature_zone=$6, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL").bind(id).bind(ctx.tenant_id).bind(req.warehouse_id).bind(&code).bind(&name).bind(req.temperature_zone).execute(&mut *tx).await?;
+        let row = if res.rows_affected() == 0 { None } else { sqlx::query_as(&format!("{SL_SEL} WHERE sl.id = $1 AND sl.tenant_id = $2")).bind(id).bind(ctx.tenant_id).fetch_optional(&mut *tx).await? };
         Ok((row, tx))
     }).await?;
     let r = r.ok_or_else(|| AppError::NotFound("Lokasi rak tidak ditemukan".to_owned()))?;
-    Ok(Json(ApiEnvelope::ok(
-        StorageLocationDto {
-            id: r.0,
-            warehouse_id: r.1,
-            code: r.2,
-            name: r.3,
-            temperature_zone: r.4,
-        },
-        "Lokasi rak diperbarui",
-    )))
+    Ok(Json(ApiEnvelope::ok(map_sl(r), "Lokasi rak diperbarui")))
 }
 
 pub async fn delete_storage_location(

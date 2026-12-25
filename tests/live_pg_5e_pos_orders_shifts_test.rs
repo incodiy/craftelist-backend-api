@@ -246,7 +246,7 @@ async fn setup_fixture(router: &Router, label: &str) -> Fixture {
     // Seed 20 finished goods via purchase so Walk-In POS FEFO deduction succeeds cleanly
     let today = Utc::now().date_naive().to_string();
     let (st, po) = send(router, Method::POST, "/api/v1/purchases", &tok, &tid, Some(&format!("po-seed-{}", Uuid::now_v7().simple())), Some(json!({
-        "outlet_id": outlet_id, "supplier_id": sup_id, "purchase_date": today, "payment_status": "LUNAS",
+        "outlet_id": outlet_id, "supplier_id": sup_id, "purchase_date": today, "payment_status": "LUNAS", "payment_method_id": cash_pm_id,
         "items": [{ "inventory_item_id": fg_item_id, "qty_purchased": "20", "qty_base_received": "20",
             "pack_price": "20000", "actual_total_cost": "400000", "lot_code": "FG-LOT-1",
             "storage_location_id": loc_id, "expiry_date": (Utc::now().date_naive() + Duration::days(30)).to_string() }]

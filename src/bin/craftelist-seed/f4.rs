@@ -49,7 +49,52 @@ async fn ensure_purchase(
     .bind(po_number)
     .fetch_optional(&mut **tx)
     .await?;
-    if exists.is_some() {
+    if let Some((existing_po_id,)) = exists {
+        // Reconcile legacy seed POs that were created before supplier_payments backfill existed.
+        let po_meta: Option<(Decimal, String, Uuid)> = sqlx::query_as(
+            "SELECT paid_amount, po_number, outlet_id FROM purchase_orders WHERE id=$1 AND tenant_id=$2",
+        )
+        .bind(existing_po_id)
+        .bind(tctx.oven_tenant_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((existing_paid, po_num, out_id)) = po_meta {
+            let sp_cnt: (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM supplier_payments WHERE tenant_id=$1 AND purchase_order_id=$2",
+            )
+            .bind(tctx.oven_tenant_id)
+            .bind(existing_po_id)
+            .fetch_one(&mut **tx)
+            .await?;
+            if existing_paid > Decimal::ZERO && sp_cnt.0 == 0 {
+                let pm_id: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM payment_methods WHERE tenant_id=$1 AND code='TRF-BCA' AND deleted_at IS NULL LIMIT 1",
+                )
+                .bind(tctx.oven_tenant_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                let pay_id = Uuid::now_v7();
+                let pay_idem = format!("seed-{}-init-pay", po_num.to_ascii_lowercase());
+                sqlx::query(
+                    "INSERT INTO supplier_payments \
+                     (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key) \
+                     VALUES ($1,$2,$3,$4,$5,NOW(),$6) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                )
+                .bind(pay_id).bind(tctx.oven_tenant_id).bind(existing_po_id).bind(pm_id).bind(existing_paid).bind(&pay_idem)
+                .execute(&mut **tx).await?;
+                sqlx::query(
+                    "INSERT INTO cash_ledger_entries \
+                     (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, \
+                      ref_table, ref_id, notes, idempotency_key) \
+                     VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,\
+                             'SUPPLIER_PAYMENT'::cash_entry_kind,$4,NOW(),'supplier_payments',$5,$6,$7) \
+                     ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                )
+                .bind(Uuid::now_v7()).bind(tctx.oven_tenant_id).bind(out_id).bind(existing_paid)
+                .bind(pay_id).bind(format!("Pembayaran awal {po_num}")).bind(format!("{pay_idem}:cash"))
+                .execute(&mut **tx).await?;
+            }
+        }
         return Ok(false);
     }
 
