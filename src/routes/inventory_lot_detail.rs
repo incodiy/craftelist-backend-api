@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -6,7 +8,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::db::rls_tx::with_tenant_tx;
+use crate::db::rls_tx::{with_auth_tx, with_tenant_tx};
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
@@ -85,7 +87,7 @@ struct LotHdrRow {
     actual_unit_cost: Decimal, has_negative_conflict: bool,
     created_at: DateTime<Utc>,
 }
-type MovRow = (Uuid, String, Decimal, Decimal, String, Option<Uuid>, Option<String>, DateTime<Utc>);
+type MovRow = (Uuid, String, Decimal, Decimal, String, Option<Uuid>, Option<Uuid>, DateTime<Utc>);
 type WoRow = (Uuid, String, Decimal, Decimal, String, Option<String>, DateTime<Utc>);
 
 pub async fn get_inventory_lot_detail(
@@ -95,7 +97,7 @@ pub async fn get_inventory_lot_detail(
 ) -> AppResult<Json<ApiEnvelope<InventoryLotDetailDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
 
-    let dto: InventoryLotDetailDto = with_tenant_tx(
+    let (h, movs, wos): (LotHdrRow, Vec<MovRow>, Vec<WoRow>) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
@@ -145,9 +147,8 @@ pub async fn get_inventory_lot_detail(
 
             let movs: Vec<MovRow> = sqlx::query_as(
                 "SELECT sm.id, sm.movement_type::text, sm.qty_delta, sm.value_delta, \
-                        sm.ref_table, sm.ref_id, usr.full_name, sm.created_at \
+                        sm.ref_table, sm.ref_id, sm.created_by_user_id, sm.created_at \
                  FROM stock_movements sm \
-                 LEFT JOIN users usr ON usr.id = sm.created_by_user_id \
                  WHERE sm.tenant_id = $1 AND sm.inventory_lot_id = $2 \
                  ORDER BY sm.created_at DESC LIMIT 100",
             )
@@ -171,66 +172,87 @@ pub async fn get_inventory_lot_detail(
             .await
             .map_err(map_db_err)?;
 
-            Ok((
-                InventoryLotDetailDto {
-                    id: h.id,
-                    lot_code: h.lot_code,
-                    inventory_item_id: h.inventory_item_id,
-                    item_sku: h.item_sku,
-                    item_name: h.item_name,
-                    item_type: h.item_type,
-                    base_unit_code: h.base_unit_code,
-                    base_unit_name: h.base_unit_name,
-                    image_url: h.image_url,
-                    outlet_id: h.outlet_id,
-                    outlet_name: h.outlet_name,
-                    warehouse_name: h.warehouse_name,
-                    storage_location_name: h.storage_location_name,
-                    temperature_zone: h.temperature_zone,
-                    source_type: h.source_type,
-                    source_ref_id: h.source_ref_id,
-                    source_ref_code: h.source_ref_code,
-                    supplier_name: h.supplier_name,
-                    produced_at: h.produced_at,
-                    expiry_date: h.expiry_date,
-                    qty_initial: h.qty_initial.to_string(),
-                    qty_remaining: h.qty_remaining.to_string(),
-                    initial_total_value: h.initial_total_value.to_string(),
-                    remaining_value: h.remaining_value.to_string(),
-                    actual_unit_cost: h.actual_unit_cost.to_string(),
-                    has_negative_conflict: h.has_negative_conflict,
-                    created_at: h.created_at,
-                    movements: movs
-                        .into_iter()
-                        .map(|m| LotMovementItemDto {
-                            id: m.0,
-                            movement_type: m.1,
-                            qty_delta: m.2.to_string(),
-                            value_delta: m.3.to_string(),
-                            ref_table: m.4,
-                            ref_id: m.5,
-                            actor_name: m.6,
-                            created_at: m.7,
-                        })
-                        .collect(),
-                    write_offs: wos
-                        .into_iter()
-                        .map(|w| LotWriteOffHistoryDto {
-                            id: w.0,
-                            waste_reason_name: w.1,
-                            qty_written_off: w.2.to_string(),
-                            value_written_off: w.3.to_string(),
-                            source_context: w.4,
-                            notes: w.5,
-                            created_at: w.6,
-                        })
-                        .collect(),
-                },
-                tx,
-            ))
+            Ok(((h, movs, wos), tx))
         },
     )
     .await?;
+
+    let actor_ids: Vec<Uuid> = movs
+        .iter()
+        .filter_map(|m| m.6)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let actor_names: HashMap<Uuid, String> = if actor_ids.is_empty() {
+        HashMap::new()
+    } else {
+        with_auth_tx(&st.pg, move |mut tx| async move {
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, full_name FROM users WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL",
+            )
+            .bind(&actor_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            Ok((rows.into_iter().collect(), tx))
+        })
+        .await?
+    };
+
+    let dto = InventoryLotDetailDto {
+        id: h.id,
+        lot_code: h.lot_code,
+        inventory_item_id: h.inventory_item_id,
+        item_sku: h.item_sku,
+        item_name: h.item_name,
+        item_type: h.item_type,
+        base_unit_code: h.base_unit_code,
+        base_unit_name: h.base_unit_name,
+        image_url: h.image_url,
+        outlet_id: h.outlet_id,
+        outlet_name: h.outlet_name,
+        warehouse_name: h.warehouse_name,
+        storage_location_name: h.storage_location_name,
+        temperature_zone: h.temperature_zone,
+        source_type: h.source_type,
+        source_ref_id: h.source_ref_id,
+        source_ref_code: h.source_ref_code,
+        supplier_name: h.supplier_name,
+        produced_at: h.produced_at,
+        expiry_date: h.expiry_date,
+        qty_initial: h.qty_initial.to_string(),
+        qty_remaining: h.qty_remaining.to_string(),
+        initial_total_value: h.initial_total_value.to_string(),
+        remaining_value: h.remaining_value.to_string(),
+        actual_unit_cost: h.actual_unit_cost.to_string(),
+        has_negative_conflict: h.has_negative_conflict,
+        created_at: h.created_at,
+        movements: movs
+            .into_iter()
+            .map(|m| LotMovementItemDto {
+                id: m.0,
+                movement_type: m.1,
+                qty_delta: m.2.to_string(),
+                value_delta: m.3.to_string(),
+                ref_table: m.4,
+                ref_id: m.5,
+                actor_name: m.6.and_then(|uid| actor_names.get(&uid).cloned()),
+                created_at: m.7,
+            })
+            .collect(),
+        write_offs: wos
+            .into_iter()
+            .map(|w| LotWriteOffHistoryDto {
+                id: w.0,
+                waste_reason_name: w.1,
+                qty_written_off: w.2.to_string(),
+                value_written_off: w.3.to_string(),
+                source_context: w.4,
+                notes: w.5,
+                created_at: w.6,
+            })
+            .collect(),
+    };
 
     Ok(Json(ApiEnvelope::ok(dto, "Detail lot dan riwayat mutasi")))
 }
