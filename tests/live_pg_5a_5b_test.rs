@@ -321,7 +321,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         Some(json!({ "code": format!("OUT1-{sfx}"), "name": "Outlet Utama", "address": "Jl. Roti 1", "city": "Jakarta", "latitude": "-6.2", "longitude": "106.8" })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "create outlet #1: {o1}");
+    assert_eq!(st, StatusCode::CREATED, "create outlet #1: {o1}");
     let outlet1_id = o1["data"]["id"].as_str().expect("outlet1 id").to_owned();
 
     let (st, o2_err) = send_json(
@@ -655,7 +655,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
     let (st, _) = send_json(r, Method::POST, "/api/v1/outlets", Some(&tok_a), Some(&tid_a), Some(json!({ "code": format!("OUT2-{sfx}"), "name": "Outlet Ke-2", "address": "Jl. Roti 2", "city": "Bandung" }))).await;
     assert_eq!(
         st,
-        StatusCode::OK,
+        StatusCode::CREATED,
         "INTERNAL_COMPED must bypass outlet quota"
     );
 

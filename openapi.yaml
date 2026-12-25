@@ -378,11 +378,23 @@ paths:
   /outlets:
     get:
       tags: [Tenant, Members & Outlets]
-      summary: Daftar outlet milik tenant sendiri (terisolasi RLS, GPS, status buka/tutup)
+      summary: Daftar outlet milik tenant sendiri (terisolasi RLS, GPS, status buka/tutup & relasi)
       operationId: listOutlets
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: is_open
+          in: query
+          schema: { type: boolean }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: directory_opt_in
+          in: query
+          schema: { type: boolean }
       responses:
         '200':
           description: Daftar outlet tenant
@@ -397,17 +409,33 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/UpsertOutletRequest' }
+            schema: { $ref: '#/components/schemas/CreateOutletRequest' }
       responses:
         '201':
           description: Outlet dibuat
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OutletEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /outlets/{outlet_id}:
+    get:
+      tags: [Tenant, Members & Outlets]
+      summary: Detail lengkap outlet beserta ringkasan relasi (gudang, staf, zona kirim, lot, order, batch)
+      operationId: getOutletDetail
+      parameters:
+        - $ref: '#/components/parameters/OutletIdPath'
+      responses:
+        '200':
+          description: Detail outlet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutletDetailEnvelope' }
+        '404': { $ref: '#/components/responses/NotFound' }
     patch:
       tags: [Tenant, Members & Outlets]
-      summary: Memperbarui profil, alamat, GPS, production_source_warehouse_id & jam operasional outlet
+      summary: Memperbarui sebagian/seluruh profil, alamat, GPS, gudang produksi, jam operasional & aturan PO outlet (anti-silent-reset)
       operationId: updateOutlet
       parameters:
         - $ref: '#/components/parameters/OutletIdPath'
@@ -415,21 +443,28 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/UpsertOutletRequest' }
+            schema: { $ref: '#/components/schemas/UpdateOutletRequest' }
       responses:
         '200':
           description: Outlet diperbarui
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OutletEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+        '422': { $ref: '#/components/responses/ValidationError' }
     delete:
       tags: [Tenant, Members & Outlets]
-      summary: Soft-delete outlet
+      summary: Soft-delete outlet (ditolak 409 bila ada shift OPEN atau order aktif)
       operationId: deleteOutlet
       parameters:
         - $ref: '#/components/parameters/OutletIdPath'
       responses:
         '200': { $ref: '#/components/responses/AckOk' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ConflictError' }
   /outlets/{outlet_id}/status:
     patch:
       tags: [Tenant, Members & Outlets]
@@ -448,6 +483,24 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OutletEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /outlets/{outlet_id}/rotate-qr:
+    post:
+      tags: [Tenant, Members & Outlets]
+      summary: Memutar token QR publik outlet dengan token acak baru (UUIDv4)
+      operationId: rotateOutletQr
+      parameters:
+        - $ref: '#/components/parameters/OutletIdPath'
+      responses:
+        '200':
+          description: Token QR outlet diperbarui
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutletEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /masters/warehouses:
     get:
@@ -1953,19 +2006,44 @@ components:
     TenantMemberEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TenantMemberDto' } } }
     TenantMemberListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TenantMemberDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    UpsertOutletRequest:
+    CreateOutletRequest:
       type: object
-      required: [code, name, address, city]
+      required: [code, name]
       properties:
-        code: { type: string }
-        name: { type: string }
+        code: { type: string, maxLength: 40 }
+        name: { type: string, maxLength: 160 }
         address: { type: string }
         city: { type: string }
-        district: { type: string }
-        latitude: { $ref: '#/components/schemas/DecimalString' }
-        longitude: { $ref: '#/components/schemas/DecimalString' }
-        production_source_warehouse_id: { type: string, format: uuid }
+        district: { type: string, nullable: true }
+        latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        operating_hours_json: { type: object, additionalProperties: true, nullable: true }
+        directory_opt_in: { type: boolean }
+        production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         strict_po_material_check: { type: boolean }
+        daily_po_quota: { type: integer, minimum: 0 }
+        po_cutoff_time: { type: string, nullable: true }
+        po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
+    UpdateOutletRequest:
+      type: object
+      properties:
+        code: { type: string, maxLength: 40 }
+        name: { type: string, maxLength: 160 }
+        address: { type: string }
+        city: { type: string }
+        district: { type: string, nullable: true }
+        latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        clear_coordinates: { type: boolean }
+        operating_hours_json: { type: object, additionalProperties: true, nullable: true }
+        directory_opt_in: { type: boolean }
+        production_source_warehouse_id: { type: string, format: uuid, nullable: true }
+        clear_warehouse: { type: boolean }
+        strict_po_material_check: { type: boolean }
+        daily_po_quota: { type: integer, minimum: 0 }
+        po_cutoff_time: { type: string, nullable: true }
+        clear_cutoff_time: { type: boolean }
+        po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
     UpdateOutletStatusRequest:
       type: object
       properties:
@@ -1973,22 +2051,50 @@ components:
         directory_opt_in: { type: boolean }
         strict_po_material_check: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
-        po_cutoff_time: { type: string }
+        po_cutoff_time: { type: string, nullable: true }
+        clear_cutoff_time: { type: boolean }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
     OutletDto:
+      type: object
+      required: [id, tenant_id, code, name, address, city, is_open, directory_opt_in, strict_po_material_check, daily_po_quota, po_reservation_ttl_minutes, qr_token, warehouse_count, staff_count, delivery_zone_count, open_shift_count, active_order_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        address: { type: string }
+        city: { type: string }
+        district: { type: string, nullable: true }
+        latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        is_open: { type: boolean }
+        operating_hours_json: { type: object, additionalProperties: true, nullable: true }
+        directory_opt_in: { type: boolean }
+        production_source_warehouse_id: { type: string, format: uuid, nullable: true }
+        production_source_warehouse_name: { type: string, nullable: true }
+        strict_po_material_check: { type: boolean }
+        daily_po_quota: { type: integer }
+        po_cutoff_time: { type: string, nullable: true }
+        po_reservation_ttl_minutes: { type: integer }
+        qr_token: { type: string }
+        warehouse_count: { type: integer }
+        staff_count: { type: integer }
+        delivery_zone_count: { type: integer }
+        open_shift_count: { type: integer }
+        active_order_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    OutletDetailDto:
       allOf:
-        - $ref: '#/components/schemas/UpsertOutletRequest'
+        - $ref: '#/components/schemas/OutletDto'
         - type: object
-          required: [id, is_open, directory_opt_in, daily_po_quota, po_reservation_ttl_minutes, qr_token]
+          required: [lot_count, order_count, batch_count]
           properties:
-            id: { type: string, format: uuid }
-            is_open: { type: boolean }
-            directory_opt_in: { type: boolean }
-            daily_po_quota: { type: integer }
-            po_cutoff_time: { type: string }
-            po_reservation_ttl_minutes: { type: integer }
-            qr_token: { type: string }
+            lot_count: { type: integer }
+            order_count: { type: integer }
+            batch_count: { type: integer }
     OutletEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OutletDto' } } }
+    OutletDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OutletDetailDto' } } }
     OutletListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OutletDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     WarehouseRequest: { type: object, required: [code, name], properties: { outlet_id: { type: string, format: uuid }, code: { type: string }, name: { type: string }, is_central_kitchen: { type: boolean } } }
@@ -3143,7 +3249,22 @@ components:
     PublicOrderCreatedEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, tracking_token, status, subtotal_amount, discount_amount, total_amount], properties: { order_no: { type: string }, tracking_token: { type: string }, status: { type: string }, subtotal_amount: { $ref: '#/components/schemas/DecimalString' }, discount_amount: { $ref: '#/components/schemas/DecimalString' }, delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }, tax_amount: { $ref: '#/components/schemas/DecimalString' }, service_charge_amount: { $ref: '#/components/schemas/DecimalString' }, total_amount: { $ref: '#/components/schemas/DecimalString' }, reservation_expires_at: { type: string, format: date-time } } } } }
     PublicOrderStatusEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, status, total_amount, paid_amount], properties: { order_no: { type: string }, status: { type: string }, total_amount: { $ref: '#/components/schemas/DecimalString' }, paid_amount: { $ref: '#/components/schemas/DecimalString' }, pickup_date: { type: string, format: date } } } } }
     GuestPaymentProofRequest: { type: object, required: [tracking_token, payment_method_id, amount, proof_asset_id], properties: { tracking_token: { type: string }, payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid } } }
-    PublicDirectoryOutletDto: { type: object, required: [outlet_id, tenant_slug, business_name, outlet_name, city, is_open], properties: { outlet_id: { type: string, format: uuid }, tenant_slug: { type: string }, business_name: { type: string }, outlet_name: { type: string }, city: { type: string }, latitude: { $ref: '#/components/schemas/DecimalString' }, longitude: { $ref: '#/components/schemas/DecimalString' }, is_open: { type: boolean } } }
+    PublicDirectoryOutletDto:
+      type: object
+      required: [id, tenant_id, tenant_slug, tenant_name, outlet_name, city, is_open, qr_token]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        tenant_slug: { type: string }
+        tenant_name: { type: string }
+        outlet_name: { type: string }
+        city: { type: string }
+        district: { type: string, nullable: true }
+        latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        is_open: { type: boolean }
+        qr_token: { type: string }
+        distance_km: { type: string, nullable: true }
     PublicDirectoryListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicDirectoryOutletDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     SaveCustomerTenantRequest: { type: object, required: [tenant_slug, saved_via], properties: { tenant_slug: { type: string }, preferred_outlet_id: { type: string, format: uuid }, notify_when_open: { type: boolean }, saved_via: { type: string, enum: [QR_SCAN, LINK, DIRECTORY, MANUAL] } } }

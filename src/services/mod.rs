@@ -17,6 +17,8 @@ pub mod order_lines_service;
 pub mod order_payment_service;
 pub mod order_service;
 pub mod order_void_service;
+pub mod outlet_service;
+pub mod outlet_types;
 pub mod payable_service;
 pub mod payment_gateway_service;
 pub mod pos_sync_order_ops;

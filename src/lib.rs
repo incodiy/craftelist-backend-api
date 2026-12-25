@@ -84,11 +84,17 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         )
         .route(
             "/api/v1/outlets/{outlet_id}",
-            patch(tenant_routes::update_outlet).delete(tenant_routes::delete_outlet),
+            get(tenant_routes::get_outlet_detail)
+                .patch(tenant_routes::update_outlet)
+                .delete(tenant_routes::delete_outlet),
         )
         .route(
             "/api/v1/outlets/{outlet_id}/status",
             patch(tenant_routes::update_outlet_status),
+        )
+        .route(
+            "/api/v1/outlets/{outlet_id}/rotate-qr",
+            post(tenant_routes::rotate_outlet_qr),
         )
         // PRD-F-02: Tenant Members & Outlet Assignments
         .route(
