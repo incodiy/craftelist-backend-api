@@ -28,6 +28,7 @@ pub struct AppConfig {
     pub data_encryption_key: [u8; 32],
     pub cors_allowed_origins: Vec<String>,
     pub s3_endpoint: String,
+    pub s3_public_endpoint: String,
     pub s3_region: String,
     pub s3_access_key: String,
     pub s3_secret_key: String,
@@ -81,6 +82,10 @@ impl AppConfig {
         let cors_allowed_origins = parse_cors_origins(&raw_origins)?;
 
         let s3_endpoint = req(&get, "S3_ENDPOINT")?;
+        let s3_public_endpoint = get("S3_PUBLIC_ENDPOINT")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| s3_endpoint.clone());
         let s3_region = req(&get, "S3_REGION")?;
         let s3_access_key = req(&get, "S3_ACCESS_KEY")?;
         let s3_secret_key = req(&get, "S3_SECRET_KEY")?;
@@ -112,6 +117,7 @@ impl AppConfig {
             data_encryption_key,
             cors_allowed_origins,
             s3_endpoint,
+            s3_public_endpoint,
             s3_region,
             s3_access_key,
             s3_secret_key,

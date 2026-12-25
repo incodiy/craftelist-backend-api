@@ -11,6 +11,7 @@ type HmacSha256 = Hmac<Sha256>;
 #[derive(Debug, Clone)]
 pub struct S3Signer {
     endpoint: String,
+    public_endpoint: String,
     region: String,
     access_key: String,
     secret_key: String,
@@ -23,6 +24,7 @@ impl S3Signer {
     pub fn from_config(config: &AppConfig) -> Self {
         Self {
             endpoint: config.s3_endpoint.trim_end_matches('/').to_owned(),
+            public_endpoint: config.s3_public_endpoint.trim_end_matches('/').to_owned(),
             region: config.s3_region.clone(),
             access_key: config.s3_access_key.clone(),
             secret_key: config.s3_secret_key.clone(),
@@ -50,6 +52,14 @@ impl S3Signer {
         Ok(format!(
             "private/{tenant_id}/{clean_kind}/{asset_id}.{clean_ext}"
         ))
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn public_endpoint(&self) -> &str {
+        &self.public_endpoint
     }
 
     pub fn presign_put(
@@ -85,7 +95,7 @@ impl S3Signer {
         let date_stamp = now.format("%Y%m%d").to_string();
         let credential_scope = format!("{date_stamp}/{}/s3/aws4_request", self.region);
         let credential = format!("{}/{credential_scope}", self.access_key);
-        let host = extract_host(&self.endpoint)?;
+        let host = extract_host(&self.public_endpoint)?;
         let canonical_uri = format!("/{bucket}/{}", object_key.trim_start_matches('/'));
 
         let canonical_query = [
@@ -112,7 +122,7 @@ impl S3Signer {
 
         Ok(format!(
             "{}{canonical_uri}?{canonical_query}&X-Amz-Signature={signature}",
-            self.endpoint
+            self.public_endpoint
         ))
     }
 }

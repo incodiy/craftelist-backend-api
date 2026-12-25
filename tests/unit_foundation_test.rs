@@ -133,3 +133,66 @@ fn t08_sigv4_presigned_url_and_immutable_keys() {
     assert!(get_url.starts_with("http://localhost:9010/craftelist-private-assets/private/"));
     assert!(get_url.contains("X-Amz-Signature="));
 }
+
+#[test]
+fn t09_s3_public_endpoint_and_media_validation() {
+    let mut env_map = valid_env_map();
+    env_map.insert("S3_ENDPOINT".to_owned(), "http://minio:9000".to_owned());
+    env_map.insert(
+        "S3_PUBLIC_ENDPOINT".to_owned(),
+        "http://localhost:9010".to_owned(),
+    );
+    let cfg = AppConfig::from_lookup(|k| env_map.get(k).cloned()).expect("cfg");
+    let signer = S3Signer::from_config(&cfg);
+    assert_eq!(signer.endpoint(), "http://minio:9000");
+    assert_eq!(signer.public_endpoint(), "http://localhost:9010");
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 26, 1, 0, 0)
+        .single()
+        .expect("ts");
+    let put_url = signer
+        .presign_put(&signer.public_media_bucket, "public/a/b.webp", 300, now)
+        .expect("put");
+    assert!(put_url.starts_with("http://localhost:9010/craftelist-public-media/public/a/b.webp?"));
+
+    let (kind, mime, ext) = craftelist_api::routes::media::validate_public_media_request(
+        "product_image",
+        "image/jpeg",
+        "jpeg",
+        Some(1024),
+    )
+    .expect("valid jpeg");
+    assert_eq!(kind, "PRODUCT_IMAGE");
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(ext, "jpg");
+
+    assert!(craftelist_api::routes::media::validate_public_media_request(
+        "UNKNOWN",
+        "image/png",
+        "png",
+        Some(1024),
+    )
+    .is_err());
+    assert!(craftelist_api::routes::media::validate_public_media_request(
+        "PRODUCT_IMAGE",
+        "image/svg+xml",
+        "svg",
+        Some(1024),
+    )
+    .is_err());
+    assert!(craftelist_api::routes::media::validate_public_media_request(
+        "PRODUCT_IMAGE",
+        "image/png",
+        "jpg",
+        Some(1024),
+    )
+    .is_err());
+    assert!(craftelist_api::routes::media::validate_public_media_request(
+        "PRODUCT_IMAGE",
+        "image/png",
+        "png",
+        Some(6 * 1024 * 1024),
+    )
+    .is_err());
+}

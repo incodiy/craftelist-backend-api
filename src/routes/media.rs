@@ -8,15 +8,21 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::storage::s3::S3Signer;
 use crate::AppState;
+
+const VALID_PUBLIC_MEDIA_KINDS: &[&str] = &["PRODUCT_IMAGE", "TENANT_LOGO", "STATIC_QRIS"];
+const MAX_PUBLIC_MEDIA_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PublicMediaUploadRequest {
     pub media_kind: String,
     pub ext: String,
     pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -32,7 +38,52 @@ pub struct PresignedUploadResponse {
     pub bucket: String,
     pub object_key: String,
     pub upload_url: String,
+    pub public_url: Option<String>,
     pub expires_in_seconds: u64,
+}
+
+pub fn validate_public_media_request(
+    media_kind: &str,
+    mime_type: &str,
+    ext: &str,
+    size_bytes: Option<u64>,
+) -> AppResult<(String, String, String)> {
+    let kind = media_kind.trim().to_ascii_uppercase();
+    if !VALID_PUBLIC_MEDIA_KINDS.contains(&kind.as_str()) {
+        return Err(AppError::validation(
+            "media_kind",
+            "media_kind harus PRODUCT_IMAGE, TENANT_LOGO, atau STATIC_QRIS",
+        ));
+    }
+    let mime = mime_type.trim().to_ascii_lowercase();
+    let expected_ext = match mime.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => {
+            return Err(AppError::validation(
+                "mime_type",
+                "Format gambar harus JPEG, PNG, atau WebP",
+            ))
+        }
+    };
+    let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext_matches = clean_ext == expected_ext || (expected_ext == "jpg" && clean_ext == "jpeg");
+    if !ext_matches {
+        return Err(AppError::validation(
+            "ext",
+            "Ekstensi file tidak sesuai dengan format gambar",
+        ));
+    }
+    if let Some(sz) = size_bytes {
+        if sz == 0 || sz > MAX_PUBLIC_MEDIA_BYTES {
+            return Err(AppError::validation(
+                "size_bytes",
+                "Ukuran gambar harus antara 1 byte dan 5 MB",
+            ));
+        }
+    }
+    Ok((kind, mime, expected_ext.to_owned()))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -53,8 +104,11 @@ pub async fn public_media_upload_url(
     ctx: TenantContext,
     Json(req): Json<PublicMediaUploadRequest>,
 ) -> AppResult<Json<ApiEnvelope<PresignedUploadResponse>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
+    let (media_kind, mime_type, valid_ext) =
+        validate_public_media_request(&req.media_kind, &req.mime_type, &req.ext, req.size_bytes)?;
     let asset_id = Uuid::now_v7();
-    let object_key = S3Signer::build_public_media_key(ctx.tenant_id, asset_id, &req.ext)?;
+    let object_key = S3Signer::build_public_media_key(ctx.tenant_id, asset_id, &valid_ext)?;
     let ttl = state.s3.signed_url_ttl_seconds;
     let upload_url =
         state
@@ -62,31 +116,32 @@ pub async fn public_media_upload_url(
             .presign_put(&state.s3.public_media_bucket, &object_key, ttl, Utc::now())?;
     let public_url = format!(
         "{}/{}/{}",
-        state.config.s3_endpoint.trim_end_matches('/'),
+        state.s3.public_endpoint(),
         state.s3.public_media_bucket,
         object_key
     );
 
     let key_clone = object_key.clone();
     let bucket_clone = state.s3.public_media_bucket.clone();
-    let media_kind = req.media_kind.trim().to_ascii_uppercase();
-    let mime_type = req.mime_type.trim().to_owned();
+    let public_url_clone = public_url.clone();
+    let size_bytes_i64 = req.size_bytes.map(|s| s as i64);
     with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             sqlx::query(
-                "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type) \
-                 VALUES ($1, $2, $3::public_media_kind, $4, $5, $6, $7)",
+                "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type, size_bytes) \
+                 VALUES ($1, $2, $3::public_media_kind, $4, $5, $6, $7, $8)",
             )
             .bind(asset_id)
             .bind(ctx.tenant_id)
             .bind(&media_kind)
             .bind(&bucket_clone)
             .bind(&key_clone)
-            .bind(&public_url)
+            .bind(&public_url_clone)
             .bind(&mime_type)
+            .bind(size_bytes_i64)
             .execute(&mut *tx)
             .await?;
             Ok(((), tx))
@@ -100,6 +155,7 @@ pub async fn public_media_upload_url(
             bucket: state.s3.public_media_bucket.clone(),
             object_key,
             upload_url,
+            public_url: Some(public_url),
             expires_in_seconds: ttl,
         },
         "URL upload media publik berhasil dibuat",
@@ -159,6 +215,7 @@ pub async fn private_asset_upload_url(
             bucket: state.s3.private_bucket.clone(),
             object_key,
             upload_url,
+            public_url: None,
             expires_in_seconds: ttl,
         },
         "URL upload aset privat berhasil dibuat",

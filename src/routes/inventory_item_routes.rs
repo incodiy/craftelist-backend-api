@@ -81,6 +81,8 @@ pub struct UpsertInventoryItemRequest {
     pub default_storage_location_id: Option<Uuid>,
     pub substitution_group: Option<String>,
     pub image_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_image: Option<bool>,
 }
 
 fn map_row(r: InventoryItemRow) -> InventoryItemDto {
@@ -302,6 +304,7 @@ pub async fn update_inventory_item(
         ));
     }
     let sub_group = normalize_opt_text(req.substitution_group);
+    let clear_image = req.clear_image.unwrap_or(false);
 
     let row: Option<InventoryItemRow> = with_tenant_tx(
         &st.pg,
@@ -314,7 +317,8 @@ pub async fn update_inventory_item(
                      category_id = $6, base_unit_id = $7, purchase_unit_id = $8, \
                      pack_size_base_qty = $9, reference_unit_cost = $10, min_stock_alert = $11, \
                      default_shelf_life_days = $12, default_storage_location_id = $13, \
-                     substitution_group = $14, image_asset_id = COALESCE($15, image_asset_id), \
+                     substitution_group = $14, \
+                     image_asset_id = CASE WHEN $16 THEN NULL ELSE COALESCE($15, image_asset_id) END, \
                      updated_at = NOW() \
                  WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
             )
@@ -333,6 +337,7 @@ pub async fn update_inventory_item(
             .bind(req.default_storage_location_id)
             .bind(sub_group)
             .bind(req.image_asset_id)
+            .bind(clear_image)
             .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
