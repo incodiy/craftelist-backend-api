@@ -83,6 +83,10 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(tenant_routes::list_outlets).post(tenant_routes::create_outlet),
         )
         .route(
+            "/api/v1/outlets/suggest-code",
+            get(tenant_routes::suggest_outlet_code),
+        )
+        .route(
             "/api/v1/outlets/{outlet_id}",
             get(tenant_routes::get_outlet_detail)
                 .patch(tenant_routes::update_outlet)

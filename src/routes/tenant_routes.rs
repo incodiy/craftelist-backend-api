@@ -11,8 +11,8 @@ use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
 use crate::response::{ApiEnvelope, PaginationMeta};
 use crate::services::outlet_service;
 use crate::services::outlet_types::{
-    CreateOutletRequest, ListOutletsQuery, OutletDetailDto, OutletDto, UpdateOutletRequest,
-    UpdateOutletStatusRequest,
+    CreateOutletRequest, ListOutletsQuery, OutletDetailDto, OutletDto, SuggestOutletCodeQuery,
+    SuggestedOutletCodeDto, UpdateOutletRequest, UpdateOutletStatusRequest,
 };
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::services::tenant_service::{
@@ -117,6 +117,16 @@ pub async fn list_outlets(
         total: total.max(0) as u64,
     };
     Ok(Json(ApiEnvelope::ok_paginated(data, meta, "Daftar outlet")))
+}
+
+pub async fn suggest_outlet_code(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Query(q): Query<SuggestOutletCodeQuery>,
+) -> AppResult<Json<ApiEnvelope<SuggestedOutletCodeDto>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let dto = outlet_service::suggest_outlet_code(&state, &ctx, &q.name, q.exclude_id).await?;
+    Ok(Json(ApiEnvelope::ok(dto, "Saran kode outlet unik")))
 }
 
 pub async fn get_outlet_detail(

@@ -5,10 +5,10 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::outlet_types::{
-    escape_like, fetch_outlet_dto_in_tx, map_row, parse_cutoff_time, validate_po_rules,
-    validate_required_len, validate_warehouse_owned, CreateOutletRequest, ListOutletsQuery,
-    OutletDbRow, OutletDetailDto, OutletDto, UpdateOutletRequest, UpdateOutletStatusRequest,
-    OUTLET_SELECT_SQL,
+    allocate_unique_outlet_code_in_tx, escape_like, fetch_outlet_dto_in_tx, map_row,
+    parse_cutoff_time, validate_po_rules, validate_required_len, validate_warehouse_owned,
+    CreateOutletRequest, ListOutletsQuery, OutletDbRow, OutletDetailDto, OutletDto,
+    SuggestedOutletCodeDto, UpdateOutletRequest, UpdateOutletStatusRequest, OUTLET_SELECT_SQL,
 };
 use crate::services::quota_guard::{assert_outlet_quota, PlanQuotaSnapshot};
 use crate::services::recipe_hpp_types::map_db_err;
@@ -121,12 +121,38 @@ pub async fn get_outlet_detail(
     .await
 }
 
+pub async fn suggest_outlet_code(
+    state: &AppState,
+    ctx: &TenantContext,
+    name: &str,
+    exclude_id: Option<Uuid>,
+) -> AppResult<SuggestedOutletCodeDto> {
+    let tid = ctx.tenant_id;
+    let name_owned = name.trim().to_owned();
+    with_tenant_tx(&state.pg, tid, ctx.user.user_id, move |mut tx| async move {
+        let (code, base_code) =
+            allocate_unique_outlet_code_in_tx(&mut tx, tid, &name_owned, exclude_id).await?;
+        Ok((
+            SuggestedOutletCodeDto {
+                code,
+                base_code,
+                is_unique: true,
+            },
+            tx,
+        ))
+    })
+    .await
+}
+
 pub async fn create_outlet(
     state: &AppState,
     ctx: &TenantContext,
     req: CreateOutletRequest,
 ) -> AppResult<OutletDto> {
-    let code = validate_required_len("code", &req.code, 40)?;
+    let explicit_code = match req.code.as_deref().map(str::trim) {
+        Some(c) if !c.is_empty() => Some(validate_required_len("code", c, 40)?),
+        _ => None,
+    };
     let name = validate_required_len("name", &req.name, 160)?;
     validate_coordinates(req.latitude, req.longitude)?;
     validate_po_rules(req.daily_po_quota, req.po_reservation_ttl_minutes)?;
@@ -141,7 +167,12 @@ pub async fn create_outlet(
     let qr_token = Uuid::new_v4().simple().to_string();
     let tid = ctx.tenant_id;
 
+    let name_for_code = name.clone();
     with_tenant_tx(&state.pg, tid, ctx.user.user_id, move |mut tx| async move {
+        let code = match explicit_code {
+            Some(c) => c,
+            None => allocate_unique_outlet_code_in_tx(&mut tx, tid, &name_for_code, None).await?.0,
+        };
         let qrow: Option<(String, String, i32, i32)> = sqlx::query_as(
             "SELECT ts.status::text, ts.billing_mode::text, sp.max_outlets, sp.max_users \
              FROM tenant_subscriptions ts JOIN subscription_plans sp ON sp.id = ts.plan_id \

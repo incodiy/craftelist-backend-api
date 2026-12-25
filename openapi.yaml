@@ -419,6 +419,27 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/ConflictError' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /outlets/suggest-code:
+    get:
+      tags: [Tenant, Members & Outlets]
+      summary: Menghasilkan kode outlet unik otomatis dari nama outlet
+      operationId: suggestOutletCode
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+        - name: exclude_id
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Saran kode outlet unik
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SuggestedOutletCodeEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /outlets/{outlet_id}:
     get:
       tags: [Tenant, Members & Outlets]
@@ -2006,9 +2027,23 @@ components:
     TenantMemberEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TenantMemberDto' } } }
     TenantMemberListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TenantMemberDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
+    SuggestedOutletCodeDto:
+      type: object
+      required: [code, base_code, is_unique]
+      properties:
+        code: { type: string }
+        base_code: { type: string }
+        is_unique: { type: boolean }
+    SuggestedOutletCodeEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/SuggestedOutletCodeDto' }
     CreateOutletRequest:
       type: object
-      required: [code, name]
+      required: [name]
       properties:
         code: { type: string, maxLength: 40 }
         name: { type: string, maxLength: 160 }

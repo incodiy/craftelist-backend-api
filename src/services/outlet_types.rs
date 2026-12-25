@@ -104,9 +104,22 @@ pub struct OutletDetailDto {
     pub batch_count: i64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuggestOutletCodeQuery {
+    pub name: String,
+    pub exclude_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SuggestedOutletCodeDto {
+    pub code: String,
+    pub base_code: String,
+    pub is_unique: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CreateOutletRequest {
-    pub code: String,
+    pub code: Option<String>,
     pub name: String,
     pub address: Option<String>,
     pub city: Option<String>,
@@ -196,6 +209,38 @@ pub fn escape_like(input: &str) -> String {
         .replace('_', "\\_")
 }
 
+pub fn build_outlet_code_base(name: &str) -> String {
+    let stopwords = ["OUTLET", "CABANG", "TOKO", "STORE", "BAKERY", "ROTI", "DAN", "THE", "OF", "DI"];
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { ' ' })
+        .collect();
+    let words: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| !w.is_empty() && !stopwords.contains(w))
+        .collect();
+    let picked: Vec<&str> = if words.is_empty() {
+        cleaned.split_whitespace().take(2).collect()
+    } else {
+        words.into_iter().take(3).collect()
+    };
+    let joined = if picked.is_empty() {
+        "CABANG".to_owned()
+    } else {
+        picked
+            .iter()
+            .map(|w| if w.len() > 6 { &w[..6] } else { *w })
+            .collect::<Vec<_>>()
+            .join("-")
+    };
+    let prefix = if joined.starts_with("OUT-") {
+        joined
+    } else {
+        format!("OUT-{joined}")
+    };
+    prefix.chars().take(32).collect()
+}
+
 pub fn validate_required_len(field: &'static str, raw: &str, max_len: usize) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -269,6 +314,37 @@ pub async fn validate_warehouse_owned(
         ));
     }
     Ok(())
+}
+
+pub async fn allocate_unique_outlet_code_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    name: &str,
+    exclude_id: Option<Uuid>,
+) -> AppResult<(String, String)> {
+    let base = build_outlet_code_base(name);
+    for seq in 1..=999_u32 {
+        let candidate = format!("{base}-{seq:02}");
+        let trimmed: String = candidate.chars().take(40).collect();
+        let taken: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM outlets \
+             WHERE tenant_id = $1 AND UPPER(code) = UPPER($2) AND deleted_at IS NULL \
+               AND ($3::uuid IS NULL OR id <> $3) \
+             LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(&trimmed)
+        .bind(exclude_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if taken.is_none() {
+            return Ok((trimmed, base));
+        }
+    }
+    Err(AppError::Conflict(
+        "Tidak dapat menghasilkan kode outlet unik otomatis.".to_owned(),
+    ))
 }
 
 pub async fn fetch_outlet_dto_in_tx(
