@@ -51,7 +51,7 @@ pub async fn ship_transfer_in_tx(
     .map_err(map_db_err)?;
 
     for (idx, (_ti_id, lot_id, qty_sent)) in items.into_iter().enumerate() {
-        let (item_id, cur_qty, cur_val, unit_cost, expiry): (
+        let (item_id, cur_qty, cur_val, _unit_cost, expiry): (
             Uuid,
             Decimal,
             Decimal,

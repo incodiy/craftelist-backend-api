@@ -13,7 +13,7 @@ use crate::routes::master_routes::{non_empty, page_meta};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::AppState;
 
-type SupplierRow = (Uuid, String, String, Option<String>, i32);
+type SupplierRow = (Uuid, String, String, Option<String>, Option<String>, Option<String>, i32);
 type WasteReasonRow = (Uuid, String, String, bool, bool);
 type PaymentMethodRow = (Uuid, String, String, String, bool, bool, bool);
 type ExpenseCategoryRow = (Uuid, String, String, String);
@@ -24,15 +24,31 @@ pub struct SupplierDto {
     pub id: Uuid,
     pub code: String,
     pub name: String,
+    pub contact_name: Option<String>,
     pub phone: Option<String>,
+    pub address: Option<String>,
     pub default_payment_terms_days: i32,
 }
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpsertSupplierRequest {
     pub code: String,
     pub name: String,
+    pub contact_name: Option<String>,
     pub phone: Option<String>,
+    pub address: Option<String>,
     pub default_payment_terms_days: Option<i32>,
+}
+
+fn map_supplier(r: SupplierRow) -> SupplierDto {
+    SupplierDto {
+        id: r.0,
+        code: r.1,
+        name: r.2,
+        contact_name: r.3,
+        phone: r.4,
+        address: r.5,
+        default_payment_terms_days: r.6,
+    }
 }
 
 pub async fn list_suppliers(
@@ -43,19 +59,11 @@ pub async fn list_suppliers(
     let (p, pp, off) = normalize_pagination(&q);
     let (rows, tot): (Vec<SupplierRow>, i64) = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM suppliers WHERE tenant_id = $1 AND deleted_at IS NULL").bind(ctx.tenant_id).fetch_one(&mut *tx).await?;
-        let rows = sqlx::query_as("SELECT id, code, name, phone, default_payment_terms_days FROM suppliers WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT $2 OFFSET $3").bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query_as("SELECT id, code, name, contact_name, phone, address, default_payment_terms_days FROM suppliers WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT $2 OFFSET $3").bind(ctx.tenant_id).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await?;
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(
-        rows.into_iter()
-            .map(|r| SupplierDto {
-                id: r.0,
-                code: r.1,
-                name: r.2,
-                phone: r.3,
-                default_payment_terms_days: r.4,
-            })
-            .collect(),
+        rows.into_iter().map(map_supplier).collect(),
         page_meta(p, pp, tot),
         "Daftar pemasok",
     )))
@@ -74,19 +82,10 @@ pub async fn create_supplier(
         Uuid::now_v7(),
     );
     let r: SupplierRow = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("INSERT INTO suppliers (id, tenant_id, code, name, phone, default_payment_terms_days) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, code, name, phone, default_payment_terms_days").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(req.phone).bind(terms).fetch_one(&mut *tx).await?;
+        let row = sqlx::query_as("INSERT INTO suppliers (id, tenant_id, code, name, contact_name, phone, address, default_payment_terms_days) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, code, name, contact_name, phone, address, default_payment_terms_days").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(req.contact_name).bind(req.phone).bind(req.address).bind(terms).fetch_one(&mut *tx).await?;
         Ok((row, tx))
     }).await?;
-    Ok(Json(ApiEnvelope::ok(
-        SupplierDto {
-            id: r.0,
-            code: r.1,
-            name: r.2,
-            phone: r.3,
-            default_payment_terms_days: r.4,
-        },
-        "Pemasok dibuat",
-    )))
+    Ok(Json(ApiEnvelope::ok(map_supplier(r), "Pemasok dibuat")))
 }
 
 pub async fn update_supplier(
@@ -96,26 +95,13 @@ pub async fn update_supplier(
     Json(req): Json<UpsertSupplierRequest>,
 ) -> AppResult<Json<ApiEnvelope<SupplierDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let (code, name, terms) = (
-        non_empty("code", &req.code)?,
-        non_empty("name", &req.name)?,
-        req.default_payment_terms_days.unwrap_or(0),
-    );
+    let (code, name) = (non_empty("code", &req.code)?, non_empty("name", &req.name)?);
     let r: Option<SupplierRow> = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let row = sqlx::query_as("UPDATE suppliers SET code=$3, name=$4, phone=$5, default_payment_terms_days=$6, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, code, name, phone, default_payment_terms_days").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(req.phone).bind(terms).fetch_optional(&mut *tx).await?;
+        let row = sqlx::query_as("UPDATE suppliers SET code=$3, name=$4, contact_name=COALESCE($5, contact_name), phone=COALESCE($6, phone), address=COALESCE($7, address), default_payment_terms_days=COALESCE($8, default_payment_terms_days), updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, code, name, contact_name, phone, address, default_payment_terms_days").bind(id).bind(ctx.tenant_id).bind(&code).bind(&name).bind(req.contact_name).bind(req.phone).bind(req.address).bind(req.default_payment_terms_days).fetch_optional(&mut *tx).await?;
         Ok((row, tx))
     }).await?;
     let r = r.ok_or_else(|| AppError::NotFound("Pemasok tidak ditemukan".to_owned()))?;
-    Ok(Json(ApiEnvelope::ok(
-        SupplierDto {
-            id: r.0,
-            code: r.1,
-            name: r.2,
-            phone: r.3,
-            default_payment_terms_days: r.4,
-        },
-        "Pemasok diperbarui",
-    )))
+    Ok(Json(ApiEnvelope::ok(map_supplier(r), "Pemasok diperbarui")))
 }
 
 pub async fn delete_supplier(

@@ -7,16 +7,23 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::routes::purchase_detail_routes::{fetch_po_previews_batch, PurchaseItemPreviewDto};
 use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SupplierPayableDto {
     pub purchase_order_id: Uuid,
     pub po_number: String,
     pub outlet_id: Uuid,
+    pub outlet_name: String,
     pub supplier_id: Uuid,
+    pub supplier_code: String,
     pub supplier_name: String,
+    pub supplier_contact_name: Option<String>,
+    pub supplier_phone: Option<String>,
+    pub supplier_address: Option<String>,
+    pub supplier_terms_days: i32,
     pub purchase_date: NaiveDate,
     pub due_date: Option<NaiveDate>,
     pub payment_status: String,
@@ -30,6 +37,8 @@ pub struct SupplierPayableDto {
     #[schema(value_type = String)]
     pub balance_due: Decimal,
     pub is_overdue: bool,
+    pub item_count: i64,
+    pub items_preview: Vec<PurchaseItemPreviewDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -37,6 +46,7 @@ pub struct SupplierPaymentDto {
     pub id: Uuid,
     pub purchase_order_id: Uuid,
     pub payment_method_id: Uuid,
+    pub payment_method_name: Option<String>,
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
     pub amount: Decimal,
@@ -64,8 +74,14 @@ type PayableRow = (
     Uuid,
     String,
     Uuid,
+    String,
     Uuid,
     String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i32,
     NaiveDate,
     Option<NaiveDate>,
     String,
@@ -77,6 +93,7 @@ type SupplierPaymentRow = (
     Uuid,
     Uuid,
     Uuid,
+    Option<String>,
     Decimal,
     DateTime<Utc>,
     Option<Uuid>,
@@ -109,10 +126,12 @@ pub async fn list_payables_in_tx(
     .map_err(map_db_err)?;
 
     let rows: Vec<PayableRow> = sqlx::query_as(
-        "SELECT po.id, po.po_number, po.outlet_id, po.supplier_id, s.name, \
+        "SELECT po.id, po.po_number, po.outlet_id, o.name, po.supplier_id, s.code, s.name, \
+                s.contact_name, s.phone, s.address, s.default_payment_terms_days, \
                 po.purchase_date, po.due_date, po.payment_status::text, \
                 po.total_amount, po.paid_amount \
          FROM purchase_orders po \
+         JOIN outlets o ON o.id = po.outlet_id \
          JOIN suppliers s ON s.id = po.supplier_id \
          WHERE po.tenant_id=$1 AND po.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR po.outlet_id=$2) \
@@ -129,24 +148,37 @@ pub async fn list_payables_in_tx(
     .await
     .map_err(map_db_err)?;
 
+    let po_ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let (mut counts, mut previews) = fetch_po_previews_batch(tx, tenant_id, &po_ids).await?;
+
     let items = rows
         .into_iter()
         .map(|r| {
-            let balance_due = round_scale4((r.8 - r.9).max(Decimal::ZERO));
-            let is_overdue = balance_due > Decimal::ZERO && r.6.is_some_and(|d| d < today);
+            let balance_due = round_scale4((r.14 - r.15).max(Decimal::ZERO));
+            let is_overdue = balance_due > Decimal::ZERO && r.12.is_some_and(|d| d < today);
+            let cnt = counts.remove(&r.0).unwrap_or(0);
+            let prev = previews.remove(&r.0).unwrap_or_default();
             SupplierPayableDto {
                 purchase_order_id: r.0,
                 po_number: r.1,
                 outlet_id: r.2,
-                supplier_id: r.3,
-                supplier_name: r.4,
-                purchase_date: r.5,
-                due_date: r.6,
-                payment_status: r.7,
-                total_amount: r.8,
-                paid_amount: r.9,
+                outlet_name: r.3,
+                supplier_id: r.4,
+                supplier_code: r.5,
+                supplier_name: r.6,
+                supplier_contact_name: r.7,
+                supplier_phone: r.8,
+                supplier_address: r.9,
+                supplier_terms_days: r.10,
+                purchase_date: r.11,
+                due_date: r.12,
+                payment_status: r.13,
+                total_amount: r.14,
+                paid_amount: r.15,
                 balance_due,
                 is_overdue,
+                item_count: cnt,
+                items_preview: prev,
             }
         })
         .collect();
@@ -174,9 +206,11 @@ pub async fn list_supplier_payments_in_tx(
     let rem = round_scale4((tot - paid).max(Decimal::ZERO));
 
     let rows: Vec<SupplierPaymentRow> = sqlx::query_as(
-        "SELECT id, purchase_order_id, payment_method_id, amount, paid_at, proof_asset_id, idempotency_key \
-         FROM supplier_payments WHERE tenant_id=$1 AND purchase_order_id=$2 \
-         ORDER BY paid_at DESC, created_at DESC",
+        "SELECT sp.id, sp.purchase_order_id, sp.payment_method_id, pm.name, sp.amount, sp.paid_at, sp.proof_asset_id, sp.idempotency_key \
+         FROM supplier_payments sp \
+         LEFT JOIN payment_methods pm ON pm.id = sp.payment_method_id \
+         WHERE sp.tenant_id=$1 AND sp.purchase_order_id=$2 \
+         ORDER BY sp.paid_at DESC, sp.created_at DESC",
     )
     .bind(tenant_id)
     .bind(purchase_id)
@@ -190,10 +224,11 @@ pub async fn list_supplier_payments_in_tx(
             id: r.0,
             purchase_order_id: r.1,
             payment_method_id: r.2,
-            amount: r.3,
-            paid_at: r.4,
-            proof_asset_id: r.5,
-            idempotency_key: r.6,
+            payment_method_name: r.3,
+            amount: r.4,
+            paid_at: r.5,
+            proof_asset_id: r.6,
+            idempotency_key: r.7,
             resulting_payment_status: pstatus.clone(),
             remaining_balance: rem,
         })
@@ -220,8 +255,10 @@ pub async fn record_supplier_payment_in_tx(
     // Idempotent replay check
     let existing: Option<SupplierPaymentRow> =
         sqlx::query_as(
-            "SELECT id, purchase_order_id, payment_method_id, amount, paid_at, proof_asset_id, idempotency_key \
-             FROM supplier_payments WHERE tenant_id=$1 AND idempotency_key=$2 LIMIT 1",
+            "SELECT sp.id, sp.purchase_order_id, sp.payment_method_id, pm.name, sp.amount, sp.paid_at, sp.proof_asset_id, sp.idempotency_key \
+             FROM supplier_payments sp \
+             LEFT JOIN payment_methods pm ON pm.id = sp.payment_method_id \
+             WHERE sp.tenant_id=$1 AND sp.idempotency_key=$2 LIMIT 1",
         )
         .bind(tenant_id)
         .bind(idem_key)
@@ -243,10 +280,11 @@ pub async fn record_supplier_payment_in_tx(
                 id: ex.0,
                 purchase_order_id: ex.1,
                 payment_method_id: ex.2,
-                amount: ex.3,
-                paid_at: ex.4,
-                proof_asset_id: ex.5,
-                idempotency_key: ex.6,
+                payment_method_name: ex.3,
+                amount: ex.4,
+                paid_at: ex.5,
+                proof_asset_id: ex.6,
+                idempotency_key: ex.7,
                 resulting_payment_status: pstatus,
                 remaining_balance: round_scale4((tot - paid).max(Decimal::ZERO)),
             },
@@ -273,19 +311,19 @@ pub async fn record_supplier_payment_in_tx(
         ));
     }
 
-    let pm_ok: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM payment_methods WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+    let pm_ok: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, name FROM payment_methods WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
     )
     .bind(req.payment_method_id)
     .bind(tenant_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(map_db_err)?;
-    if pm_ok.is_none() {
+    let Some((_, pm_name)) = pm_ok else {
         return Err(AppError::NotFound(
             "Metode pembayaran tidak ditemukan".to_owned(),
         ));
-    }
+    };
 
     let balance_due = round_scale4(total_amount - paid_amount);
     let pay_amt = round_scale4(req.amount);
@@ -368,6 +406,7 @@ pub async fn record_supplier_payment_in_tx(
             id: pay_id,
             purchase_order_id: purchase_id,
             payment_method_id: req.payment_method_id,
+            payment_method_name: Some(pm_name),
             amount: pay_amt,
             paid_at,
             proof_asset_id: req.proof_asset_id,

@@ -45,8 +45,15 @@ pub struct StockTransferItemDto {
     pub id: Uuid,
     pub source_lot_id: Uuid,
     pub dest_lot_id: Option<Uuid>,
+    pub dest_lot_code: Option<String>,
+    pub dest_location_name: Option<String>,
     pub lot_code: String,
+    pub sku_code: String,
     pub item_name: String,
+    pub item_type: String,
+    pub base_unit_code: String,
+    pub base_unit_name: String,
+    pub image_url: Option<String>,
     pub expiry_date: Option<NaiveDate>,
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
@@ -54,6 +61,12 @@ pub struct StockTransferItemDto {
     #[serde(with = "rust_decimal::serde::str_option")]
     #[schema(value_type = Option<String>)]
     pub qty_received: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub actual_unit_cost: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub line_value: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -61,11 +74,16 @@ pub struct StockTransferDto {
     pub id: Uuid,
     pub transfer_code: String,
     pub from_outlet_id: Uuid,
+    pub from_outlet_name: String,
     pub to_outlet_id: Uuid,
+    pub to_outlet_name: String,
     pub status: String,
     pub shipped_at: Option<DateTime<Utc>>,
     pub received_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub total_transfer_value: Decimal,
     pub items: Vec<StockTransferItemDto>,
 }
 
@@ -73,7 +91,9 @@ type TransferHdrRow = (
     Uuid,
     String,
     Uuid,
+    String,
     Uuid,
+    String,
     String,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
@@ -83,11 +103,19 @@ type TransferItemRow = (
     Uuid,
     Uuid,
     Option<Uuid>,
+    Option<String>,
+    Option<String>,
     String,
     String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
     Option<NaiveDate>,
     Decimal,
     Option<Decimal>,
+    Decimal,
 );
 
 async fn load_transfer_items_in_tx(
@@ -96,11 +124,24 @@ async fn load_transfer_items_in_tx(
     transfer_id: Uuid,
 ) -> AppResult<Vec<StockTransferItemDto>> {
     let rows: Vec<TransferItemRow> = sqlx::query_as(
-        "SELECT ti.id, ti.source_lot_id, ti.dest_lot_id, il.lot_code, ii.name, \
-                il.expiry_date, ti.qty_sent, ti.qty_received \
+        "SELECT ti.id, ti.source_lot_id, ti.dest_lot_id, dl.lot_code, dsl.name, \
+                il.lot_code, ii.sku_code, ii.name, ii.item_type::text, \
+                u.code, u.name, COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                il.expiry_date, ti.qty_sent, ti.qty_received, il.actual_unit_cost \
          FROM stock_transfer_items ti \
          JOIN inventory_lots il ON il.id = ti.source_lot_id \
          JOIN inventory_items ii ON ii.id = il.inventory_item_id \
+         JOIN units u ON u.id = ii.base_unit_id \
+         LEFT JOIN inventory_lots dl ON dl.id = ti.dest_lot_id \
+         LEFT JOIN storage_locations dsl ON dsl.id = dl.storage_location_id \
+         LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+         LEFT JOIN LATERAL ( \
+             SELECT p.image_asset_id FROM product_variants pv \
+             JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
+             WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+             ORDER BY pv.created_at ASC LIMIT 1 \
+         ) lp ON TRUE \
+         LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
          WHERE ti.tenant_id=$1 AND ti.stock_transfer_id=$2 AND ti.deleted_at IS NULL \
          ORDER BY ti.created_at ASC",
     )
@@ -112,17 +153,47 @@ async fn load_transfer_items_in_tx(
 
     Ok(rows
         .into_iter()
-        .map(|r| StockTransferItemDto {
-            id: r.0,
-            source_lot_id: r.1,
-            dest_lot_id: r.2,
-            lot_code: r.3,
-            item_name: r.4,
-            expiry_date: r.5,
-            qty_sent: r.6,
-            qty_received: r.7,
+        .map(|r| {
+            let line_value = round_scale4(r.13 * r.15);
+            StockTransferItemDto {
+                id: r.0,
+                source_lot_id: r.1,
+                dest_lot_id: r.2,
+                dest_lot_code: r.3,
+                dest_location_name: r.4,
+                lot_code: r.5,
+                sku_code: r.6,
+                item_name: r.7,
+                item_type: r.8,
+                base_unit_code: r.9,
+                base_unit_name: r.10,
+                image_url: r.11,
+                expiry_date: r.12,
+                qty_sent: r.13,
+                qty_received: r.14,
+                actual_unit_cost: r.15,
+                line_value,
+            }
         })
         .collect())
+}
+
+fn build_transfer_dto(h: TransferHdrRow, items: Vec<StockTransferItemDto>) -> StockTransferDto {
+    let total_transfer_value = round_scale4(items.iter().map(|i| i.line_value).sum::<Decimal>());
+    StockTransferDto {
+        id: h.0,
+        transfer_code: h.1,
+        from_outlet_id: h.2,
+        from_outlet_name: h.3,
+        to_outlet_id: h.4,
+        to_outlet_name: h.5,
+        status: h.6,
+        shipped_at: h.7,
+        received_at: h.8,
+        created_at: h.9,
+        total_transfer_value,
+        items,
+    }
 }
 
 pub async fn load_transfer_in_tx(
@@ -131,9 +202,12 @@ pub async fn load_transfer_in_tx(
     transfer_id: Uuid,
 ) -> AppResult<StockTransferDto> {
     let hdr: Option<TransferHdrRow> = sqlx::query_as(
-        "SELECT id, transfer_code, from_outlet_id, to_outlet_id, status::text, \
-                shipped_at, received_at, created_at \
-         FROM stock_transfers WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+        "SELECT st.id, st.transfer_code, st.from_outlet_id, ofr.name, st.to_outlet_id, oto.name, \
+                st.status::text, st.shipped_at, st.received_at, st.created_at \
+         FROM stock_transfers st \
+         JOIN outlets ofr ON ofr.id = st.from_outlet_id \
+         JOIN outlets oto ON oto.id = st.to_outlet_id \
+         WHERE st.id=$1 AND st.tenant_id=$2 AND st.deleted_at IS NULL",
     )
     .bind(transfer_id)
     .bind(tenant_id)
@@ -146,17 +220,7 @@ pub async fn load_transfer_in_tx(
         ));
     };
     let items = load_transfer_items_in_tx(tx, tenant_id, transfer_id).await?;
-    Ok(StockTransferDto {
-        id: h.0,
-        transfer_code: h.1,
-        from_outlet_id: h.2,
-        to_outlet_id: h.3,
-        status: h.4,
-        shipped_at: h.5,
-        received_at: h.6,
-        created_at: h.7,
-        items,
-    })
+    Ok(build_transfer_dto(h, items))
 }
 
 pub async fn list_transfers_in_tx(
@@ -181,12 +245,14 @@ pub async fn list_transfers_in_tx(
     .map_err(map_db_err)?;
 
     let headers: Vec<TransferHdrRow> = sqlx::query_as(
-        "SELECT id, transfer_code, from_outlet_id, to_outlet_id, status::text, \
-                shipped_at, received_at, created_at \
-         FROM stock_transfers \
-         WHERE tenant_id=$1 AND deleted_at IS NULL \
-           AND ($2::uuid IS NULL OR from_outlet_id=$2 OR to_outlet_id=$2) \
-         ORDER BY created_at DESC LIMIT $3 OFFSET $4",
+        "SELECT st.id, st.transfer_code, st.from_outlet_id, ofr.name, st.to_outlet_id, oto.name, \
+                st.status::text, st.shipped_at, st.received_at, st.created_at \
+         FROM stock_transfers st \
+         JOIN outlets ofr ON ofr.id = st.from_outlet_id \
+         JOIN outlets oto ON oto.id = st.to_outlet_id \
+         WHERE st.tenant_id=$1 AND st.deleted_at IS NULL \
+           AND ($2::uuid IS NULL OR st.from_outlet_id=$2 OR st.to_outlet_id=$2) \
+         ORDER BY st.created_at DESC LIMIT $3 OFFSET $4",
     )
     .bind(tenant_id)
     .bind(outlet_id)
@@ -199,17 +265,7 @@ pub async fn list_transfers_in_tx(
     let mut out = Vec::with_capacity(headers.len());
     for h in headers {
         let items = load_transfer_items_in_tx(tx, tenant_id, h.0).await?;
-        out.push(StockTransferDto {
-            id: h.0,
-            transfer_code: h.1,
-            from_outlet_id: h.2,
-            to_outlet_id: h.3,
-            status: h.4,
-            shipped_at: h.5,
-            received_at: h.6,
-            created_at: h.7,
-            items,
-        });
+        out.push(build_transfer_dto(h, items));
     }
     Ok((out, total))
 }

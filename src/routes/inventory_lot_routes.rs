@@ -21,21 +21,20 @@ use crate::AppState;
 
 const VALID_WO_CTX: &[&str] = &["EXPIRED", "DAMAGED_RETURN", "SPOILAGE", "MANUAL"];
 
-type LotRow = (
-    Uuid,
-    Uuid,
-    Uuid,
-    Uuid,
-    String,
-    String,
-    String,
-    String,
-    Option<NaiveDate>,
-    Decimal,
-    Decimal,
-    Decimal,
-    bool,
-);
+#[derive(sqlx::FromRow)]
+struct LotRow {
+    id: Uuid, outlet_id: Uuid, outlet_name: String,
+    storage_location_id: Uuid, storage_location_name: String,
+    warehouse_name: String, temperature_zone: Option<String>,
+    inventory_item_id: Uuid, item_sku: String, item_name: String, item_type: String,
+    base_unit_code: String, base_unit_name: String, image_url: Option<String>,
+    lot_code: String, source_type: String, source_ref_id: Option<Uuid>,
+    source_ref_code: Option<String>, supplier_name: Option<String>,
+    produced_at: Option<chrono::DateTime<chrono::Utc>>, expiry_date: Option<NaiveDate>,
+    qty_initial: Decimal, qty_remaining: Decimal,
+    initial_total_value: Decimal, remaining_value: Decimal,
+    actual_unit_cost: Decimal, has_negative_conflict: bool,
+}
 type LockedWoLot = (Uuid, Uuid, Decimal, Decimal);
 type ExistingWoRow = (Uuid, Uuid, Uuid, Decimal, Decimal, String, Option<String>);
 
@@ -51,14 +50,28 @@ pub struct InventoryLotQuery {
 pub struct InventoryLotDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
+    pub outlet_name: String,
     pub storage_location_id: Uuid,
+    pub storage_location_name: String,
+    pub warehouse_name: String,
+    pub temperature_zone: Option<String>,
     pub inventory_item_id: Uuid,
     pub item_sku: String,
     pub item_name: String,
+    pub item_type: String,
+    pub base_unit_code: String,
+    pub base_unit_name: String,
+    pub image_url: Option<String>,
     pub lot_code: String,
     pub source_type: String,
+    pub source_ref_id: Option<Uuid>,
+    pub source_ref_code: Option<String>,
+    pub supplier_name: Option<String>,
+    pub produced_at: Option<chrono::DateTime<chrono::Utc>>,
     pub expiry_date: Option<NaiveDate>,
+    pub qty_initial: String,
     pub qty_remaining: String,
+    pub initial_total_value: String,
     pub remaining_value: String,
     pub actual_unit_cost: String,
     pub has_negative_conflict: bool,
@@ -91,19 +104,33 @@ pub struct AlertQuery {
 
 fn map_lot(r: LotRow) -> InventoryLotDto {
     InventoryLotDto {
-        id: r.0,
-        outlet_id: r.1,
-        storage_location_id: r.2,
-        inventory_item_id: r.3,
-        item_sku: r.4,
-        item_name: r.5,
-        lot_code: r.6,
-        source_type: r.7,
-        expiry_date: r.8,
-        qty_remaining: r.9.to_string(),
-        remaining_value: r.10.to_string(),
-        actual_unit_cost: r.11.to_string(),
-        has_negative_conflict: r.12,
+        id: r.id,
+        outlet_id: r.outlet_id,
+        outlet_name: r.outlet_name,
+        storage_location_id: r.storage_location_id,
+        storage_location_name: r.storage_location_name,
+        warehouse_name: r.warehouse_name,
+        temperature_zone: r.temperature_zone,
+        inventory_item_id: r.inventory_item_id,
+        item_sku: r.item_sku,
+        item_name: r.item_name,
+        item_type: r.item_type,
+        base_unit_code: r.base_unit_code,
+        base_unit_name: r.base_unit_name,
+        image_url: r.image_url,
+        lot_code: r.lot_code,
+        source_type: r.source_type,
+        source_ref_id: r.source_ref_id,
+        source_ref_code: r.source_ref_code,
+        supplier_name: r.supplier_name,
+        produced_at: r.produced_at,
+        expiry_date: r.expiry_date,
+        qty_initial: r.qty_initial.to_string(),
+        qty_remaining: r.qty_remaining.to_string(),
+        initial_total_value: r.initial_total_value.to_string(),
+        remaining_value: r.remaining_value.to_string(),
+        actual_unit_cost: r.actual_unit_cost.to_string(),
+        has_negative_conflict: r.has_negative_conflict,
     }
 }
 
@@ -137,12 +164,35 @@ pub async fn list_inventory_lots(
             .await
             .map_err(map_db_err)?;
             let rows: Vec<LotRow> = sqlx::query_as(
-                "SELECT l.id, l.outlet_id, l.storage_location_id, l.inventory_item_id, \
-                        ii.sku_code, ii.name, l.lot_code, l.source_type::text, l.expiry_date, \
-                        l.qty_remaining, l.remaining_value, l.actual_unit_cost, \
-                        l.has_negative_conflict \
+                "SELECT l.id, l.outlet_id, o.name AS outlet_name, l.storage_location_id, \
+                        sl.name AS storage_location_name, w.name AS warehouse_name, \
+                        sl.temperature_zone, l.inventory_item_id, ii.sku_code AS item_sku, \
+                        ii.name AS item_name, ii.item_type::text AS item_type, \
+                        u.code AS base_unit_code, u.name AS base_unit_name, \
+                        COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                        l.lot_code, l.source_type::text AS source_type, l.source_ref_id, \
+                        COALESCE(po.po_number, pb.batch_code, st.transfer_code) AS source_ref_code, \
+                        sup.name AS supplier_name, l.produced_at, l.expiry_date, \
+                        l.qty_initial, l.qty_remaining, l.initial_total_value, \
+                        l.remaining_value, l.actual_unit_cost, l.has_negative_conflict \
                  FROM inventory_lots l \
                  JOIN inventory_items ii ON ii.id = l.inventory_item_id \
+                 JOIN units u ON u.id = ii.base_unit_id \
+                 JOIN outlets o ON o.id = l.outlet_id \
+                 JOIN storage_locations sl ON sl.id = l.storage_location_id \
+                 JOIN warehouses w ON w.id = sl.warehouse_id \
+                 LEFT JOIN purchase_orders po ON l.source_type = 'PURCHASE' AND po.id = l.source_ref_id \
+                 LEFT JOIN suppliers sup ON sup.id = po.supplier_id \
+                 LEFT JOIN production_batches pb ON l.source_type = 'PRODUCTION' AND pb.id = l.source_ref_id \
+                 LEFT JOIN stock_transfers st ON l.source_type = 'TRANSFER' AND st.id = l.source_ref_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 LEFT JOIN LATERAL ( \
+                     SELECT p.image_asset_id FROM product_variants pv \
+                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
+                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     ORDER BY pv.created_at ASC LIMIT 1 \
+                 ) lp ON TRUE \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
                  WHERE l.tenant_id=$1 AND l.deleted_at IS NULL \
                    AND ($2::uuid IS NULL OR l.outlet_id=$2) \
                    AND ($3::int IS NULL OR (l.expiry_date IS NOT NULL AND l.expiry_date <= CURRENT_DATE + $3)) \

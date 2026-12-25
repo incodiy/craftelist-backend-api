@@ -31,7 +31,14 @@ pub struct StockOpnameLineDto {
     pub id: Uuid,
     pub inventory_lot_id: Uuid,
     pub lot_code: String,
+    pub sku_code: String,
     pub item_name: String,
+    pub item_type: String,
+    pub base_unit_code: String,
+    pub base_unit_name: String,
+    pub image_url: Option<String>,
+    pub storage_location_name: String,
+    pub expiry_date: Option<chrono::NaiveDate>,
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
     pub system_qty: Decimal,
@@ -41,7 +48,14 @@ pub struct StockOpnameLineDto {
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
     pub variance_qty: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub actual_unit_cost: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub value_delta: Decimal,
     pub waste_reason_id: Option<Uuid>,
+    pub waste_reason_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -49,32 +63,30 @@ pub struct StockOpnameDto {
     pub id: Uuid,
     pub opname_code: String,
     pub outlet_id: Uuid,
+    pub outlet_name: String,
     pub warehouse_id: Uuid,
+    pub warehouse_name: String,
     pub status: String,
     pub posted_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub total_variance_value: Decimal,
+    pub shortage_line_count: i64,
     pub lines: Vec<StockOpnameLineDto>,
 }
 
 type OpnameHeaderRow = (
-    Uuid,
-    String,
-    Uuid,
-    Uuid,
-    String,
-    Option<DateTime<Utc>>,
-    DateTime<Utc>,
+    Uuid, String, Uuid, String, Uuid, String, String, Option<DateTime<Utc>>, DateTime<Utc>,
 );
-type OpnameLineRow = (
-    Uuid,
-    Uuid,
-    String,
-    String,
-    Decimal,
-    Decimal,
-    Decimal,
-    Option<Uuid>,
-);
+#[derive(sqlx::FromRow)]
+struct OpnameLineRow {
+    id: Uuid, inventory_lot_id: Uuid, lot_code: String, sku_code: String,
+    item_name: String, item_type: String, base_unit_code: String, base_unit_name: String,
+    image_url: Option<String>, storage_location_name: String, expiry_date: Option<chrono::NaiveDate>,
+    system_qty: Decimal, counted_qty: Decimal, variance_qty: Decimal,
+    actual_unit_cost: Decimal, waste_reason_id: Option<Uuid>, waste_reason_name: Option<String>,
+}
 
 async fn load_opname_lines_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -82,11 +94,25 @@ async fn load_opname_lines_in_tx(
     opname_id: Uuid,
 ) -> AppResult<Vec<StockOpnameLineDto>> {
     let rows: Vec<OpnameLineRow> = sqlx::query_as(
-        "SELECT l.id, l.inventory_lot_id, il.lot_code, ii.name, \
-                l.system_qty, l.counted_qty, l.variance_qty, l.waste_reason_id \
+        "SELECT l.id, l.inventory_lot_id, il.lot_code, ii.sku_code, ii.name AS item_name, \
+                ii.item_type::text AS item_type, u.code AS base_unit_code, u.name AS base_unit_name, \
+                COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                sl.name AS storage_location_name, il.expiry_date, l.system_qty, l.counted_qty, \
+                l.variance_qty, il.actual_unit_cost, l.waste_reason_id, wr.name AS waste_reason_name \
          FROM stock_opname_lines l \
          JOIN inventory_lots il ON il.id = l.inventory_lot_id \
          JOIN inventory_items ii ON ii.id = il.inventory_item_id \
+         JOIN units u ON u.id = ii.base_unit_id \
+         JOIN storage_locations sl ON sl.id = il.storage_location_id \
+         LEFT JOIN waste_reasons wr ON wr.id = l.waste_reason_id \
+         LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+         LEFT JOIN LATERAL ( \
+             SELECT p.image_asset_id FROM product_variants pv \
+             JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
+             WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+             ORDER BY pv.created_at ASC LIMIT 1 \
+         ) lp ON TRUE \
+         LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
          WHERE l.tenant_id = $1 AND l.stock_opname_id = $2 AND l.deleted_at IS NULL \
          ORDER BY l.created_at ASC",
     )
@@ -98,17 +124,50 @@ async fn load_opname_lines_in_tx(
 
     Ok(rows
         .into_iter()
-        .map(|r| StockOpnameLineDto {
-            id: r.0,
-            inventory_lot_id: r.1,
-            lot_code: r.2,
-            item_name: r.3,
-            system_qty: r.4,
-            counted_qty: r.5,
-            variance_qty: r.6,
-            waste_reason_id: r.7,
+        .map(|r| {
+            let value_delta = round_scale4(r.variance_qty * r.actual_unit_cost);
+            StockOpnameLineDto {
+                id: r.id,
+                inventory_lot_id: r.inventory_lot_id,
+                lot_code: r.lot_code,
+                sku_code: r.sku_code,
+                item_name: r.item_name,
+                item_type: r.item_type,
+                base_unit_code: r.base_unit_code,
+                base_unit_name: r.base_unit_name,
+                image_url: r.image_url,
+                storage_location_name: r.storage_location_name,
+                expiry_date: r.expiry_date,
+                system_qty: r.system_qty,
+                counted_qty: r.counted_qty,
+                variance_qty: r.variance_qty,
+                actual_unit_cost: r.actual_unit_cost,
+                value_delta,
+                waste_reason_id: r.waste_reason_id,
+                waste_reason_name: r.waste_reason_name,
+            }
         })
         .collect())
+}
+
+fn build_opname_dto(h: OpnameHeaderRow, lines: Vec<StockOpnameLineDto>) -> StockOpnameDto {
+    let total_variance_value =
+        round_scale4(lines.iter().map(|l| l.value_delta).sum::<Decimal>());
+    let shortage_line_count = lines.iter().filter(|l| l.variance_qty < Decimal::ZERO).count() as i64;
+    StockOpnameDto {
+        id: h.0,
+        opname_code: h.1,
+        outlet_id: h.2,
+        outlet_name: h.3,
+        warehouse_id: h.4,
+        warehouse_name: h.5,
+        status: h.6,
+        posted_at: h.7,
+        created_at: h.8,
+        total_variance_value,
+        shortage_line_count,
+        lines,
+    }
 }
 
 pub async fn load_opname_in_tx(
@@ -117,8 +176,12 @@ pub async fn load_opname_in_tx(
     opname_id: Uuid,
 ) -> AppResult<StockOpnameDto> {
     let hdr: Option<OpnameHeaderRow> = sqlx::query_as(
-        "SELECT id, opname_code, outlet_id, warehouse_id, status::text, posted_at, created_at \
-         FROM stock_opnames WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+        "SELECT so.id, so.opname_code, so.outlet_id, o.name, so.warehouse_id, w.name, \
+                so.status::text, so.posted_at, so.created_at \
+         FROM stock_opnames so \
+         JOIN outlets o ON o.id = so.outlet_id \
+         JOIN warehouses w ON w.id = so.warehouse_id \
+         WHERE so.id=$1 AND so.tenant_id=$2 AND so.deleted_at IS NULL",
     )
     .bind(opname_id)
     .bind(tenant_id)
@@ -131,16 +194,7 @@ pub async fn load_opname_in_tx(
         ));
     };
     let lines = load_opname_lines_in_tx(tx, tenant_id, opname_id).await?;
-    Ok(StockOpnameDto {
-        id: h.0,
-        opname_code: h.1,
-        outlet_id: h.2,
-        warehouse_id: h.3,
-        status: h.4,
-        posted_at: h.5,
-        created_at: h.6,
-        lines,
-    })
+    Ok(build_opname_dto(h, lines))
 }
 
 pub async fn list_opnames_in_tx(
@@ -164,10 +218,13 @@ pub async fn list_opnames_in_tx(
     .map_err(map_db_err)?;
 
     let headers: Vec<OpnameHeaderRow> = sqlx::query_as(
-        "SELECT id, opname_code, outlet_id, warehouse_id, status::text, posted_at, created_at \
-         FROM stock_opnames \
-         WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR outlet_id=$2) \
-         ORDER BY created_at DESC LIMIT $3 OFFSET $4",
+        "SELECT so.id, so.opname_code, so.outlet_id, o.name, so.warehouse_id, w.name, \
+                so.status::text, so.posted_at, so.created_at \
+         FROM stock_opnames so \
+         JOIN outlets o ON o.id = so.outlet_id \
+         JOIN warehouses w ON w.id = so.warehouse_id \
+         WHERE so.tenant_id=$1 AND so.deleted_at IS NULL AND ($2::uuid IS NULL OR so.outlet_id=$2) \
+         ORDER BY so.created_at DESC LIMIT $3 OFFSET $4",
     )
     .bind(tenant_id)
     .bind(outlet_id)
@@ -180,16 +237,7 @@ pub async fn list_opnames_in_tx(
     let mut out = Vec::with_capacity(headers.len());
     for h in headers {
         let lines = load_opname_lines_in_tx(tx, tenant_id, h.0).await?;
-        out.push(StockOpnameDto {
-            id: h.0,
-            opname_code: h.1,
-            outlet_id: h.2,
-            warehouse_id: h.3,
-            status: h.4,
-            posted_at: h.5,
-            created_at: h.6,
-            lines,
-        });
+        out.push(build_opname_dto(h, lines));
     }
     Ok((out, total))
 }

@@ -294,10 +294,10 @@ pub async fn invalidate_alerts_cache(
     outlet_id: Option<Uuid>,
 ) {
     let mut conn = redis.clone();
-    let all_key = format!("craftelist:alerts:{tenant_id}:all");
+    let all_key = format!("craftelist:alerts:v2:{tenant_id}:all");
     let _: Result<i64, _> = conn.del(&all_key).await;
     if let Some(oid) = outlet_id {
-        let oid_key = format!("craftelist:alerts:{tenant_id}:{oid}");
+        let oid_key = format!("craftelist:alerts:v2:{tenant_id}:{oid}");
         let _: Result<i64, _> = conn.del(&oid_key).await;
     }
 }

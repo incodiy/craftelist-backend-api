@@ -17,21 +17,26 @@ use crate::AppState;
 
 const VALID_ITEM_TYPES: &[&str] = &["RAW_MATERIAL", "PACKAGING", "SUB_RECIPE", "FINISHED_GOOD"];
 
-type InventoryItemRow = (
-    Uuid,
-    String,
-    String,
-    String,
-    Uuid,
-    Uuid,
-    Option<Uuid>,
-    Decimal,
-    Decimal,
-    Decimal,
-    Option<i32>,
-    Option<Uuid>,
-    Option<String>,
-);
+#[derive(sqlx::FromRow)]
+struct InventoryItemRow {
+    id: Uuid,
+    sku_code: String,
+    name: String,
+    item_type: String,
+    category_id: Uuid,
+    base_unit_id: Uuid,
+    purchase_unit_id: Option<Uuid>,
+    pack_size_base_qty: Decimal,
+    reference_unit_cost: Decimal,
+    min_stock_alert: Decimal,
+    default_shelf_life_days: Option<i32>,
+    default_storage_location_id: Option<Uuid>,
+    substitution_group: Option<String>,
+    image_asset_id: Option<Uuid>,
+    image_url: Option<String>,
+    base_unit_code: String,
+    base_unit_name: String,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct InventoryItemQuery {
@@ -48,6 +53,8 @@ pub struct InventoryItemDto {
     pub item_type: String,
     pub category_id: Uuid,
     pub base_unit_id: Uuid,
+    pub base_unit_code: String,
+    pub base_unit_name: String,
     pub purchase_unit_id: Option<Uuid>,
     pub pack_size_base_qty: String,
     pub reference_unit_cost: String,
@@ -55,6 +62,8 @@ pub struct InventoryItemDto {
     pub default_shelf_life_days: Option<i32>,
     pub default_storage_location_id: Option<Uuid>,
     pub substitution_group: Option<String>,
+    pub image_asset_id: Option<Uuid>,
+    pub image_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -71,23 +80,28 @@ pub struct UpsertInventoryItemRequest {
     pub default_shelf_life_days: Option<i32>,
     pub default_storage_location_id: Option<Uuid>,
     pub substitution_group: Option<String>,
+    pub image_asset_id: Option<Uuid>,
 }
 
 fn map_row(r: InventoryItemRow) -> InventoryItemDto {
     InventoryItemDto {
-        id: r.0,
-        sku_code: r.1,
-        name: r.2,
-        item_type: r.3,
-        category_id: r.4,
-        base_unit_id: r.5,
-        purchase_unit_id: r.6,
-        pack_size_base_qty: r.7.to_string(),
-        reference_unit_cost: r.8.to_string(),
-        min_stock_alert: r.9.to_string(),
-        default_shelf_life_days: r.10,
-        default_storage_location_id: r.11,
-        substitution_group: r.12,
+        id: r.id,
+        sku_code: r.sku_code,
+        name: r.name,
+        item_type: r.item_type,
+        category_id: r.category_id,
+        base_unit_id: r.base_unit_id,
+        purchase_unit_id: r.purchase_unit_id,
+        pack_size_base_qty: r.pack_size_base_qty.to_string(),
+        reference_unit_cost: r.reference_unit_cost.to_string(),
+        min_stock_alert: r.min_stock_alert.to_string(),
+        default_shelf_life_days: r.default_shelf_life_days,
+        default_storage_location_id: r.default_storage_location_id,
+        substitution_group: r.substitution_group,
+        image_asset_id: r.image_asset_id,
+        image_url: r.image_url,
+        base_unit_code: r.base_unit_code,
+        base_unit_name: r.base_unit_name,
     }
 }
 
@@ -138,14 +152,25 @@ pub async fn list_inventory_items(
             .map_err(map_db_err)?;
 
             let rows = sqlx::query_as(
-                "SELECT id, sku_code, name, item_type::text, category_id, base_unit_id, \
-                        purchase_unit_id, pack_size_base_qty, reference_unit_cost, \
-                        min_stock_alert, default_shelf_life_days, default_storage_location_id, \
-                        substitution_group \
-                 FROM inventory_items \
-                 WHERE tenant_id = $1 AND deleted_at IS NULL \
-                   AND ($2::text IS NULL OR item_type::text = $2) \
-                 ORDER BY sku_code ASC LIMIT $3 OFFSET $4",
+                "SELECT ii.id, ii.sku_code, ii.name, ii.item_type::text AS item_type, ii.category_id, \
+                        ii.base_unit_id, ii.purchase_unit_id, ii.pack_size_base_qty, \
+                        ii.reference_unit_cost, ii.min_stock_alert, ii.default_shelf_life_days, \
+                        ii.default_storage_location_id, ii.substitution_group, ii.image_asset_id, \
+                        COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                        u.code AS base_unit_code, u.name AS base_unit_name \
+                 FROM inventory_items ii \
+                 JOIN units u ON u.id = ii.base_unit_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 LEFT JOIN LATERAL ( \
+                     SELECT p.image_asset_id FROM product_variants pv \
+                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
+                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     ORDER BY pv.created_at ASC LIMIT 1 \
+                 ) lp ON TRUE \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                 WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL \
+                   AND ($2::text IS NULL OR ii.item_type::text = $2) \
+                 ORDER BY ii.sku_code ASC LIMIT $3 OFFSET $4",
             )
             .bind(ctx.tenant_id)
             .bind(type_filter.as_deref())
@@ -198,16 +223,12 @@ pub async fn create_inventory_item(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let r = sqlx::query_as(
+            sqlx::query(
                 "INSERT INTO inventory_items \
                     (id, tenant_id, sku_code, name, item_type, category_id, base_unit_id, \
                      purchase_unit_id, pack_size_base_qty, reference_unit_cost, min_stock_alert, \
-                     default_shelf_life_days, default_storage_location_id, substitution_group) \
-                 VALUES ($1,$2,$3,$4,$5::inventory_item_type,$6,$7,$8,$9,$10,$11,$12,$13,$14) \
-                 RETURNING id, sku_code, name, item_type::text, category_id, base_unit_id, \
-                           purchase_unit_id, pack_size_base_qty, reference_unit_cost, \
-                           min_stock_alert, default_shelf_life_days, default_storage_location_id, \
-                           substitution_group",
+                     default_shelf_life_days, default_storage_location_id, substitution_group, image_asset_id) \
+                 VALUES ($1,$2,$3,$4,$5::inventory_item_type,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             )
             .bind(id)
             .bind(ctx.tenant_id)
@@ -223,6 +244,24 @@ pub async fn create_inventory_item(
             .bind(req.default_shelf_life_days)
             .bind(req.default_storage_location_id)
             .bind(sub_group)
+            .bind(req.image_asset_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            let r = sqlx::query_as(
+                "SELECT ii.id, ii.sku_code, ii.name, ii.item_type::text AS item_type, ii.category_id, \
+                        ii.base_unit_id, ii.purchase_unit_id, ii.pack_size_base_qty, \
+                        ii.reference_unit_cost, ii.min_stock_alert, ii.default_shelf_life_days, \
+                        ii.default_storage_location_id, ii.substitution_group, ii.image_asset_id, \
+                        pma.public_url AS image_url, u.code AS base_unit_code, u.name AS base_unit_name \
+                 FROM inventory_items ii \
+                 JOIN units u ON u.id = ii.base_unit_id \
+                 LEFT JOIN public_media_assets pma ON pma.id = ii.image_asset_id \
+                 WHERE ii.id = $1 AND ii.tenant_id = $2",
+            )
+            .bind(id)
+            .bind(ctx.tenant_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -269,18 +308,15 @@ pub async fn update_inventory_item(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let r = sqlx::query_as(
+            let updated = sqlx::query(
                 "UPDATE inventory_items \
                  SET sku_code = $3, name = $4, item_type = $5::inventory_item_type, \
                      category_id = $6, base_unit_id = $7, purchase_unit_id = $8, \
                      pack_size_base_qty = $9, reference_unit_cost = $10, min_stock_alert = $11, \
                      default_shelf_life_days = $12, default_storage_location_id = $13, \
-                     substitution_group = $14, updated_at = NOW() \
-                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
-                 RETURNING id, sku_code, name, item_type::text, category_id, base_unit_id, \
-                           purchase_unit_id, pack_size_base_qty, reference_unit_cost, \
-                           min_stock_alert, default_shelf_life_days, default_storage_location_id, \
-                           substitution_group",
+                     substitution_group = $14, image_asset_id = COALESCE($15, image_asset_id), \
+                     updated_at = NOW() \
+                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
             )
             .bind(item_id)
             .bind(ctx.tenant_id)
@@ -296,9 +332,38 @@ pub async fn update_inventory_item(
             .bind(req.default_shelf_life_days)
             .bind(req.default_storage_location_id)
             .bind(sub_group)
-            .fetch_optional(&mut *tx)
+            .bind(req.image_asset_id)
+            .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
+            let r = if updated.rows_affected() == 0 {
+                None
+            } else {
+                sqlx::query_as(
+                    "SELECT ii.id, ii.sku_code, ii.name, ii.item_type::text AS item_type, ii.category_id, \
+                            ii.base_unit_id, ii.purchase_unit_id, ii.pack_size_base_qty, \
+                            ii.reference_unit_cost, ii.min_stock_alert, ii.default_shelf_life_days, \
+                            ii.default_storage_location_id, ii.substitution_group, ii.image_asset_id, \
+                            COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                            u.code AS base_unit_code, u.name AS base_unit_name \
+                     FROM inventory_items ii \
+                     JOIN units u ON u.id = ii.base_unit_id \
+                     LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                     LEFT JOIN LATERAL ( \
+                         SELECT p.image_asset_id FROM product_variants pv \
+                         JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
+                         WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                         ORDER BY pv.created_at ASC LIMIT 1 \
+                     ) lp ON TRUE \
+                     LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                     WHERE ii.id = $1 AND ii.tenant_id = $2",
+                )
+                .bind(item_id)
+                .bind(ctx.tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?
+            };
             Ok((r, tx))
         },
     )

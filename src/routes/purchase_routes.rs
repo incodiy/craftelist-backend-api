@@ -14,6 +14,7 @@ use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::{non_empty, page_meta};
+use crate::routes::purchase_detail_routes::{fetch_po_previews_batch, PurchaseItemPreviewDto};
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::recipe_hpp_types::{
@@ -22,16 +23,8 @@ use crate::services::recipe_hpp_types::{
 use crate::AppState;
 
 type PoRow = (
-    Uuid,
-    String,
-    Uuid,
-    Uuid,
-    NaiveDate,
-    Decimal,
-    Decimal,
-    String,
-    Option<NaiveDate>,
-    String,
+    Uuid, String, Uuid, String, Uuid, String, String, Option<String>,
+    NaiveDate, Decimal, Decimal, String, Option<NaiveDate>, String,
 );
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -64,27 +57,43 @@ pub struct PurchaseOrderDto {
     pub id: Uuid,
     pub po_number: String,
     pub outlet_id: Uuid,
+    pub outlet_name: String,
     pub supplier_id: Uuid,
+    pub supplier_code: String,
+    pub supplier_name: String,
+    pub supplier_phone: Option<String>,
     pub purchase_date: NaiveDate,
     pub total_amount: String,
     pub paid_amount: String,
     pub payment_status: String,
     pub due_date: Option<NaiveDate>,
     pub status: String,
+    pub item_count: i64,
+    pub items_preview: Vec<PurchaseItemPreviewDto>,
 }
 
-fn map_po(r: PoRow) -> PurchaseOrderDto {
+fn map_po(
+    r: PoRow,
+    item_count: i64,
+    items_preview: Vec<PurchaseItemPreviewDto>,
+) -> PurchaseOrderDto {
     PurchaseOrderDto {
         id: r.0,
         po_number: r.1,
         outlet_id: r.2,
-        supplier_id: r.3,
-        purchase_date: r.4,
-        total_amount: r.5.to_string(),
-        paid_amount: r.6.to_string(),
-        payment_status: r.7,
-        due_date: r.8,
-        status: r.9,
+        outlet_name: r.3,
+        supplier_id: r.4,
+        supplier_code: r.5,
+        supplier_name: r.6,
+        supplier_phone: r.7,
+        purchase_date: r.8,
+        total_amount: r.9.to_string(),
+        paid_amount: r.10.to_string(),
+        payment_status: r.11,
+        due_date: r.12,
+        status: r.13,
+        item_count,
+        items_preview,
     }
 }
 
@@ -95,7 +104,7 @@ pub async fn list_purchases(
 ) -> AppResult<Json<ApiEnvelope<Vec<PurchaseOrderDto>>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let (p, pp, off) = normalize_pagination(&q);
-    let (rows, tot): (Vec<PoRow>, i64) = with_tenant_tx(
+    let (items, tot): (Vec<PurchaseOrderDto>, i64) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
@@ -108,10 +117,14 @@ pub async fn list_purchases(
             .await
             .map_err(map_db_err)?;
             let rows: Vec<PoRow> = sqlx::query_as(
-                "SELECT id, po_number, outlet_id, supplier_id, purchase_date, total_amount, \
-                        paid_amount, payment_status::text, due_date, status::text \
-                 FROM purchase_orders WHERE tenant_id=$1 AND deleted_at IS NULL \
-                 ORDER BY purchase_date DESC, created_at DESC LIMIT $2 OFFSET $3",
+                "SELECT po.id, po.po_number, po.outlet_id, o.name, po.supplier_id, \
+                        s.code, s.name, s.phone, po.purchase_date, po.total_amount, \
+                        po.paid_amount, po.payment_status::text, po.due_date, po.status::text \
+                 FROM purchase_orders po \
+                 JOIN outlets o ON o.id = po.outlet_id \
+                 JOIN suppliers s ON s.id = po.supplier_id \
+                 WHERE po.tenant_id=$1 AND po.deleted_at IS NULL \
+                 ORDER BY po.purchase_date DESC, po.created_at DESC LIMIT $2 OFFSET $3",
             )
             .bind(ctx.tenant_id)
             .bind(i64::from(pp))
@@ -119,12 +132,24 @@ pub async fn list_purchases(
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            Ok(((rows, tot.0), tx))
+            let po_ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+            let (mut counts, mut previews) =
+                fetch_po_previews_batch(&mut tx, ctx.tenant_id, &po_ids).await?;
+            let items = rows
+                .into_iter()
+                .map(|r| {
+                    let id = r.0;
+                    let cnt = counts.remove(&id).unwrap_or(0);
+                    let prev = previews.remove(&id).unwrap_or_default();
+                    map_po(r, cnt, prev)
+                })
+                .collect();
+            Ok(((items, tot.0), tx))
         },
     )
     .await?;
     Ok(Json(ApiEnvelope::ok_paginated(
-        rows.into_iter().map(map_po).collect(),
+        items,
         page_meta(p, pp, tot),
         "Daftar pembelian bahan",
     )))
@@ -231,16 +256,24 @@ pub async fn create_purchase(
 
             if let Some((Some(existing_po_id),)) = existing {
                 let row: PoRow = sqlx::query_as(
-                    "SELECT id, po_number, outlet_id, supplier_id, purchase_date, total_amount, \
-                            paid_amount, payment_status::text, due_date, status::text \
-                     FROM purchase_orders WHERE id=$1 AND tenant_id=$2",
+                    "SELECT po.id, po.po_number, po.outlet_id, o.name, po.supplier_id, \
+                            s.code, s.name, s.phone, po.purchase_date, po.total_amount, \
+                            po.paid_amount, po.payment_status::text, po.due_date, po.status::text \
+                     FROM purchase_orders po \
+                     JOIN outlets o ON o.id = po.outlet_id \
+                     JOIN suppliers s ON s.id = po.supplier_id \
+                     WHERE po.id=$1 AND po.tenant_id=$2",
                 )
                 .bind(existing_po_id)
                 .bind(ctx.tenant_id)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
-                return Ok(((true, map_po(row)), tx));
+                let (mut counts, mut previews) =
+                    fetch_po_previews_batch(&mut tx, ctx.tenant_id, &[existing_po_id]).await?;
+                let cnt = counts.remove(&existing_po_id).unwrap_or(0);
+                let prev = previews.remove(&existing_po_id).unwrap_or_default();
+                return Ok(((true, map_po(row, cnt, prev)), tx));
             }
 
             let (today, _) = crate::services::order_service::tenant_local_now_in_tx(&mut tx, ctx.tenant_id).await?;
@@ -271,14 +304,12 @@ pub async fn create_purchase(
                 }
             }
 
-            let row: PoRow = sqlx::query_as(
+            sqlx::query(
                 "INSERT INTO purchase_orders \
                     (id, tenant_id, outlet_id, supplier_id, po_number, purchase_date, \
                      total_amount, paid_amount, payment_status, due_date, status) \
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::purchase_payment_status,$10,\
-                         'RECEIVED'::purchase_order_status) \
-                 RETURNING id, po_number, outlet_id, supplier_id, purchase_date, total_amount, \
-                           paid_amount, payment_status::text, due_date, status::text",
+                         'RECEIVED'::purchase_order_status)",
             )
             .bind(po_id)
             .bind(ctx.tenant_id)
@@ -290,7 +321,7 @@ pub async fn create_purchase(
             .bind(paid_amount)
             .bind(&pay_status)
             .bind(req.due_date)
-            .fetch_one(&mut *tx)
+            .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;
 
@@ -422,7 +453,25 @@ pub async fn create_purchase(
                 .map_err(map_db_err)?;
             }
 
-            Ok(((false, map_po(row)), tx))
+            let row: PoRow = sqlx::query_as(
+                "SELECT po.id, po.po_number, po.outlet_id, o.name, po.supplier_id, \
+                        s.code, s.name, s.phone, po.purchase_date, po.total_amount, \
+                        po.paid_amount, po.payment_status::text, po.due_date, po.status::text \
+                 FROM purchase_orders po \
+                 JOIN outlets o ON o.id = po.outlet_id \
+                 JOIN suppliers s ON s.id = po.supplier_id \
+                 WHERE po.id=$1 AND po.tenant_id=$2",
+            )
+            .bind(po_id)
+            .bind(ctx.tenant_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let (mut counts, mut previews) =
+                fetch_po_previews_batch(&mut tx, ctx.tenant_id, &[po_id]).await?;
+            let cnt = counts.remove(&po_id).unwrap_or(0);
+            let prev = previews.remove(&po_id).unwrap_or_default();
+            Ok(((false, map_po(row, cnt, prev)), tx))
         },
     )
     .await?;

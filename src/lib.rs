@@ -21,12 +21,12 @@ use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
     admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, finance_routes,
-    health, import_routes, inventory_item_routes, inventory_lot_routes, master_extra_routes,
-    master_misc_routes, master_routes, media, member_routes, modifier_routes, openapi,
-    order_payment_routes, order_routes, order_void_routes, payment_gateway_routes, po_quota_routes,
-    privacy_routes, production_routes, production_shortage_routes, public_order_routes,
-    public_storefront_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes,
-    w15_router, w2_router, w3_router, webhook_routes,
+    health, import_routes, inventory_item_routes, inventory_lot_detail, inventory_lot_routes,
+    master_extra_routes, master_misc_routes, master_routes, media, member_routes, modifier_routes,
+    openapi, order_payment_routes, order_routes, order_void_routes, payment_gateway_routes,
+    po_quota_routes, privacy_routes, production_routes, production_shortage_routes,
+    public_order_routes, public_storefront_routes, purchase_detail_routes, purchase_routes,
+    recipe_routes, shift_routes, tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -312,8 +312,16 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(purchase_routes::list_purchases).post(purchase_routes::create_purchase),
         )
         .route(
+            "/api/v1/purchases/{purchase_id}",
+            get(purchase_detail_routes::get_purchase_detail),
+        )
+        .route(
             "/api/v1/inventory/lots",
             get(inventory_lot_routes::list_inventory_lots),
+        )
+        .route(
+            "/api/v1/inventory/lots/{lot_id}/movements",
+            get(inventory_lot_detail::get_inventory_lot_detail),
         )
         .route(
             "/api/v1/inventory/lots/write-off",

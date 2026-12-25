@@ -392,16 +392,17 @@ pub async fn run_f1_f2(
         }
 
         let mut suppliers = HashMap::new();
-        for (code, name, contact, phone, terms) in [
-            ("SUP-01", "PT Bogasari Distributor", "Hendra Wijaya", "081220001111", 14),
-            ("SUP-02", "CV Cokelat Nusantara", "Siti Rahma", "081220002222", 7),
-            ("SUP-03", "Toko Bahan Kue Prima", "Budi Santoso", "081220003333", 0),
+        for (code, name, contact, phone, address, terms) in [
+            ("SUP-01", "PT Bogasari Distributor", "Hendra Wijaya", "081220001111", "Jl. Soekarno Hatta No. 412, Bandung", 14),
+            ("SUP-02", "CV Cokelat Nusantara", "Siti Rahma", "081220002222", "Jl. Asia Afrika No. 88, Bandung", 7),
+            ("SUP-03", "Toko Bahan Kue Prima", "Budi Santoso", "081220003333", "Jl. Sudirman No. 210, Bandung", 0),
         ] {
             sqlx::query(
-                "INSERT INTO suppliers (id, tenant_id, code, name, contact_name, phone, default_payment_terms_days) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
-                 ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL DO NOTHING",
-            ).bind(Uuid::now_v7()).bind(oven_tenant_id).bind(code).bind(name).bind(contact).bind(phone).bind(terms)
+                "INSERT INTO suppliers (id, tenant_id, code, name, contact_name, phone, address, default_payment_terms_days) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL \
+                 DO UPDATE SET address = COALESCE(NULLIF(suppliers.address, ''), EXCLUDED.address)",
+            ).bind(Uuid::now_v7()).bind(oven_tenant_id).bind(code).bind(name).bind(contact).bind(phone).bind(address).bind(terms)
             .execute(&mut *tx).await?;
             let (sid,): (Uuid,) = sqlx::query_as("SELECT id FROM suppliers WHERE tenant_id = $1 AND code = $2 AND deleted_at IS NULL")
                 .bind(oven_tenant_id).bind(code).fetch_one(&mut *tx).await?;

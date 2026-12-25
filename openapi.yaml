@@ -1038,6 +1038,15 @@ paths:
         - { name: include_settled, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPayableListEnvelope' } } } }
+  /purchases/{purchase_id}:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Detail pembelian beserta profil supplier, daftar item lengkap, dan riwayat pembayaran
+      operationId: getPurchaseDetail
+      parameters:
+        - { name: purchase_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PurchaseOrderDetailEnvelope' } } } }
   /purchases/{purchase_id}/payments:
     get:
       tags: [Purchasing & Inventory FEFO]
@@ -1069,6 +1078,15 @@ paths:
         - { name: expiring_within_days, in: query, schema: { type: integer } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryLotListEnvelope' } } } }
+  /inventory/lots/{lot_id}/movements:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Detail lot FEFO beserta silsilah sumber, riwayat mutasi stok, dan write-off
+      operationId: getInventoryLotDetail
+      parameters:
+        - { name: lot_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryLotDetailEnvelope' } } } }
   /inventory/lots/write-off:
     post:
       tags: [Purchasing & Inventory FEFO]
@@ -2235,32 +2253,121 @@ components:
         payment_method_id: { type: string, format: uuid, nullable: true }
         due_date: { type: string, format: date, nullable: true }
         items: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderItemInput' } }
+    PurchaseItemPreviewDto:
+      type: object
+      required: [inventory_item_id, sku_code, item_name, item_type, base_unit_code, qty_base_received]
+      properties:
+        inventory_item_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        qty_base_received: { $ref: '#/components/schemas/DecimalString' }
+        image_url: { type: string, nullable: true }
     PurchaseOrderDto:
       type: object
-      required: [id, po_number, outlet_id, supplier_id, purchase_date, total_amount, paid_amount, payment_status, status]
+      required: [id, po_number, outlet_id, outlet_name, supplier_id, supplier_code, supplier_name, purchase_date, total_amount, paid_amount, payment_status, status, item_count, items_preview]
       properties:
         id: { type: string, format: uuid }
         po_number: { type: string }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
         supplier_id: { type: string, format: uuid }
+        supplier_code: { type: string }
+        supplier_name: { type: string }
+        supplier_phone: { type: string, nullable: true }
         purchase_date: { type: string, format: date }
         total_amount: { $ref: '#/components/schemas/DecimalString' }
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
         payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
         due_date: { type: string, format: date, nullable: true }
         status: { type: string, enum: [DRAFT, RECEIVED, CANCELLED] }
+        item_count: { type: integer }
+        items_preview: { type: array, items: { $ref: '#/components/schemas/PurchaseItemPreviewDto' } }
+    PurchaseOrderDetailItemDto:
+      type: object
+      required: [id, inventory_item_id, sku_code, item_name, item_type, base_unit_code, base_unit_name, qty_purchased, qty_base_received, pack_price, actual_total_cost, actual_unit_cost, lot_code, storage_location_id, storage_location_name, warehouse_name, update_reference_cost]
+      properties:
+        id: { type: string, format: uuid }
+        inventory_item_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        base_unit_name: { type: string }
+        purchase_unit_code: { type: string, nullable: true }
+        image_url: { type: string, nullable: true }
+        qty_purchased: { $ref: '#/components/schemas/DecimalString' }
+        qty_base_received: { $ref: '#/components/schemas/DecimalString' }
+        pack_price: { $ref: '#/components/schemas/DecimalString' }
+        actual_total_cost: { $ref: '#/components/schemas/DecimalString' }
+        actual_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        lot_code: { type: string }
+        expiry_date: { type: string, format: date, nullable: true }
+        storage_location_id: { type: string, format: uuid }
+        storage_location_name: { type: string }
+        warehouse_name: { type: string }
+        update_reference_cost: { type: boolean }
+    PurchaseSupplierInfoDto:
+      type: object
+      required: [id, code, name, default_payment_terms_days]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        contact_name: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        default_payment_terms_days: { type: integer }
+    PurchasePaymentHistoryDto:
+      type: object
+      required: [id, payment_method_id, payment_method_name, amount, paid_at]
+      properties:
+        id: { type: string, format: uuid }
+        payment_method_id: { type: string, format: uuid }
+        payment_method_name: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+    PurchaseOrderDetailDto:
+      type: object
+      required: [id, po_number, outlet_id, outlet_name, outlet_code, purchase_date, total_amount, paid_amount, balance_due, payment_status, status, created_at, supplier, items, payments]
+      properties:
+        id: { type: string, format: uuid }
+        po_number: { type: string }
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        outlet_code: { type: string }
+        purchase_date: { type: string, format: date }
+        due_date: { type: string, format: date, nullable: true }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        balance_due: { $ref: '#/components/schemas/DecimalString' }
+        payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
+        status: { type: string, enum: [DRAFT, RECEIVED, CANCELLED] }
+        created_at: { type: string, format: date-time }
+        supplier: { $ref: '#/components/schemas/PurchaseSupplierInfoDto' }
+        items: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderDetailItemDto' } }
+        payments: { type: array, items: { $ref: '#/components/schemas/PurchasePaymentHistoryDto' } }
+    PurchaseOrderDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PurchaseOrderDetailDto' } } }
     PurchaseOrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PurchaseOrderDto' } } }
     PurchaseOrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PurchaseOrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     SupplierPaymentRequest: { type: object, required: [payment_method_id, amount], properties: { payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, paid_at: { type: string, format: date-time }, proof_asset_id: { type: string, format: uuid, nullable: true }, notes: { type: string, nullable: true } } }
     SupplierPayableDto:
       type: object
-      required: [purchase_order_id, po_number, outlet_id, supplier_id, supplier_name, purchase_date, payment_status, total_amount, paid_amount, balance_due, is_overdue]
+      required: [purchase_order_id, po_number, outlet_id, outlet_name, supplier_id, supplier_code, supplier_name, supplier_terms_days, purchase_date, payment_status, total_amount, paid_amount, balance_due, is_overdue, item_count, items_preview]
       properties:
         purchase_order_id: { type: string, format: uuid }
         po_number: { type: string }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
         supplier_id: { type: string, format: uuid }
+        supplier_code: { type: string }
         supplier_name: { type: string }
+        supplier_contact_name: { type: string, nullable: true }
+        supplier_phone: { type: string, nullable: true }
+        supplier_address: { type: string, nullable: true }
+        supplier_terms_days: { type: integer }
         purchase_date: { type: string, format: date }
         due_date: { type: string, format: date, nullable: true }
         payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
@@ -2268,6 +2375,8 @@ components:
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
         balance_due: { $ref: '#/components/schemas/DecimalString' }
         is_overdue: { type: boolean }
+        item_count: { type: integer }
+        items_preview: { type: array, items: { $ref: '#/components/schemas/PurchaseItemPreviewDto' } }
     SupplierPayableListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SupplierPayableDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     SupplierPaymentDto:
       type: object
@@ -2276,6 +2385,7 @@ components:
         id: { type: string, format: uuid }
         purchase_order_id: { type: string, format: uuid }
         payment_method_id: { type: string, format: uuid }
+        payment_method_name: { type: string, nullable: true }
         amount: { $ref: '#/components/schemas/DecimalString' }
         paid_at: { type: string, format: date-time }
         proof_asset_id: { type: string, format: uuid, nullable: true }
@@ -2287,17 +2397,92 @@ components:
 
     InventoryLotDto:
       type: object
-      required: [id, outlet_id, inventory_item_id, lot_code, qty_remaining, remaining_value, actual_unit_cost, has_negative_conflict]
+      required: [id, outlet_id, outlet_name, storage_location_id, storage_location_name, warehouse_name, inventory_item_id, item_sku, item_name, item_type, base_unit_code, base_unit_name, lot_code, source_type, qty_initial, qty_remaining, initial_total_value, remaining_value, actual_unit_cost, has_negative_conflict]
       properties:
         id: { type: string, format: uuid }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        storage_location_id: { type: string, format: uuid }
+        storage_location_name: { type: string }
+        warehouse_name: { type: string }
+        temperature_zone: { type: string, nullable: true }
         inventory_item_id: { type: string, format: uuid }
+        item_sku: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        base_unit_name: { type: string }
+        image_url: { type: string, nullable: true }
         lot_code: { type: string }
-        expiry_date: { type: string, format: date }
+        source_type: { type: string }
+        source_ref_id: { type: string, format: uuid, nullable: true }
+        source_ref_code: { type: string, nullable: true }
+        supplier_name: { type: string, nullable: true }
+        produced_at: { type: string, format: date-time, nullable: true }
+        expiry_date: { type: string, format: date, nullable: true }
+        qty_initial: { $ref: '#/components/schemas/DecimalString' }
         qty_remaining: { $ref: '#/components/schemas/DecimalString' }
+        initial_total_value: { $ref: '#/components/schemas/DecimalString' }
         remaining_value: { $ref: '#/components/schemas/DecimalString' }
         actual_unit_cost: { $ref: '#/components/schemas/DecimalString' }
         has_negative_conflict: { type: boolean }
+    LotMovementItemDto:
+      type: object
+      required: [id, movement_type, qty_delta, value_delta, ref_table, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        movement_type: { type: string }
+        qty_delta: { $ref: '#/components/schemas/DecimalString' }
+        value_delta: { $ref: '#/components/schemas/DecimalString' }
+        ref_table: { type: string }
+        ref_id: { type: string, format: uuid, nullable: true }
+        actor_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    LotWriteOffHistoryDto:
+      type: object
+      required: [id, waste_reason_name, qty_written_off, value_written_off, source_context, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        waste_reason_name: { type: string }
+        qty_written_off: { $ref: '#/components/schemas/DecimalString' }
+        value_written_off: { $ref: '#/components/schemas/DecimalString' }
+        source_context: { type: string }
+        notes: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    InventoryLotDetailDto:
+      type: object
+      required: [id, lot_code, inventory_item_id, item_sku, item_name, item_type, base_unit_code, base_unit_name, outlet_id, outlet_name, warehouse_name, storage_location_name, source_type, qty_initial, qty_remaining, initial_total_value, remaining_value, actual_unit_cost, has_negative_conflict, created_at, movements, write_offs]
+      properties:
+        id: { type: string, format: uuid }
+        lot_code: { type: string }
+        inventory_item_id: { type: string, format: uuid }
+        item_sku: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        base_unit_name: { type: string }
+        image_url: { type: string, nullable: true }
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        warehouse_name: { type: string }
+        storage_location_name: { type: string }
+        temperature_zone: { type: string, nullable: true }
+        source_type: { type: string }
+        source_ref_id: { type: string, format: uuid, nullable: true }
+        source_ref_code: { type: string, nullable: true }
+        supplier_name: { type: string, nullable: true }
+        produced_at: { type: string, format: date-time, nullable: true }
+        expiry_date: { type: string, format: date, nullable: true }
+        qty_initial: { $ref: '#/components/schemas/DecimalString' }
+        qty_remaining: { $ref: '#/components/schemas/DecimalString' }
+        initial_total_value: { $ref: '#/components/schemas/DecimalString' }
+        remaining_value: { $ref: '#/components/schemas/DecimalString' }
+        actual_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        has_negative_conflict: { type: boolean }
+        created_at: { type: string, format: date-time }
+        movements: { type: array, items: { $ref: '#/components/schemas/LotMovementItemDto' } }
+        write_offs: { type: array, items: { $ref: '#/components/schemas/LotWriteOffHistoryDto' } }
+    InventoryLotDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InventoryLotDetailDto' } } }
     InventoryLotListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/InventoryLotDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     LotWriteOffRequest:
       type: object
@@ -2315,27 +2500,41 @@ components:
     CreateOpnameRequest: { type: object, required: [outlet_id, warehouse_id, lines], properties: { outlet_id: { type: string, format: uuid }, warehouse_id: { type: string, format: uuid }, lines: { type: array, items: { $ref: '#/components/schemas/CreateOpnameLineInput' } } } }
     StockOpnameLineDto:
       type: object
-      required: [id, inventory_lot_id, lot_code, item_name, system_qty, counted_qty, variance_qty]
+      required: [id, inventory_lot_id, lot_code, sku_code, item_name, item_type, base_unit_code, base_unit_name, storage_location_name, system_qty, counted_qty, variance_qty, actual_unit_cost, value_delta]
       properties:
         id: { type: string, format: uuid }
         inventory_lot_id: { type: string, format: uuid }
         lot_code: { type: string }
+        sku_code: { type: string }
         item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        base_unit_name: { type: string }
+        image_url: { type: string, nullable: true }
+        storage_location_name: { type: string }
+        expiry_date: { type: string, format: date, nullable: true }
         system_qty: { $ref: '#/components/schemas/DecimalString' }
         counted_qty: { $ref: '#/components/schemas/DecimalString' }
         variance_qty: { $ref: '#/components/schemas/DecimalString' }
+        actual_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        value_delta: { $ref: '#/components/schemas/DecimalString' }
         waste_reason_id: { type: string, format: uuid, nullable: true }
+        waste_reason_name: { type: string, nullable: true }
     StockOpnameDto:
       type: object
-      required: [id, opname_code, outlet_id, warehouse_id, status, created_at, lines]
+      required: [id, opname_code, outlet_id, outlet_name, warehouse_id, warehouse_name, status, created_at, total_variance_value, shortage_line_count, lines]
       properties:
         id: { type: string, format: uuid }
         opname_code: { type: string }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
         warehouse_id: { type: string, format: uuid }
+        warehouse_name: { type: string }
         status: { type: string, enum: [DRAFT, COUNTING, POSTED, CANCELLED] }
         posted_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
+        total_variance_value: { $ref: '#/components/schemas/DecimalString' }
+        shortage_line_count: { type: integer }
         lines: { type: array, items: { $ref: '#/components/schemas/StockOpnameLineDto' } }
     StockOpnameEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/StockOpnameDto' } } }
     StockOpnameListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/StockOpnameDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
@@ -2364,28 +2563,40 @@ components:
     ReceiveTransferRequest: { type: object, required: [dest_storage_location_id], properties: { dest_storage_location_id: { type: string, format: uuid }, items: { type: array, nullable: true, items: { $ref: '#/components/schemas/ReceiveTransferItemInput' } } } }
     StockTransferItemDto:
       type: object
-      required: [id, source_lot_id, lot_code, item_name, qty_sent]
+      required: [id, source_lot_id, lot_code, sku_code, item_name, item_type, base_unit_code, base_unit_name, qty_sent, actual_unit_cost, line_value]
       properties:
         id: { type: string, format: uuid }
         source_lot_id: { type: string, format: uuid }
         dest_lot_id: { type: string, format: uuid, nullable: true }
+        dest_lot_code: { type: string, nullable: true }
+        dest_location_name: { type: string, nullable: true }
         lot_code: { type: string }
+        sku_code: { type: string }
         item_name: { type: string }
+        item_type: { type: string }
+        base_unit_code: { type: string }
+        base_unit_name: { type: string }
+        image_url: { type: string, nullable: true }
         expiry_date: { type: string, format: date, nullable: true }
         qty_sent: { $ref: '#/components/schemas/DecimalString' }
         qty_received: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        actual_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        line_value: { $ref: '#/components/schemas/DecimalString' }
     StockTransferDto:
       type: object
-      required: [id, transfer_code, from_outlet_id, to_outlet_id, status, created_at, items]
+      required: [id, transfer_code, from_outlet_id, from_outlet_name, to_outlet_id, to_outlet_name, status, created_at, total_transfer_value, items]
       properties:
         id: { type: string, format: uuid }
         transfer_code: { type: string }
         from_outlet_id: { type: string, format: uuid }
+        from_outlet_name: { type: string }
         to_outlet_id: { type: string, format: uuid }
+        to_outlet_name: { type: string }
         status: { type: string, enum: [DRAFT, IN_TRANSIT, RECEIVED, CANCELLED] }
         shipped_at: { type: string, format: date-time, nullable: true }
         received_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
+        total_transfer_value: { $ref: '#/components/schemas/DecimalString' }
         items: { type: array, items: { $ref: '#/components/schemas/StockTransferItemDto' } }
     StockTransferEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/StockTransferDto' } } }
     StockTransferListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/StockTransferDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
