@@ -1,4 +1,5 @@
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::Json;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -9,8 +10,8 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::AuthUser;
 use crate::response::{ApiEnvelope, PaginationMeta};
 use crate::services::billing_service::{
-    require_superadmin, validate_subscription_override, SubscriptionOverrideRequest,
-    SubscriptionPlanDto,
+    map_billing_db_err, require_superadmin, validate_plan_creation, validate_subscription_override,
+    SubscriptionOverrideRequest, SubscriptionPlanDto,
 };
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::AppState;
@@ -84,14 +85,18 @@ pub async fn create_plan(
     State(state): State<AppState>,
     user: AuthUser,
     Json(req): Json<CreatePlanRequest>,
-) -> AppResult<Json<ApiEnvelope<SubscriptionPlanDto>>> {
+) -> AppResult<(StatusCode, Json<ApiEnvelope<SubscriptionPlanDto>>)> {
     ensure_superadmin(&user)?;
-    if req.code.trim().is_empty() || req.name.trim().is_empty() {
-        return Err(AppError::validation(
-            "code",
-            "Kode dan nama paket wajib diisi",
-        ));
-    }
+    let max_tx = req.max_monthly_transactions.unwrap_or(10_000);
+    validate_plan_creation(
+        &req.code,
+        &req.name,
+        req.max_outlets,
+        req.max_users,
+        max_tx,
+        req.monthly_price,
+        req.annual_price,
+    )?;
     let id = Uuid::now_v7();
     let row: PlanRow = with_superadmin_tx(&state.pg, user.user_id, move |mut tx| async move {
         let r = sqlx::query_as(
@@ -104,18 +109,19 @@ pub async fn create_plan(
         .bind(req.name.trim())
         .bind(req.max_outlets)
         .bind(req.max_users)
-        .bind(req.max_monthly_transactions.unwrap_or(10_000))
+        .bind(max_tx)
         .bind(req.monthly_price)
         .bind(req.annual_price)
         .fetch_one(&mut *tx)
-        .await?;
+        .await
+        .map_err(map_billing_db_err)?;
         Ok((r, tx))
     })
     .await?;
-    Ok(Json(ApiEnvelope::ok(
-        map_plan(row),
-        "Paket langganan dibuat",
-    )))
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiEnvelope::ok(map_plan(row), "Paket langganan dibuat")),
+    ))
 }
 
 pub async fn list_tenants(

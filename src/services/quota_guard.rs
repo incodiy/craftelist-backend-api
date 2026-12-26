@@ -13,12 +13,14 @@ pub struct PlanQuotaSnapshot {
     pub active_users: i64,
 }
 
-/// Ensures the tenant subscription is not suspended before allowing mutations.
+/// Ensures the tenant subscription allows new operational mutations (`SP-04`).
+/// Historical read & export remain accessible even when `EXPIRED` or `CANCELLED`.
 pub fn assert_subscription_active(snapshot: &PlanQuotaSnapshot) -> AppResult<()> {
-    if snapshot.status == SUBSCRIPTION_SUSPENDED {
-        return Err(AppError::Forbidden(
-            "Langganan tenant sedang ditangguhkan (SUSPENDED)".to_owned(),
-        ));
+    if matches!(snapshot.status.as_str(), SUBSCRIPTION_SUSPENDED | "EXPIRED" | "CANCELLED") {
+        return Err(AppError::Forbidden(format!(
+            "Langganan tenant berstatus {} — mutasi baru dikunci sementara (data historis tetap dapat dibaca & diekspor)",
+            snapshot.status
+        )));
     }
     Ok(())
 }

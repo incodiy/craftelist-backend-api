@@ -253,7 +253,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "POST /admin/plans: {plan_res}");
+    assert_eq!(st, StatusCode::CREATED, "POST /admin/plans: {plan_res}");
     let starter_plan_id = plan_res["data"]["id"].as_str().expect("plan id").to_owned();
 
     // T_LIVE_01: Register Tenant A & Tenant B + Profile GET/PATCH
@@ -628,7 +628,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
     .await;
     assert_eq!(st, StatusCode::OK, "billing sub: {sub_b}");
     let (st, inv) = send_json(r, Method::POST, "/api/v1/billing/checkout", Some(&tok_a), Some(&tid_a), Some(json!({ "plan_id": starter_plan_id, "billing_cycle": "MONTHLY", "idempotency_key": format!("idem-live-{sfx}") }))).await;
-    assert_eq!(st, StatusCode::OK, "checkout: {inv}");
+    assert_eq!(st, StatusCode::CREATED, "checkout: {inv}");
     let inv_id = inv["data"]["invoice_id"]
         .as_str()
         .expect("invoice id")
@@ -671,7 +671,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
 
     // Unlimited INTERNAL_COMPED plan allows Outlet #2
     let (st, unl) = send_json(r, Method::POST, "/api/v1/admin/plans", Some(&super_tok), None, Some(json!({ "code": format!("COMP_{}", sfx.to_uppercase()), "name": "Internal Comped", "max_outlets": 0, "max_users": 0, "max_monthly_transactions": 0, "monthly_price": "0", "annual_price": "0" }))).await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::CREATED);
     let comp_id = unl["data"]["id"].as_str().expect("comp plan id");
     let (st, _) = send_json(r, Method::PATCH, &format!("/api/v1/admin/tenants/{tid_a}/subscription-override"), Some(&super_tok), None, Some(json!({ "plan_id": comp_id, "billing_mode": "INTERNAL_COMPED", "status": "ACTIVE", "override_reason": "Internal QA unlimited" }))).await;
     assert_eq!(st, StatusCode::OK);

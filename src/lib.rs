@@ -261,6 +261,14 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(billing_routes::get_subscription),
         )
         .route(
+            "/api/v1/billing/plans",
+            get(billing_routes::list_plans),
+        )
+        .route(
+            "/api/v1/billing/invoices",
+            get(billing_routes::list_invoices),
+        )
+        .route(
             "/api/v1/billing/checkout",
             post(billing_routes::checkout_subscription),
         )

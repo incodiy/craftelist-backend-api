@@ -5,8 +5,9 @@ use uuid::Uuid;
 
 use craftelist_api::error::AppError;
 use craftelist_api::services::billing_service::{
-    require_superadmin, resolve_checkout_amount, validate_idempotency_key,
-    validate_subscription_override, SubscriptionOverrideRequest,
+    compute_renewal_days, require_superadmin, resolve_checkout_amount,
+    validate_checkout_amount_positive, validate_idempotency_key, validate_plan_creation,
+    validate_subscription_override, verify_webhook_amount, SubscriptionOverrideRequest,
 };
 use craftelist_api::services::payment_gateway_service::{
     generate_webhook_token_pair, hash_webhook_token, validate_gateway_provider,
@@ -55,6 +56,22 @@ fn f2_plan_quota_guard_enforces_limits_and_suspension() {
     };
     assert!(matches!(
         assert_outlet_quota(&suspended),
+        Err(AppError::Forbidden(_))
+    ));
+    let expired = PlanQuotaSnapshot {
+        status: "EXPIRED".to_owned(),
+        ..under_limit.clone()
+    };
+    assert!(matches!(
+        assert_outlet_quota(&expired),
+        Err(AppError::Forbidden(_))
+    ));
+    let cancelled = PlanQuotaSnapshot {
+        status: "CANCELLED".to_owned(),
+        ..under_limit.clone()
+    };
+    assert!(matches!(
+        assert_member_quota(&cancelled),
         Err(AppError::Forbidden(_))
     ));
 
@@ -115,6 +132,30 @@ fn f2_superadmin_and_server_authoritative_billing() {
     assert!(validate_idempotency_key("inv-2026-0001").is_ok());
     assert!(matches!(
         validate_idempotency_key("short"),
+        Err(AppError::Validation { .. })
+    ));
+
+    // Zero-amount checkout blocked, renewal duration accurate, webhook amount verified, plan creation validated
+    assert!(matches!(
+        validate_checkout_amount_positive(Decimal::ZERO),
+        Err(AppError::Validation { .. })
+    ));
+    assert!(validate_checkout_amount_positive(Decimal::from(149_000)).is_ok());
+    assert_eq!(compute_renewal_days("MONTHLY"), 30);
+    assert_eq!(compute_renewal_days("ANNUAL"), 365);
+    assert!(verify_webhook_amount(Decimal::from(149_000), None).is_ok());
+    assert!(verify_webhook_amount(Decimal::from(149_000), Some(Decimal::from(149_000))).is_ok());
+    assert!(matches!(
+        verify_webhook_amount(Decimal::from(149_000), Some(Decimal::from(100))),
+        Err(AppError::Validation { .. })
+    ));
+    assert!(validate_plan_creation("PRO", "Pro", 10, 30, 20_000, Decimal::from(699_000), Decimal::from(6_990_000)).is_ok());
+    assert!(matches!(
+        validate_plan_creation("BAD", "Bad", -1, 5, 100, Decimal::ZERO, Decimal::ZERO),
+        Err(AppError::Validation { .. })
+    ));
+    assert!(matches!(
+        validate_plan_creation("BAD", "Bad", 1, 5, 100, Decimal::from(-10), Decimal::ZERO),
         Err(AppError::Validation { .. })
     ));
 }

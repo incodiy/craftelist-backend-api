@@ -10,6 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::response::ApiEnvelope;
 use crate::routes::order_dto::AddOrderPaymentRequest;
 use crate::security::crypto::decrypt_secret;
+use crate::services::billing_service::{
+    compute_renewal_days, insert_billing_audit, verify_webhook_amount,
+};
 use crate::services::order_payment_service::{record_order_payment_in_tx, RecordPaymentParams};
 use crate::services::payment_gateway_service::{
     hash_webhook_token, validate_gateway_provider, verify_webhook_signature,
@@ -22,6 +25,7 @@ struct PlatformWebhookPayload {
     invoice_id: Uuid,
     tenant_id: Uuid,
     status: String,
+    amount: Option<String>,
     provider_ref: Option<String>,
 }
 
@@ -56,18 +60,28 @@ pub async fn platform_payment_webhook(
         let invoice_id = payload.invoice_id;
         let tenant_id = payload.tenant_id;
         let provider_ref = payload.provider_ref;
+        let supplied_amount = payload
+            .amount
+            .as_deref()
+            .map(|a| parse_pos_dec("amount", a))
+            .transpose()?;
         with_platform_webhook_tx(&state.pg, invoice_id, tenant_id, move |mut tx| async move {
-            let cur: Option<(String, Uuid)> = sqlx::query_as(
-                "SELECT status::text, subscription_id FROM subscription_invoices \
-                 WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
-            )
-            .bind(invoice_id)
-            .bind(tenant_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let cur: Option<(String, Uuid, Option<Uuid>, String, rust_decimal::Decimal)> =
+                sqlx::query_as(
+                    "SELECT status::text, subscription_id, plan_id, billing_cycle::text, amount \
+                     FROM subscription_invoices \
+                     WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+                )
+                .bind(invoice_id)
+                .bind(tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
 
-            if let Some((status, sub_id)) = cur {
-                if status != "PAID" {
+            if let Some((status, sub_id, inv_plan_id, billing_cycle, expected_amount)) = cur {
+                verify_webhook_amount(expected_amount, supplied_amount)?;
+                if status == "PENDING" {
+                    let renewal_days = compute_renewal_days(&billing_cycle);
                     sqlx::query(
                         "UPDATE subscription_invoices \
                          SET status = 'PAID'::invoice_status, provider = $3, provider_ref = $4, paid_at = NOW() \
@@ -76,26 +90,72 @@ pub async fn platform_payment_webhook(
                     .bind(invoice_id)
                     .bind(tenant_id)
                     .bind(&provider)
-                    .bind(provider_ref)
+                    .bind(&provider_ref)
                     .execute(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(map_db_err)?;
 
-                    sqlx::query(
+                    let updated_plan: Option<(Uuid,)> = sqlx::query_as(
                         "UPDATE tenant_subscriptions \
-                         SET status = 'ACTIVE'::subscription_status, billing_mode = 'PAID'::subscription_billing_mode, \
-                             current_period_end = COALESCE(current_period_end, NOW()) + INTERVAL '30 days', updated_at = NOW() \
-                         WHERE id = $1 AND tenant_id = $2",
+                         SET plan_id = COALESCE($3, plan_id), \
+                             billing_cycle = $4::subscription_billing_cycle, \
+                             status = 'ACTIVE'::subscription_status, \
+                             billing_mode = 'PAID'::subscription_billing_mode, \
+                             grace_until = NULL, \
+                             current_period_end = GREATEST(COALESCE(current_period_end, NOW()), NOW()) + ($5::bigint * INTERVAL '1 day'), \
+                             updated_at = NOW() \
+                         WHERE id = $1 AND tenant_id = $2 \
+                         RETURNING plan_id",
                     )
                     .bind(sub_id)
                     .bind(tenant_id)
-                    .execute(&mut *tx)
-                    .await?;
+                    .bind(inv_plan_id)
+                    .bind(&billing_cycle)
+                    .bind(renewal_days)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+
+                    let final_plan_id = updated_plan.map(|(p,)| p).or(inv_plan_id);
+                    let wl_enabled: bool = if let Some(pid) = final_plan_id {
+                        sqlx::query_scalar(
+                            "SELECT white_label_enabled FROM subscription_plans WHERE id = $1",
+                        )
+                        .bind(pid)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_db_err)?
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
 
                     sqlx::query(
-                        "UPDATE tenants SET status = 'ACTIVE'::tenant_status, updated_at = NOW() WHERE id = $1",
+                        "UPDATE tenants SET status = 'ACTIVE'::tenant_status, \
+                         white_label_enabled = $2, updated_at = NOW() WHERE id = $1",
                     )
                     .bind(tenant_id)
+                    .bind(wl_enabled)
                     .execute(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+
+                    insert_billing_audit(
+                        &mut tx,
+                        tenant_id,
+                        None,
+                        "SUBSCRIPTION_INVOICE_PAID",
+                        "subscription_invoices",
+                        invoice_id,
+                        serde_json::json!({
+                            "provider": provider,
+                            "provider_ref": provider_ref,
+                            "plan_id": final_plan_id,
+                            "billing_cycle": billing_cycle,
+                            "renewal_days": renewal_days,
+                            "amount": expected_amount.to_string(),
+                        }),
+                    )
                     .await?;
                 }
             }
