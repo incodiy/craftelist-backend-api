@@ -22,11 +22,12 @@ use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
     admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, finance_routes,
     health, import_routes, inventory_item_routes, inventory_lot_detail, inventory_lot_routes,
-    master_extra_routes, master_misc_routes, master_routes, media, member_routes, modifier_routes,
-    openapi, order_payment_routes, order_routes, order_void_routes, payment_gateway_routes,
-    po_quota_routes, privacy_routes, production_routes, production_shortage_routes,
-    public_order_routes, public_storefront_routes, purchase_detail_routes, purchase_routes,
-    recipe_routes, shift_routes, tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
+    master_extra_routes, master_misc_routes, master_payment_routes, master_routes, media,
+    member_routes, modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
+    payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
+    production_shortage_routes, public_order_routes, public_storefront_routes,
+    purchase_detail_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes, w15_router,
+    w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -163,7 +164,8 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         )
         .route(
             "/api/v1/masters/suppliers/{id}",
-            patch(master_extra_routes::update_supplier)
+            get(master_extra_routes::get_supplier)
+                .patch(master_extra_routes::update_supplier)
                 .delete(master_extra_routes::delete_supplier),
         )
         .route(
@@ -178,13 +180,14 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         )
         .route(
             "/api/v1/masters/payment-methods",
-            get(master_extra_routes::list_payment_methods)
-                .post(master_extra_routes::create_payment_method),
+            get(master_payment_routes::list_payment_methods)
+                .post(master_payment_routes::create_payment_method),
         )
         .route(
             "/api/v1/masters/payment-methods/{id}",
-            patch(master_extra_routes::update_payment_method)
-                .delete(master_extra_routes::delete_payment_method),
+            get(master_payment_routes::get_payment_method)
+                .patch(master_payment_routes::update_payment_method)
+                .delete(master_payment_routes::delete_payment_method),
         )
         .route(
             "/api/v1/masters/expense-categories",

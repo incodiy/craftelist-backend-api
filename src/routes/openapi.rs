@@ -8,10 +8,9 @@ use crate::routes::catalog_routes::{
 use crate::routes::catalog_variant_routes::{ProductVariantDto, UpsertProductVariantRequest};
 use crate::routes::inventory_item_routes::{InventoryItemDto, UpsertInventoryItemRequest};
 use crate::routes::inventory_lot_routes::{InventoryLotDto, LotWriteOffDto, LotWriteOffRequest};
-use crate::routes::master_extra_routes::{
-    ExpenseCategoryDto, PaymentMethodDto, SupplierDto, WasteReasonDto,
-};
+use crate::routes::master_extra_routes::{ExpenseCategoryDto, SupplierDto, WasteReasonDto};
 use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
+use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, WarehouseDto};
 use crate::routes::modifier_routes::{
     ModifierDto, ModifierGroupDto, UpsertModifierGroupRequest, UpsertModifierRequest,

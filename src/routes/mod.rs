@@ -16,6 +16,7 @@ pub mod inventory_lot_detail;
 pub mod inventory_lot_routes;
 pub mod master_extra_routes;
 pub mod master_misc_routes;
+pub mod master_payment_routes;
 pub mod master_routes;
 pub mod media;
 pub mod member_routes;

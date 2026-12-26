@@ -689,6 +689,14 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierEnvelope' } } } }
   /masters/suppliers/{id}:
+    get:
+      tags: [Dynamic Masters]
+      summary: Detail pemasok
+      operationId: getSupplier
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierEnvelope' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
     patch:
       tags: [Dynamic Masters]
       summary: Memperbarui pemasok
@@ -749,6 +757,14 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentMethodEnvelope' } } } }
   /masters/payment-methods/{id}:
+    get:
+      tags: [Dynamic Masters]
+      summary: Detail metode pembayaran
+      operationId: getPaymentMethod
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentMethodEnvelope' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
     patch:
       tags: [Dynamic Masters]
       summary: Memperbarui metode pembayaran (mis. ganti static_qris_asset_id immutable UUID baru)
@@ -2132,8 +2148,8 @@ components:
     OutletDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OutletDetailDto' } } }
     OutletListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OutletDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    WarehouseRequest: { type: object, required: [code, name], properties: { outlet_id: { type: string, format: uuid }, code: { type: string }, name: { type: string }, is_central_kitchen: { type: boolean } } }
-    WarehouseDto: { allOf: [{ $ref: '#/components/schemas/WarehouseRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    WarehouseRequest: { type: object, required: [code, name], properties: { outlet_id: { type: string, format: uuid, nullable: true }, clear_outlet: { type: boolean }, code: { type: string }, name: { type: string }, is_central_kitchen: { type: boolean } } }
+    WarehouseDto: { allOf: [{ $ref: '#/components/schemas/WarehouseRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid }, outlet_name: { type: string, nullable: true } } }] }
     WarehouseEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/WarehouseDto' } } }
     WarehouseListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/WarehouseDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -2151,8 +2167,8 @@ components:
     StorageLocationEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/StorageLocationDto' } } }
     StorageLocationListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/StorageLocationDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    CategoryRequest: { type: object, required: [category_scope, name], properties: { category_scope: { type: string, enum: [INVENTORY, PRODUCT, BOTH] }, parent_id: { type: string, format: uuid }, name: { type: string }, sort_order: { type: integer } } }
-    CategoryDto: { allOf: [{ $ref: '#/components/schemas/CategoryRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    CategoryRequest: { type: object, required: [category_scope, name], properties: { category_scope: { type: string, enum: [INVENTORY, PRODUCT, BOTH] }, parent_id: { type: string, format: uuid, nullable: true }, clear_parent: { type: boolean }, name: { type: string }, sort_order: { type: integer } } }
+    CategoryDto: { allOf: [{ $ref: '#/components/schemas/CategoryRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid }, parent_name: { type: string, nullable: true } } }] }
     CategoryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CategoryDto' } } }
     CategoryListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CategoryDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -2162,7 +2178,17 @@ components:
     UnitListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/UnitDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     UnitConversionRequest: { type: object, required: [from_unit_id, to_unit_id, factor], properties: { from_unit_id: { type: string, format: uuid }, to_unit_id: { type: string, format: uuid }, factor: { $ref: '#/components/schemas/DecimalString' } } }
-    UnitConversionDto: { allOf: [{ $ref: '#/components/schemas/UnitConversionRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    UnitConversionDto:
+      allOf:
+        - $ref: '#/components/schemas/UnitConversionRequest'
+        - type: object
+          required: [id, from_unit_code, from_unit_name, to_unit_code, to_unit_name]
+          properties:
+            id: { type: string, format: uuid }
+            from_unit_code: { type: string }
+            from_unit_name: { type: string }
+            to_unit_code: { type: string }
+            to_unit_name: { type: string }
     UnitConversionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/UnitConversionDto' } } }
     UnitConversionListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/UnitConversionDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -2199,7 +2225,7 @@ components:
     ExpenseCategoryListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ExpenseCategoryDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     DeliveryZoneRequest: { type: object, required: [outlet_id, name, flat_fee], properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, max_distance_km: { $ref: '#/components/schemas/DecimalString' }, flat_fee: { $ref: '#/components/schemas/DecimalString' }, is_active: { type: boolean } } }
-    DeliveryZoneDto: { allOf: [{ $ref: '#/components/schemas/DeliveryZoneRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    DeliveryZoneDto: { allOf: [{ $ref: '#/components/schemas/DeliveryZoneRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid }, outlet_name: { type: string, nullable: true } } }] }
     DeliveryZoneEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/DeliveryZoneDto' } } }
     DeliveryZoneListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/DeliveryZoneDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 

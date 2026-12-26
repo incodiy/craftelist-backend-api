@@ -10,6 +10,7 @@ pub mod finance_service;
 pub mod import_service;
 pub mod inventory_fefo_service;
 pub mod master_service;
+pub mod master_validation;
 pub mod member_service;
 pub mod notification_service;
 pub mod opname_service;

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::routes::catalog_routes::ProductDto;
 use crate::routes::inventory_lot_routes::InventoryLotDto;
-use crate::routes::master_extra_routes::PaymentMethodDto;
+use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::services::promotion_service::PublicPromotionDto;
 
 pub const MAX_SYNC_BATCH_EVENTS: usize = 50;

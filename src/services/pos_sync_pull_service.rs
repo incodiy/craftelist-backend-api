@@ -9,7 +9,7 @@ use crate::middleware::auth::TenantContext;
 use crate::routes::catalog_routes::ProductDto;
 use crate::routes::catalog_variant_routes::fetch_variants_for_product;
 use crate::routes::inventory_lot_routes::InventoryLotDto;
-use crate::routes::master_extra_routes::PaymentMethodDto;
+use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::services::pos_sync_types::{PosSyncPullData, PosSyncPullQuery};
 use crate::services::promotion_service::list_public_promotions_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
@@ -35,6 +35,10 @@ type PaymentMethodRow = (
     String,
     bool,
     bool,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    Option<String>,
     bool,
     DateTime<Utc>,
 );
@@ -141,12 +145,14 @@ pub async fn pull_pos_catalog(
         }
 
         let pm_rows: Vec<PaymentMethodRow> = sqlx::query_as(
-            "SELECT id, code, name, channel_type::text, is_offline_allowed, \
-                    requires_manual_verification, is_active, updated_at \
-             FROM payment_methods \
-             WHERE tenant_id=$1 AND deleted_at IS NULL \
-               AND ($2::timestamptz IS NULL OR updated_at > $2) \
-             ORDER BY updated_at ASC, id ASC \
+            "SELECT pm.id, pm.code, pm.name, pm.channel_type::text, pm.is_offline_allowed, \
+                    pm.requires_manual_verification, pm.account_number, pm.account_holder, \
+                    pm.static_qris_asset_id, m.public_url, pm.is_active, pm.updated_at \
+             FROM payment_methods pm \
+             LEFT JOIN public_media_assets m ON m.id = pm.static_qris_asset_id AND m.tenant_id = pm.tenant_id \
+             WHERE pm.tenant_id=$1 AND pm.deleted_at IS NULL \
+               AND ($2::timestamptz IS NULL OR pm.updated_at > $2) \
+             ORDER BY pm.updated_at ASC, pm.id ASC \
              LIMIT $3",
         )
         .bind(tenant_id)
@@ -159,8 +165,8 @@ pub async fn pull_pos_catalog(
         let payment_methods = pm_rows
             .into_iter()
             .map(|r| {
-                if r.7 > max_ts {
-                    max_ts = r.7;
+                if r.11 > max_ts {
+                    max_ts = r.11;
                 }
                 PaymentMethodDto {
                     id: r.0,
@@ -169,7 +175,11 @@ pub async fn pull_pos_catalog(
                     channel_type: r.3,
                     is_offline_allowed: r.4,
                     requires_manual_verification: r.5,
-                    is_active: r.6,
+                    account_number: r.6,
+                    account_holder: r.7,
+                    static_qris_asset_id: r.8,
+                    static_qris_public_url: r.9,
+                    is_active: r.10,
                 }
             })
             .collect();

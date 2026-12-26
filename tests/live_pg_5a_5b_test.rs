@@ -187,7 +187,7 @@ async fn assert_master_crud(
         Some(create_body),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "POST {path}: {created}");
+    assert_eq!(st, StatusCode::CREATED, "POST {path}: {created}");
     let id = created["data"]["id"]
         .as_str()
         .expect("master id")
