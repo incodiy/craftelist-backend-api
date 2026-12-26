@@ -8,9 +8,8 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::routes::catalog_routes::ProductDto;
 use crate::routes::catalog_variant_routes::fetch_variants_for_product;
-use crate::routes::inventory_lot_routes::InventoryLotDto;
 use crate::routes::master_payment_routes::PaymentMethodDto;
-use crate::services::pos_sync_types::{PosSyncPullData, PosSyncPullQuery};
+use crate::services::pos_sync_types::{PosSyncLotDto, PosSyncPullData, PosSyncPullQuery};
 use crate::services::promotion_service::list_public_promotions_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
@@ -52,8 +51,6 @@ type LotPullRow = (
     String,
     String,
     Option<NaiveDate>,
-    Decimal,
-    Decimal,
     Decimal,
     bool,
     DateTime<Utc>,
@@ -187,8 +184,7 @@ pub async fn pull_pos_catalog(
         let lot_rows: Vec<LotPullRow> = sqlx::query_as(
             "SELECT l.id, l.outlet_id, l.storage_location_id, l.inventory_item_id, \
                     ii.sku_code, ii.name, l.lot_code, l.source_type::text, l.expiry_date, \
-                    l.qty_remaining, l.remaining_value, l.actual_unit_cost, \
-                    l.has_negative_conflict, l.updated_at \
+                    l.qty_remaining, l.has_negative_conflict, l.updated_at \
              FROM inventory_lots l \
              JOIN inventory_items ii ON ii.id = l.inventory_item_id AND ii.tenant_id = l.tenant_id \
              WHERE l.tenant_id=$1 AND l.outlet_id=$2 AND l.deleted_at IS NULL \
@@ -207,38 +203,21 @@ pub async fn pull_pos_catalog(
         let lots = lot_rows
             .into_iter()
             .map(|r| {
-                if r.13 > max_ts {
-                    max_ts = r.13;
+                if r.11 > max_ts {
+                    max_ts = r.11;
                 }
-                InventoryLotDto {
+                PosSyncLotDto {
                     id: r.0,
                     outlet_id: r.1,
-                    outlet_name: String::new(),
                     storage_location_id: r.2,
-                    storage_location_name: String::new(),
-                    warehouse_name: String::new(),
-                    temperature_zone: None,
                     inventory_item_id: r.3,
                     item_sku: r.4,
                     item_name: r.5,
-                    item_type: String::new(),
-                    base_unit_code: String::new(),
-                    base_unit_name: String::new(),
-                    image_url: None,
                     lot_code: r.6,
                     source_type: r.7,
-                    source_ref_id: None,
-                    source_ref_code: None,
-                    supplier_name: None,
-                    produced_at: None,
                     expiry_date: r.8,
-                    received_date: None,
-                    qty_initial: String::new(),
                     qty_remaining: round_scale4(r.9).to_string(),
-                    initial_total_value: String::new(),
-                    remaining_value: round_scale4(r.10).to_string(),
-                    actual_unit_cost: round_scale4(r.11).to_string(),
-                    has_negative_conflict: r.12,
+                    has_negative_conflict: r.10,
                 }
             })
             .collect();

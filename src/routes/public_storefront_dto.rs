@@ -83,6 +83,7 @@ pub struct PublicVariantDto {
     pub sku_code: String,
     pub selling_price: String,
     pub po_quota_weight: i32,
+    pub prep_time_minutes: i32,
     pub available: bool,
 }
 
@@ -113,6 +114,11 @@ pub struct TrackOrderQuery {
     pub token: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PublicQueueQuery {
+    pub outlet_id: Option<Uuid>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreatePublicOrderRequest {
     pub outlet_id: Uuid,
@@ -141,6 +147,8 @@ pub struct PublicOrderCreatedDto {
     pub total_amount: String,
     pub pickup_date: Option<NaiveDate>,
     pub reservation_expires_at: Option<DateTime<Utc>>,
+    pub queue_label: Option<String>,
+    pub estimated_ready_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -175,6 +183,8 @@ pub struct PublicOrderStatusDto {
     pub delivery_fee_amount: String,
     pub pickup_date: Option<NaiveDate>,
     pub reservation_expires_at: Option<DateTime<Utc>>,
+    pub queue_label: Option<String>,
+    pub estimated_ready_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub items: Vec<PublicOrderItemDto>,
     pub payments: Vec<PublicOrderPaymentDto>,

@@ -82,7 +82,8 @@ pub async fn verify_order_payment(
         ));
     }
 
-    let dto = with_tenant_tx(
+    let include_cost = crate::services::order_service::can_view_order_cost(&t.role, t.user.is_superadmin);
+    let mut dto = with_tenant_tx(
         &st.pg,
         t.tenant_id,
         t.user.user_id,
@@ -102,5 +103,8 @@ pub async fn verify_order_payment(
     )
     .await?;
 
+    if !include_cost {
+        dto.total_direct_cogs_snapshot = None;
+    }
     Ok(Json(ApiEnvelope::ok(dto, "Verifikasi pembayaran diproses")))
 }

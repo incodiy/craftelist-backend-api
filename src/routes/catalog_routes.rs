@@ -16,11 +16,11 @@ use crate::routes::catalog_variant_routes::{
 };
 use crate::routes::master_routes::{non_empty, page_meta};
 use crate::routes::recipe_dto::insert_recipe_ingredients;
+use crate::services::catalog_query_service::{list_products_filtered_in_tx, ListProductsQuery};
 use crate::services::catalog_service::{
     ensure_category_owned, ensure_media_asset_owned, ensure_unit_owned, guard_delete_product,
     insert_catalog_audit,
 };
-use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::recipe_hpp_types::{
     map_db_err, parse_non_neg_dec, parse_pct, parse_pos_dec, validate_recipe_ingredients_depth,
     RecipeIngredientInput,
@@ -132,46 +132,17 @@ pub(crate) fn map_product(r: ProductRow, variants: Vec<ProductVariantDto>) -> Pr
 pub async fn list_products(
     State(st): State<AppState>,
     ctx: TenantContext,
-    Query(q): Query<MasterPaginationQuery>,
+    Query(q): Query<ListProductsQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ProductDto>>>> {
-    let (p, pp, off) = normalize_pagination(&q);
     let include_cost = ctx.user.is_superadmin
         || matches!(ctx.role.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_KITCHEN);
-    let (dtos, tot): (Vec<ProductDto>, i64) = with_tenant_tx(
+    let (dtos, tot, p, pp) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let tot: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM products WHERE tenant_id=$1 AND deleted_at IS NULL",
-            )
-            .bind(ctx.tenant_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-            let rows: Vec<ProductRow> = sqlx::query_as(
-                "SELECT p.id, p.category_id, p.name, p.slug, p.description, \
-                        p.is_preorder_enabled, p.is_ready_stock_enabled, \
-                        p.is_published_storefront, p.image_asset_id, m.public_url \
-                 FROM products p \
-                 LEFT JOIN public_media_assets m \
-                   ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id \
-                 WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
-                 ORDER BY p.created_at DESC LIMIT $2 OFFSET $3",
-            )
-            .bind(ctx.tenant_id)
-            .bind(i64::from(pp))
-            .bind(i64::from(off))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for r in rows {
-                let vars =
-                    fetch_variants_for_product(&mut tx, ctx.tenant_id, r.0, include_cost).await?;
-                out.push(map_product(r, vars));
-            }
-            Ok(((out, tot.0), tx))
+            let res = list_products_filtered_in_tx(&mut tx, ctx.tenant_id, include_cost, &q).await?;
+            Ok((res, tx))
         },
     )
     .await?;

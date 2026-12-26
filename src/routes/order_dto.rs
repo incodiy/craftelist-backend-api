@@ -94,7 +94,12 @@ pub struct OrderDto {
     pub paid_amount: String,
     pub balance_due: String,
     pub deposit_liability_amount: String,
-    pub total_direct_cogs_snapshot: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_direct_cogs_snapshot: Option<String>,
+    pub queue_prefix: Option<String>,
+    pub queue_no: Option<i32>,
+    pub queue_label: Option<String>,
+    pub estimated_ready_at: Option<DateTime<Utc>>,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
     pub delivery_address: Option<String>,

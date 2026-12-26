@@ -5,10 +5,16 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
 use crate::routes::order_dto::{
     CreateOrderRequest, OrderDto, OrderItemDto, OrderItemModifierDto, OrderPaymentDto,
 };
+use crate::services::queue_service::format_queue_label;
 use crate::services::recipe_hpp_types::map_db_err;
+
+pub fn can_view_order_cost(role: &str, is_superadmin: bool) -> bool {
+    is_superadmin || matches!(role, ROLE_OWNER | ROLE_ADMIN)
+}
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct OrderHeaderRow {
@@ -31,6 +37,9 @@ pub struct OrderHeaderRow {
     pub paid_amount: Decimal,
     pub deposit_liability_amount: Decimal,
     pub total_direct_cogs_snapshot: Decimal,
+    pub queue_prefix: Option<String>,
+    pub queue_no: Option<i32>,
+    pub estimated_ready_at: Option<DateTime<Utc>>,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
     pub delivery_address: Option<String>,
@@ -41,8 +50,9 @@ pub struct OrderHeaderRow {
     pub created_at: DateTime<Utc>,
 }
 
-pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
+pub fn map_order_header(r: OrderHeaderRow, include_cost: bool) -> OrderDto {
     let balance = (r.total_amount - r.paid_amount).max(Decimal::ZERO);
+    let queue_label = format_queue_label(r.queue_prefix.as_deref(), r.queue_no);
     OrderDto {
         id: r.id,
         order_no: r.order_no,
@@ -63,7 +73,12 @@ pub fn map_order_header(r: OrderHeaderRow) -> OrderDto {
         paid_amount: round_scale4(r.paid_amount).to_string(),
         balance_due: round_scale4(balance).to_string(),
         deposit_liability_amount: round_scale4(r.deposit_liability_amount).to_string(),
-        total_direct_cogs_snapshot: round_scale4(r.total_direct_cogs_snapshot).to_string(),
+        total_direct_cogs_snapshot: include_cost
+            .then(|| round_scale4(r.total_direct_cogs_snapshot).to_string()),
+        queue_prefix: r.queue_prefix,
+        queue_no: r.queue_no,
+        queue_label,
+        estimated_ready_at: r.estimated_ready_at,
         customer_name: r.customer_name,
         customer_phone: r.customer_phone,
         delivery_address: r.delivery_address,
@@ -220,7 +235,8 @@ pub async fn load_order_detail_in_tx(
                 o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
                 o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                 o.total_amount, o.paid_amount, o.deposit_liability_amount, \
-                o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
+                o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
+                tc.display_name AS customer_name, \
                 tc.phone AS customer_phone, o.delivery_address, \
                 o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
                 o.completed_at, o.created_at \
@@ -237,7 +253,7 @@ pub async fn load_order_detail_in_tx(
     let Some(header) = row else {
         return Err(AppError::NotFound("Pesanan tidak ditemukan".to_owned()));
     };
-    let mut dto = map_order_header(header);
+    let mut dto = map_order_header(header, true);
 
     type ItemRow = (
         Uuid,

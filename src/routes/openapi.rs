@@ -95,8 +95,10 @@ use crate::services::payment_gateway_service::{
 };
 use crate::services::pos_sync_types::{
     PosSyncBatchData, PosSyncBatchRequest, PosSyncEventInput, PosSyncEventResultDto,
-    PosSyncPullData,
+    PosSyncLotDto, PosSyncPullData,
 };
+use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
+use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::promotion_service::{
     CreatePromotionRequest, PromotionDto, PublicPromotionDto, UpdatePromotionRequest,
 };
@@ -294,7 +296,11 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         PosSyncBatchRequest,
         PosSyncEventResultDto,
         PosSyncBatchData,
+        PosSyncLotDto,
         PosSyncPullData,
+        ShiftSummaryDto,
+        PublicQueueItemDto,
+        PublicQueueBoardDto,
         DirectoryOutletDto,
         SaveCustomerTenantRequest,
         CustomerSavedTenantDto,

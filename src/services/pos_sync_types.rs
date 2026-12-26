@@ -4,7 +4,6 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::routes::catalog_routes::ProductDto;
-use crate::routes::inventory_lot_routes::InventoryLotDto;
 use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::services::promotion_service::PublicPromotionDto;
 
@@ -47,12 +46,28 @@ pub struct PosSyncPullQuery {
     pub limit: Option<u32>,
 }
 
+/// Sterile lot snapshot for offline POS sync — intentionally omits purchase cost & valuation (`ADR-016`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PosSyncLotDto {
+    pub id: Uuid,
+    pub outlet_id: Uuid,
+    pub storage_location_id: Uuid,
+    pub inventory_item_id: Uuid,
+    pub item_sku: String,
+    pub item_name: String,
+    pub lot_code: String,
+    pub source_type: String,
+    pub expiry_date: Option<NaiveDate>,
+    pub qty_remaining: String,
+    pub has_negative_conflict: bool,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PosSyncPullData {
     pub next_cursor: String,
     pub products: Vec<ProductDto>,
     pub payment_methods: Vec<PaymentMethodDto>,
-    pub lots: Vec<InventoryLotDto>,
+    pub lots: Vec<PosSyncLotDto>,
     /// Additive tax sync fields post Phase 6b (`PRD-F-19` & `PRD-F-22`).
     pub tax_enabled: bool,
     pub tax_rate_pct: String,

@@ -15,6 +15,7 @@ use crate::routes::public_storefront_dto::{
     PublicOrderItemDto, PublicOrderPaymentDto, PublicOrderStatusDto,
 };
 use crate::security::jwt::verify_access_token;
+use crate::services::queue_service::format_queue_label;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
 
@@ -223,6 +224,9 @@ struct PublicOrderRow {
     delivery_fee_amount: Decimal,
     pickup_date: Option<NaiveDate>,
     reservation_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    queue_prefix: Option<String>,
+    queue_no: Option<i32>,
+    estimated_ready_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -235,7 +239,7 @@ pub async fn load_public_order_status_in_tx(
         "SELECT id, order_no, outlet_id, order_type::text AS order_type, \
                 fulfillment_type::text AS fulfillment_type, status::text AS status, \
                 total_amount, paid_amount, delivery_fee_amount, pickup_date, \
-                reservation_expires_at, created_at \
+                reservation_expires_at, queue_prefix, queue_no, estimated_ready_at, created_at \
          FROM orders WHERE tenant_id=$1 AND order_no=$2",
     )
     .bind(tenant_id)
@@ -290,6 +294,8 @@ pub async fn load_public_order_status_in_tx(
         delivery_fee_amount: round_scale4(o.delivery_fee_amount).to_string(),
         pickup_date: o.pickup_date,
         reservation_expires_at: o.reservation_expires_at,
+        queue_label: format_queue_label(o.queue_prefix.as_deref(), o.queue_no),
+        estimated_ready_at: o.estimated_ready_at,
         created_at: o.created_at,
         items: items
             .into_iter()

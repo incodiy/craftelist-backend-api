@@ -10,7 +10,12 @@ use crate::error::{AppError, AppResult};
 use crate::response::ApiEnvelope;
 use crate::routes::public_storefront_dto::{
     CreatePublicOrderRequest, GuestPaymentProofRequest, GuestPaymentProofUploadUrlRequest,
-    GuestProofUploadUrlDto, PublicOrderCreatedDto, PublicOrderStatusDto, TrackOrderQuery,
+    GuestProofUploadUrlDto, PublicOrderCreatedDto, PublicOrderStatusDto, PublicQueueQuery,
+    TrackOrderQuery,
+};
+use crate::services::queue_service::{
+    allocate_order_queue_in_tx, get_public_queue_board, max_prep_minutes_for_variants_in_tx,
+    PublicQueueBoardDto,
 };
 use crate::services::inventory_fefo_service::require_idempotency_key;
 use crate::services::order_lines_service::{insert_order_items_in_tx, LineInsertCtx};
@@ -240,38 +245,33 @@ pub async fn create_public_order(
         )
         .await?;
 
+        let v_ids: Vec<Uuid> = req.items.iter().map(|i| i.product_variant_id).collect();
+        let max_prep = max_prep_minutes_for_variants_in_tx(&mut tx, tid, &v_ids).await?;
+        let qalloc = allocate_order_queue_in_tx(&mut tx, tid, req.outlet_id, req.pickup_date.unwrap_or(today), &order_type, max_prep, 0).await?;
+
         sqlx::query(
             "UPDATE orders \
              SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
                  delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, \
-                 updated_at=NOW() \
+                 queue_prefix=$10, queue_no=$11, estimated_ready_at=$12, updated_at=NOW() \
              WHERE id=$1 AND tenant_id=$2",
         )
-        .bind(order_id)
-        .bind(tid)
-        .bind(pricing.subtotal_amount)
-        .bind(pricing.discount_amount)
-        .bind(pricing.tax_amount)
-        .bind(pricing.service_charge_amount)
-        .bind(pricing.delivery_fee_amount)
-        .bind(pricing.total_amount)
-        .bind(summary.total_direct_cogs)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
+        .bind(order_id).bind(tid).bind(pricing.subtotal_amount).bind(pricing.discount_amount)
+        .bind(pricing.tax_amount).bind(pricing.service_charge_amount).bind(pricing.delivery_fee_amount)
+        .bind(pricing.total_amount).bind(summary.total_direct_cogs)
+        .bind(&qalloc.prefix).bind(qalloc.queue_no).bind(qalloc.estimated_ready_at)
+        .execute(&mut *tx).await.map_err(map_db_err)?;
 
         let dto = PublicOrderCreatedDto {
-            order_no,
-            tracking_token: raw_token_ret,
-            status: "PENDING_PAYMENT".to_owned(),
+            order_no, tracking_token: raw_token_ret, status: "PENDING_PAYMENT".to_owned(),
             subtotal_amount: pricing.subtotal_amount.to_string(),
             discount_amount: pricing.discount_amount.to_string(),
             delivery_fee_amount: pricing.delivery_fee_amount.to_string(),
             tax_amount: pricing.tax_amount.to_string(),
             service_charge_amount: pricing.service_charge_amount.to_string(),
             total_amount: pricing.total_amount.to_string(),
-            pickup_date: req.pickup_date,
-            reservation_expires_at: expires_at,
+            pickup_date: req.pickup_date, reservation_expires_at: expires_at,
+            queue_label: Some(qalloc.label), estimated_ready_at: qalloc.estimated_ready_at,
         };
         Ok((dto, tx))
     })
@@ -473,4 +473,14 @@ pub async fn upload_guest_payment_proof(
         dto,
         "Bukti pembayaran diterima dan menunggu verifikasi",
     )))
+}
+
+/// `GET /api/v1/public/tenants/{slug}/queue?outlet_id=...` — Zero-PII live queue board.
+pub async fn get_public_queue(
+    State(st): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Query<PublicQueueQuery>,
+) -> AppResult<Json<ApiEnvelope<PublicQueueBoardDto>>> {
+    let board = get_public_queue_board(&st, &slug, q.outlet_id).await?;
+    Ok(Json(ApiEnvelope::ok(board, "Papan antrian publik")))
 }

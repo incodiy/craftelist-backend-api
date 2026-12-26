@@ -3,7 +3,7 @@ use axum::Router;
 
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, notification_routes, opname_routes,
-    payable_routes, promotion_routes, transfer_routes,
+    payable_routes, promotion_routes, public_order_routes, shift_routes, transfer_routes,
 };
 use crate::AppState;
 
@@ -95,5 +95,14 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/orders/{order_id}/notifications/send",
             post(notification_routes::send_order_notification),
+        )
+        // POS Audit & Live Queue Board (PRD-F-08, PRD-F-09, PRD-F-10)
+        .route(
+            "/api/v1/shifts/{shift_id}/summary",
+            get(shift_routes::get_shift_summary),
+        )
+        .route(
+            "/api/v1/public/tenants/{slug}/queue",
+            get(public_order_routes::get_public_queue),
         )
 }

@@ -659,7 +659,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar gudang tenant
       operationId: listWarehouses
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/WarehouseListEnvelope' } } } }
     post:
@@ -689,7 +697,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar lokasi/rak penyimpanan ter-relasi gudang
       operationId: listStorageLocations
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/StorageLocationListEnvelope' } } } }
     post:
@@ -719,7 +735,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar kategori bahan & produk
       operationId: listCategories
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CategoryListEnvelope' } } } }
     post:
@@ -749,7 +773,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar satuan bahan/produk
       operationId: listUnits
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/UnitListEnvelope' } } } }
     post:
@@ -779,7 +811,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar konversi satuan (NUMERIC 18,6)
       operationId: listUnitConversions
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/UnitConversionListEnvelope' } } } }
     post:
@@ -809,7 +849,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar pemasok tenant
       operationId: listSuppliers
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierListEnvelope' } } } }
     post:
@@ -847,7 +895,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar alasan waste/spoilage dinamis
       operationId: listWasteReasons
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/WasteReasonListEnvelope' } } } }
     post:
@@ -877,7 +933,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar metode pembayaran (Tunai, QRIS Statis, Transfer Manual, Gateway)
       operationId: listPaymentMethods
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentMethodListEnvelope' } } } }
     post:
@@ -915,7 +979,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar kategori kas keluar BISNIS vs PRIBADI
       operationId: listExpenseCategories
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ExpenseCategoryListEnvelope' } } } }
     post:
@@ -945,7 +1017,15 @@ paths:
       tags: [Dynamic Masters]
       summary: Daftar zona pengiriman lokal per outlet
       operationId: listDeliveryZones
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DeliveryZoneListEnvelope' } } } }
     post:
@@ -1090,7 +1170,15 @@ paths:
       tags: [Catalog, Modifiers & Recipes]
       summary: Daftar produk katalog tenant (menyertakan flag is_margin_eroded proaktif)
       operationId: listProducts
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductListEnvelope' } } } }
     post:
@@ -1187,7 +1275,15 @@ paths:
       tags: [Catalog, Modifiers & Recipes]
       summary: Daftar grup modifier/add-on
       operationId: listModifierGroups
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierGroupListEnvelope' } } } }
     post:
@@ -1250,7 +1346,15 @@ paths:
       tags: [Catalog, Modifiers & Recipes]
       summary: Daftar resep BOM (termasuk Sub-Recipe 1 Level)
       operationId: listRecipes
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeListEnvelope' } } } }
     post:
@@ -1419,7 +1523,15 @@ paths:
       tags: [Purchasing & Inventory FEFO]
       summary: Daftar pembelian bahan baku (LUNAS/PARTIAL/TEMPO)
       operationId: listPurchases
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PurchaseOrderListEnvelope' } } } }
     post:
@@ -1677,7 +1789,15 @@ paths:
       tags: [Cashier Shifts & POS Sync]
       summary: Riwayat shift kasir & selisih kas (PRD-F-09a Wave 1)
       operationId: listCashierShifts
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CashierShiftListEnvelope' } } } }
   /shifts/open:
@@ -1700,6 +1820,16 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CashierShiftEnvelope' } } } }
         '409': { $ref: '#/components/responses/ConflictError' }
+  /shifts/{shift_id}/summary:
+    get:
+      tags: [Cashier Shifts & POS Sync]
+      summary: Ringkasan rekonsiliasi shift kasir (order, tunai vs non-tunai, refund, selisih)
+      operationId: getCashierShiftSummary
+      parameters: [{ name: shift_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftSummaryEnvelope' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /pos/sync/batch:
     post:
       tags: [Cashier Shifts & POS Sync]
@@ -2075,6 +2205,18 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicOrderStatusEnvelope' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /public/tenants/{slug}/queue:
+    get:
+      tags: [Public Storefront & Directory]
+      summary: Papan antrian publik bebas PII (sedang disiapkan vs siap diambil)
+      operationId: getPublicQueueBoard
+      security: []
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicQueueBoardEnvelope' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
   /public/directory/outlets:
     get:
       tags: [Public Storefront & Directory]
@@ -2095,7 +2237,15 @@ paths:
       tags: [Customer App]
       summary: Daftar Toko Saya milik pelanggan
       operationId: listCustomerSavedTenants
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CustomerSavedTenantListEnvelope' } } } }
     post:
@@ -2110,7 +2260,15 @@ paths:
       tags: [Customer App]
       summary: Riwayat pesanan lintas tenant milik akun pelanggan (RLS craftelist_role_customer)
       operationId: listCustomerOrders
-      parameters: [{ $ref: '#/components/parameters/PageParam' }, { $ref: '#/components/parameters/PerPageParam' }]
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: barcode, in: query, schema: { type: string } }
+        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: in_stock_only, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderListEnvelope' } } } }
 
@@ -2744,16 +2902,20 @@ components:
         po_quota_weight: { type: integer, minimum: 1 }
         selling_price: { $ref: '#/components/schemas/DecimalString' }
         weight_gram: { $ref: '#/components/schemas/DecimalString' }
+        prep_time_minutes: { type: integer, minimum: 0, maximum: 1440 }
         is_active: { type: boolean }
     ProductVariantDto:
       allOf:
         - $ref: '#/components/schemas/ProductVariantRequest'
         - type: object
-          required: [id, is_margin_eroded]
+          required: [id, prep_time_minutes, is_margin_eroded, has_expiring_soon]
           properties:
             id: { type: string, format: uuid }
-            live_hpp_murni_low: { $ref: '#/components/schemas/DecimalString' }
+            prep_time_minutes: { type: integer, minimum: 0 }
+            live_hpp_murni_low: { $ref: '#/components/schemas/DecimalString', nullable: true }
             is_margin_eroded: { type: boolean }
+            available_qty: { $ref: '#/components/schemas/DecimalString', nullable: true }
+            has_expiring_soon: { type: boolean }
     ProductVariantEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ProductVariantDto' } } }
     ProductVariantListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ProductVariantDto' } } } }
     SetProductModifierGroupsRequest: { type: object, required: [modifier_group_ids], properties: { modifier_group_ids: { type: array, items: { type: string, format: uuid } } } }
@@ -3532,16 +3694,31 @@ components:
       properties:
         id: { type: string, format: uuid }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string, nullable: true }
         cashier_user_id: { type: string, format: uuid }
+        cashier_name: { type: string, nullable: true }
         device_id: { type: string, nullable: true }
         opened_at: { type: string, format: date-time }
         opening_cash: { $ref: '#/components/schemas/DecimalString' }
-        closed_at: { type: string, format: date-time }
-        expected_cash: { $ref: '#/components/schemas/DecimalString' }
-        actual_counted_cash: { $ref: '#/components/schemas/DecimalString' }
-        cash_variance: { $ref: '#/components/schemas/DecimalString' }
-        variance_reason: { type: string }
+        closed_at: { type: string, format: date-time, nullable: true }
+        expected_cash: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        actual_counted_cash: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        cash_variance: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        variance_reason: { type: string, nullable: true }
         status: { type: string, enum: [OPEN, CLOSED] }
+    ShiftSummaryDto:
+      type: object
+      required: [shift, orders_count, voided_count, cash_sales, non_cash_sales, cash_refunds, expected_cash, net_cash_delta]
+      properties:
+        shift: { $ref: '#/components/schemas/CashierShiftDto' }
+        orders_count: { type: integer }
+        voided_count: { type: integer }
+        cash_sales: { $ref: '#/components/schemas/DecimalString' }
+        non_cash_sales: { $ref: '#/components/schemas/DecimalString' }
+        cash_refunds: { $ref: '#/components/schemas/DecimalString' }
+        expected_cash: { $ref: '#/components/schemas/DecimalString' }
+        net_cash_delta: { $ref: '#/components/schemas/DecimalString' }
+    ShiftSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ShiftSummaryDto' } } }
     CashierShiftEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CashierShiftDto' } } }
     CashierShiftListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CashierShiftDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -3583,6 +3760,21 @@ components:
                   server_entity_id: { type: string, format: uuid }
                   sync_status: { type: string, enum: [APPLIED, APPLIED_WITH_CONFLICT, DUPLICATE_IGNORED] }
                   conflict_detail: { type: string }
+    PosSyncLotDto:
+      type: object
+      required: [id, outlet_id, storage_location_id, inventory_item_id, item_sku, item_name, lot_code, source_type, qty_remaining, has_negative_conflict]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        storage_location_id: { type: string, format: uuid }
+        inventory_item_id: { type: string, format: uuid }
+        item_sku: { type: string }
+        item_name: { type: string }
+        lot_code: { type: string }
+        source_type: { type: string }
+        expiry_date: { type: string, format: date, nullable: true }
+        qty_remaining: { $ref: '#/components/schemas/DecimalString' }
+        has_negative_conflict: { type: boolean }
     PosSyncPullEnvelope:
       type: object
       required: [success, message, data]
@@ -3596,7 +3788,7 @@ components:
             next_cursor: { type: string }
             products: { type: array, items: { $ref: '#/components/schemas/ProductDto' } }
             payment_methods: { type: array, items: { $ref: '#/components/schemas/PaymentMethodDto' } }
-            lots: { type: array, items: { $ref: '#/components/schemas/InventoryLotDto' } }
+            lots: { type: array, items: { $ref: '#/components/schemas/PosSyncLotDto' } }
             tax_enabled: { type: boolean }
             tax_rate_pct: { $ref: '#/components/schemas/DecimalString' }
             service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
@@ -3650,7 +3842,7 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     OrderDto:
       type: object
-      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, total_direct_cogs_snapshot, offline_stock_conflict, created_at]
+      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, offline_stock_conflict, created_at]
       properties:
         id: { type: string, format: uuid }
         order_no: { type: string }
@@ -3671,7 +3863,11 @@ components:
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
         balance_due: { $ref: '#/components/schemas/DecimalString' }
         deposit_liability_amount: { $ref: '#/components/schemas/DecimalString' }
-        total_direct_cogs_snapshot: { $ref: '#/components/schemas/DecimalString' }
+        total_direct_cogs_snapshot: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        queue_prefix: { type: string, nullable: true }
+        queue_no: { type: integer, nullable: true }
+        queue_label: { type: string, nullable: true }
+        estimated_ready_at: { type: string, format: date-time, nullable: true }
         customer_name: { type: string, nullable: true }
         customer_phone: { type: string, nullable: true }
         delivery_address: { type: string, nullable: true }
@@ -4154,8 +4350,26 @@ components:
         tracking_token: { type: string, minLength: 24 }
         mime_type: { type: string, enum: [image/jpeg, image/png, image/webp, application/pdf] }
         size_bytes: { type: integer, minimum: 1, maximum: 5242880 }
-    PublicOrderCreatedEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, tracking_token, status, subtotal_amount, discount_amount, total_amount], properties: { order_no: { type: string }, tracking_token: { type: string }, status: { type: string }, subtotal_amount: { $ref: '#/components/schemas/DecimalString' }, discount_amount: { $ref: '#/components/schemas/DecimalString' }, delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }, tax_amount: { $ref: '#/components/schemas/DecimalString' }, service_charge_amount: { $ref: '#/components/schemas/DecimalString' }, total_amount: { $ref: '#/components/schemas/DecimalString' }, reservation_expires_at: { type: string, format: date-time } } } } }
-    PublicOrderStatusEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, status, total_amount, paid_amount], properties: { order_no: { type: string }, status: { type: string }, total_amount: { $ref: '#/components/schemas/DecimalString' }, paid_amount: { $ref: '#/components/schemas/DecimalString' }, pickup_date: { type: string, format: date } } } } }
+    PublicOrderCreatedEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, tracking_token, status, subtotal_amount, discount_amount, total_amount], properties: { order_no: { type: string }, tracking_token: { type: string }, status: { type: string }, subtotal_amount: { $ref: '#/components/schemas/DecimalString' }, discount_amount: { $ref: '#/components/schemas/DecimalString' }, delivery_fee_amount: { $ref: '#/components/schemas/DecimalString' }, tax_amount: { $ref: '#/components/schemas/DecimalString' }, service_charge_amount: { $ref: '#/components/schemas/DecimalString' }, total_amount: { $ref: '#/components/schemas/DecimalString' }, reservation_expires_at: { type: string, format: date-time, nullable: true }, queue_label: { type: string, nullable: true }, estimated_ready_at: { type: string, format: date-time, nullable: true } } } } }
+    PublicOrderStatusEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [order_no, status, total_amount, paid_amount], properties: { order_no: { type: string }, status: { type: string }, total_amount: { $ref: '#/components/schemas/DecimalString' }, paid_amount: { $ref: '#/components/schemas/DecimalString' }, pickup_date: { type: string, format: date, nullable: true }, queue_label: { type: string, nullable: true }, estimated_ready_at: { type: string, format: date-time, nullable: true } } } } }
+    PublicQueueItemDto:
+      type: object
+      required: [queue_label, order_type, status]
+      properties:
+        queue_label: { type: string }
+        order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
+        status: { type: string, enum: [CONFIRMED, IN_PRODUCTION, READY] }
+        estimated_ready_at: { type: string, format: date-time, nullable: true }
+    PublicQueueBoardDto:
+      type: object
+      required: [outlet_id, outlet_name, queue_date, preparing, ready]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        queue_date: { type: string, format: date }
+        preparing: { type: array, items: { $ref: '#/components/schemas/PublicQueueItemDto' } }
+        ready: { type: array, items: { $ref: '#/components/schemas/PublicQueueItemDto' } }
+    PublicQueueBoardEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PublicQueueBoardDto' } } }
     GuestPaymentProofRequest: { type: object, required: [tracking_token, payment_method_id, amount, proof_asset_id], properties: { tracking_token: { type: string }, payment_method_id: { type: string, format: uuid }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid } } }
     PublicDirectoryOutletDto:
       type: object

@@ -24,11 +24,15 @@ use crate::services::order_lines_service::{
     fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
 };
 use crate::services::order_service::{
-    generate_order_no, load_order_detail_in_tx, map_order_header, parse_order_status,
-    reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
+    can_view_order_cost, generate_order_no, load_order_detail_in_tx, map_order_header,
+    parse_order_status, reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
     validate_create_order_input, OrderHeaderRow,
 };
 use crate::services::promotion_service::redeem_promo_and_price_order_in_tx;
+use crate::services::queue_service::{
+    allocate_order_queue_in_tx, count_active_walkin_ahead_in_tx,
+    max_prep_minutes_for_variants_in_tx,
+};
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
 
@@ -42,6 +46,7 @@ pub async fn list_orders(
         page: q.page,
         per_page: q.per_page,
     });
+    let include_cost = can_view_order_cost(&t.role, t.user.is_superadmin);
     let outlet_id = q.outlet_id;
     let status = q.status.map(|s| s.trim().to_ascii_uppercase());
     let order_type = q.order_type.map(|s| s.trim().to_ascii_uppercase());
@@ -75,7 +80,8 @@ pub async fn list_orders(
                     o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
                     o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                     o.total_amount, o.paid_amount, o.deposit_liability_amount, \
-                    o.total_direct_cogs_snapshot, tc.display_name AS customer_name, \
+                    o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
+                    tc.display_name AS customer_name, \
                     tc.phone AS customer_phone, o.delivery_address, \
                     o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
                     o.completed_at, o.created_at \
@@ -106,7 +112,7 @@ pub async fn list_orders(
     .await?;
 
     Ok(Json(ApiEnvelope::ok_paginated(
-        rows.into_iter().map(map_order_header).collect(),
+        rows.into_iter().map(|r| map_order_header(r, include_cost)).collect(),
         page_meta(page, per_page, total),
         "Daftar pesanan",
     )))
@@ -118,7 +124,8 @@ pub async fn get_order(
     Path(order_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<OrderDto>>> {
     t.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_CASHIER, ROLE_KITCHEN])?;
-    let dto = with_tenant_tx(
+    let include_cost = can_view_order_cost(&t.role, t.user.is_superadmin);
+    let mut dto = with_tenant_tx(
         &st.pg,
         t.tenant_id,
         t.user.user_id,
@@ -128,6 +135,7 @@ pub async fn get_order(
         },
     )
     .await?;
+    if !include_cost { dto.total_direct_cogs_snapshot = None; }
     Ok(Json(ApiEnvelope::ok(dto, "Detail pesanan")))
 }
 
@@ -142,6 +150,7 @@ pub async fn create_order(
     let idem_key = require_idempotency_key(&headers)?;
     let (channel, order_type, fulfillment) = validate_create_order_input(&req)?;
 
+    let include_cost = can_view_order_cost(&t.role, t.user.is_superadmin);
     let order_id = req.client_order_id.unwrap_or_else(Uuid::now_v7);
     let clean_notes = req.notes.as_deref().map(|s| ammonia::clean(s.trim()));
     let clean_addr = req
@@ -175,9 +184,12 @@ pub async fn create_order(
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let Some((_, default_quota, cutoff_time, ttl_minutes)) = outlet else {
+            let Some((is_open, default_quota, cutoff_time, ttl_minutes)) = outlet else {
                 return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
             };
+            if order_type == "WALK_IN" && !is_open {
+                return Err(AppError::Conflict("Outlet sedang tutup dan tidak menerima pesanan Walk-In".to_owned()));
+            }
 
             let mut resolved_shift_id = req.cashier_shift_id;
             if channel == "WEB_POS" || order_type == "WALK_IN" {
@@ -213,13 +225,9 @@ pub async fn create_order(
                 resolved_shift_id = Some(sid);
             }
 
-            let (tax_enabled, tax_pct, svc_pct): (bool, Decimal, Decimal) = sqlx::query_as(
-                "SELECT tax_enabled, tax_rate_pct, service_charge_pct FROM tenants WHERE id=$1",
-            )
-            .bind(t.tenant_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            let (tax_enabled, tax_pct, svc_pct, tenant_tz): (bool, Decimal, Decimal, String) =
+                sqlx::query_as("SELECT tax_enabled, tax_rate_pct, service_charge_pct, timezone FROM tenants WHERE id=$1")
+                    .bind(t.tenant_id).fetch_one(&mut *tx).await.map_err(map_db_err)?;
 
             let (local_today, local_now_time) =
                 tenant_local_now_in_tx(&mut tx, t.tenant_id).await?;
@@ -341,37 +349,28 @@ pub async fn create_order(
             )
             .await?;
 
+            let v_ids: Vec<Uuid> = req.items.iter().map(|i| i.product_variant_id).collect();
+            let max_prep = max_prep_minutes_for_variants_in_tx(&mut tx, t.tenant_id, &v_ids).await?;
+            let ahead = if order_type == "WALK_IN" { count_active_walkin_ahead_in_tx(&mut tx, t.tenant_id, req.outlet_id, order_id, today, &tenant_tz).await? } else { 0 };
+            let qalloc = allocate_order_queue_in_tx(&mut tx, t.tenant_id, req.outlet_id, req.pickup_date.unwrap_or(today), &order_type, max_prep, ahead).await?;
             sqlx::query(
-                "UPDATE orders \
-             SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
-                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, \
-                 updated_at=NOW() \
-             WHERE id=$1 AND tenant_id=$2",
+                "UPDATE orders SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
+                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, queue_prefix=$10, queue_no=$11, estimated_ready_at=$12, updated_at=NOW() \
+                 WHERE id=$1 AND tenant_id=$2",
             )
-            .bind(order_id)
-            .bind(t.tenant_id)
-            .bind(pricing.subtotal_amount)
-            .bind(pricing.discount_amount)
-            .bind(pricing.tax_amount)
-            .bind(pricing.service_charge_amount)
-            .bind(pricing.delivery_fee_amount)
-            .bind(pricing.total_amount)
-            .bind(craftelist_core::round_scale4(sum.total_direct_cogs))
-            .execute(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-
+            .bind(order_id).bind(t.tenant_id).bind(pricing.subtotal_amount).bind(pricing.discount_amount)
+            .bind(pricing.tax_amount).bind(pricing.service_charge_amount).bind(pricing.delivery_fee_amount)
+            .bind(pricing.total_amount).bind(craftelist_core::round_scale4(sum.total_direct_cogs))
+            .bind(&qalloc.prefix).bind(qalloc.queue_no).bind(qalloc.estimated_ready_at)
+            .execute(&mut *tx).await.map_err(map_db_err)?;
             let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
             Ok((detail, tx))
         },
-    )
-    .await?;
-
+    ).await?;
+    let mut dto = dto;
+    if !include_cost { dto.total_direct_cogs_snapshot = None; }
     invalidate_alerts_cache(&st.redis, t.tenant_id, Some(req.outlet_id)).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(ApiEnvelope::ok(dto, "Pesanan dibuat")),
-    ))
+    Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(dto, "Pesanan dibuat"))))
 }
 
 pub async fn transition_order_status(
@@ -381,6 +380,7 @@ pub async fn transition_order_status(
     Json(req): Json<TransitionOrderStatusRequest>,
 ) -> AppResult<Json<ApiEnvelope<OrderDto>>> {
     t.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_CASHIER, ROLE_KITCHEN])?;
+    let include_cost = can_view_order_cost(&t.role, t.user.is_superadmin);
     let target_raw = req.target_status.trim().to_ascii_uppercase();
     let target_enum = parse_order_status(&target_raw)?;
 
@@ -482,5 +482,7 @@ pub async fn transition_order_status(
     )
     .await?;
 
+    let mut dto = dto;
+    if !include_cost { dto.total_direct_cogs_snapshot = None; }
     Ok(Json(ApiEnvelope::ok(dto, "Status pesanan diperbarui")))
 }
