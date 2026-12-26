@@ -331,7 +331,31 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TenantMemberEnvelope' }
+        '403':
+          description: Akses ditolak
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /tenant/members/{membership_id}:
+    get:
+      tags: [Tenant, Members & Outlets]
+      summary: Detail staf/member tenant beserta peran & penugasan outlet
+      operationId: getTenantMember
+      parameters:
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: Detail staf tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantMemberEnvelope' }
+        '403':
+          description: Akses ditolak
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
     patch:
       tags: [Tenant, Members & Outlets]
       summary: Mengubah peran atau status aktif staf
@@ -2111,26 +2135,32 @@ components:
     TenantProfileEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TenantProfileDto' } } }
     TenantMemberDto:
       type: object
-      required: [id, tenant_id, user_id, role, is_active, outlet_ids]
+      required: [id, tenant_id, user_id, full_name, role, is_active, outlet_ids, created_at]
       properties:
         id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         full_name: { type: string }
+        email: { type: string, nullable: true }
         role: { type: string, enum: [OWNER, ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
         is_active: { type: boolean }
         outlet_ids: { type: array, items: { type: string, format: uuid } }
+        created_at: { type: string, format: date-time }
     InviteMemberRequest:
       type: object
-      required: [identifier, role, outlet_ids]
+      required: [role]
       properties:
-        identifier: { type: string }
-        role: { type: string, enum: [ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
+        user_id: { type: string, format: uuid, nullable: true }
+        identifier: { type: string, nullable: true }
+        email: { type: string, nullable: true }
+        full_name: { type: string, nullable: true }
+        password: { type: string, nullable: true }
+        role: { type: string, enum: [OWNER, ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
         outlet_ids: { type: array, items: { type: string, format: uuid } }
     UpdateMemberRequest:
       type: object
       properties:
-        role: { type: string, enum: [ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
+        role: { type: string, enum: [OWNER, ADMIN_OUTLET, CASHIER, KITCHEN_WAREHOUSE] }
         is_active: { type: boolean }
     AssignMemberOutletsRequest:
       type: object

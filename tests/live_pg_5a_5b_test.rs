@@ -407,7 +407,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         Some(json!({ "user_id": uid_b, "role": "CASHIER" })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "add member: {added_mem}");
+    assert_eq!(st, StatusCode::CREATED, "add member: {added_mem}");
     let mem_id = added_mem["data"]["id"].as_str().expect("mem id").to_owned();
     let (st, _) = send_json(
         r,

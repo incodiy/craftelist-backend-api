@@ -108,7 +108,9 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         )
         .route(
             "/api/v1/tenant/members/{membership_id}",
-            patch(member_routes::update_member).delete(member_routes::delete_member),
+            get(member_routes::get_member)
+                .patch(member_routes::update_member)
+                .delete(member_routes::delete_member),
         )
         .route(
             "/api/v1/tenant/members/{membership_id}/outlets",

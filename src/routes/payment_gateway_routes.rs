@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_OWNER};
+use crate::middleware::rbac::ROLE_OWNER;
 use crate::response::ApiEnvelope;
 use crate::security::crypto::encrypt_secret;
 use crate::services::payment_gateway_service::{
@@ -29,6 +29,7 @@ pub async fn get_gateway_config(
     State(state): State<AppState>,
     ctx: TenantContext,
 ) -> AppResult<Json<ApiEnvelope<Option<PaymentGatewayMetadataDto>>>> {
+    ctx.require_roles(&[ROLE_OWNER])?;
     let row: Option<GwMetaRow> = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
@@ -64,7 +65,7 @@ pub async fn upsert_gateway_config(
     ctx: TenantContext,
     Json(req): Json<UpsertGatewayRequest>,
 ) -> AppResult<Json<ApiEnvelope<WebhookTokenRotationDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    ctx.require_roles(&[ROLE_OWNER])?;
     let provider = validate_gateway_provider(&req.provider)?;
     if req.api_key.trim().is_empty() || req.webhook_secret.trim().is_empty() {
         return Err(AppError::validation(
@@ -125,7 +126,7 @@ pub async fn rotate_webhook_token(
     State(state): State<AppState>,
     ctx: TenantContext,
 ) -> AppResult<Json<ApiEnvelope<WebhookTokenRotationDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    ctx.require_roles(&[ROLE_OWNER])?;
     let (plain_token, token_hash) = generate_webhook_token_pair();
     let row: Option<(i32,)> = with_tenant_tx(
         &state.pg,

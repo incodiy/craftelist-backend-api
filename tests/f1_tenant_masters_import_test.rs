@@ -16,8 +16,10 @@ use craftelist_api::services::master_service::{
     normalize_pagination, MasterEntity, MasterPaginationQuery,
 };
 use craftelist_api::services::member_service::{
-    validate_member_creation, validate_member_mutation,
+    dedup_uuids, validate_email_identifier, validate_member_creation, validate_member_mutation,
+    validate_staff_full_name,
 };
+use uuid::Uuid;
 use craftelist_api::services::tenant_service::{
     validate_business_name, validate_coordinates, validate_tax_rate, validate_timezone_iana,
 };
@@ -53,6 +55,27 @@ fn f1_rbac_and_last_owner_guards() {
     ));
     // Safe when at least 2 active OWNERs remain
     assert!(validate_member_mutation(ROLE_OWNER, ROLE_OWNER, true, None, Some(false), 2).is_ok());
+
+    // Email, full_name, and UUID deduplication helpers
+    assert_eq!(
+        validate_email_identifier("  Kasir.Baru@Bakery.ID ").ok().as_deref(),
+        Some("kasir.baru@bakery.id")
+    );
+    assert!(matches!(
+        validate_email_identifier("bukan-email"),
+        Err(AppError::Validation { .. })
+    ));
+    assert_eq!(
+        validate_staff_full_name("  Siti Aminah  ").ok().as_deref(),
+        Some("Siti Aminah")
+    );
+    assert!(matches!(
+        validate_staff_full_name("   "),
+        Err(AppError::Validation { .. })
+    ));
+    let u1 = Uuid::now_v7();
+    let u2 = Uuid::now_v7();
+    assert_eq!(dedup_uuids(&[u1, u2, u1, u2]), vec![u1, u2]);
 }
 
 #[test]
