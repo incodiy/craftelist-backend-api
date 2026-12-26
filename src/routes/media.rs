@@ -25,11 +25,101 @@ pub struct PublicMediaUploadRequest {
     pub size_bytes: Option<u64>,
 }
 
+const VALID_PRIVATE_ASSET_KINDS: &[&str] = &[
+    "PAYMENT_PROOF",
+    "IMPORT_FILE",
+    "PRIVACY_EXPORT",
+    "INVOICE_PDF",
+];
+const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PRIVATE_ASSET_BYTES: u64 = 5 * 1024 * 1024;
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PrivateAssetUploadRequest {
     pub asset_kind: String,
     pub ext: String,
     pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+}
+
+fn validate_private_asset_request(
+    asset_kind: &str,
+    mime_type: &str,
+    ext: &str,
+    size_bytes: Option<u64>,
+    role: &str,
+) -> AppResult<(String, String, String)> {
+    let kind = asset_kind.trim().to_ascii_uppercase();
+    if !VALID_PRIVATE_ASSET_KINDS.contains(&kind.as_str()) {
+        return Err(AppError::validation(
+            "asset_kind",
+            "asset_kind tidak valid",
+        ));
+    }
+    if kind == "PRIVACY_EXPORT" {
+        return Err(AppError::Forbidden(
+            "Aset PRIVACY_EXPORT hanya dibuat oleh sistem worker".to_owned(),
+        ));
+    }
+    if matches!(kind.as_str(), "IMPORT_FILE" | "INVOICE_PDF")
+        && !matches!(role, ROLE_OWNER | ROLE_ADMIN)
+    {
+        return Err(AppError::Forbidden(
+            "Hanya Owner atau Admin Outlet yang diizinkan mengunggah jenis aset ini".to_owned(),
+        ));
+    }
+    let mime = mime_type.trim().to_ascii_lowercase();
+    let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let max_bytes = match kind.as_str() {
+        "IMPORT_FILE" => {
+            let ok_mime = matches!(
+                mime.as_str(),
+                "text/csv" | "application/vnd.ms-excel" | "text/plain"
+            );
+            if !ok_mime || clean_ext != "csv" {
+                return Err(AppError::validation(
+                    "mime_type",
+                    "File impor wajib berformat CSV (.csv / text/csv)",
+                ));
+            }
+            MAX_IMPORT_FILE_BYTES
+        }
+        "INVOICE_PDF" => {
+            if mime != "application/pdf" || clean_ext != "pdf" {
+                return Err(AppError::validation(
+                    "mime_type",
+                    "Invoice wajib berformat PDF (.pdf)",
+                ));
+            }
+            MAX_PRIVATE_ASSET_BYTES
+        }
+        _ => {
+            let ok = matches!(
+                (mime.as_str(), clean_ext.as_str()),
+                ("image/jpeg" | "image/jpg", "jpg" | "jpeg")
+                    | ("image/png", "png")
+                    | ("image/webp", "webp")
+                    | ("application/pdf", "pdf")
+            );
+            if !ok {
+                return Err(AppError::validation(
+                    "mime_type",
+                    "Bukti bayar wajib JPEG, PNG, WebP, atau PDF",
+                ));
+            }
+            MAX_PRIVATE_ASSET_BYTES
+        }
+    };
+    if let Some(sz) = size_bytes {
+        if sz == 0 || sz > max_bytes {
+            return Err(AppError::validation(
+                "size_bytes",
+                format!("Ukuran file harus antara 1 byte dan {} MB", max_bytes / (1024 * 1024)),
+            ));
+        }
+    }
+    Ok((kind, mime, clean_ext))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -173,9 +263,16 @@ pub async fn private_asset_upload_url(
     ctx: TenantContext,
     Json(req): Json<PrivateAssetUploadRequest>,
 ) -> AppResult<Json<ApiEnvelope<PresignedUploadResponse>>> {
+    let (asset_kind, mime_type, valid_ext) = validate_private_asset_request(
+        &req.asset_kind,
+        &req.mime_type,
+        &req.ext,
+        req.size_bytes,
+        ctx.role.as_str(),
+    )?;
     let asset_id = Uuid::now_v7();
     let object_key =
-        S3Signer::build_private_asset_key(ctx.tenant_id, &req.asset_kind, asset_id, &req.ext)?;
+        S3Signer::build_private_asset_key(ctx.tenant_id, &asset_kind, asset_id, &valid_ext)?;
     let ttl = state.s3.signed_url_ttl_seconds;
     let upload_url =
         state
@@ -184,16 +281,15 @@ pub async fn private_asset_upload_url(
 
     let key_clone = object_key.clone();
     let bucket_clone = state.s3.private_bucket.clone();
-    let asset_kind = req.asset_kind.trim().to_ascii_uppercase();
-    let mime_type = req.mime_type.trim().to_owned();
+    let size_bytes_i64 = req.size_bytes.map(|s| s as i64);
     with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             sqlx::query(
-                "INSERT INTO private_assets (id, tenant_id, owner_user_id, asset_kind, storage_bucket, object_key, mime_type) \
-                 VALUES ($1, $2, $3, $4::private_asset_kind, $5, $6, $7)",
+                "INSERT INTO private_assets (id, tenant_id, owner_user_id, asset_kind, storage_bucket, object_key, mime_type, size_bytes) \
+                 VALUES ($1, $2, $3, $4::private_asset_kind, $5, $6, $7, $8)",
             )
             .bind(asset_id)
             .bind(ctx.tenant_id)
@@ -202,6 +298,7 @@ pub async fn private_asset_upload_url(
             .bind(&bucket_clone)
             .bind(&key_clone)
             .bind(&mime_type)
+            .bind(size_bytes_i64)
             .execute(&mut *tx)
             .await?;
             Ok(((), tx))

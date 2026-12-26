@@ -209,10 +209,17 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             patch(master_misc_routes::update_delivery_zone)
                 .delete(master_misc_routes::delete_delivery_zone),
         )
-        // PRD-F-23: CSV/XLSX Import Jobs (combined wildcard to avoid Axum 0.8 matchit conflict)
+        // PRD-F-23: CSV Import Jobs (static routes first, combined wildcard for Axum 0.8 matchit)
+        .route("/api/v1/imports", get(import_routes::list_import_jobs))
+        .route(
+            "/api/v1/imports/templates/{import_type}",
+            get(import_routes::download_import_template),
+        )
         .route(
             "/api/v1/imports/{job_id}",
-            get(import_routes::get_import_job).post(import_routes::create_import_preview),
+            get(import_routes::get_import_job)
+                .post(import_routes::create_import_preview)
+                .delete(import_routes::delete_import_job),
         )
         .route(
             "/api/v1/imports/{job_id}/commit",

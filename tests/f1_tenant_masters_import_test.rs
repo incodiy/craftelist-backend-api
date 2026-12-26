@@ -4,9 +4,12 @@ use craftelist_api::error::AppError;
 use craftelist_api::middleware::rbac::{
     require_roles, ALL_TENANT_ROLES, ROLE_ADMIN, ROLE_CASHIER, ROLE_OWNER,
 };
+use craftelist_api::services::import_parser::{
+    build_template_csv, parse_csv_table, sanitize_csv_cell, slugify_ascii,
+};
 use craftelist_api::services::import_service::{
-    guard_import_commit, validate_csv_payload, validate_import_type, IMPORT_STATUS_COMMITTED,
-    IMPORT_STATUS_PREVIEW_READY,
+    guard_import_commit, guard_import_delete, validate_csv_payload, validate_import_type,
+    IMPORT_STATUS_COMMITTED, IMPORT_STATUS_FAILED, IMPORT_STATUS_PREVIEW_READY,
 };
 use craftelist_api::services::master_service::{
     normalize_pagination, MasterEntity, MasterPaginationQuery,
@@ -153,4 +156,32 @@ fn f1_import_csv_preview_and_commit_state_machine() {
         guard_import_commit(IMPORT_STATUS_PREVIEW_READY, 1),
         Err(AppError::Conflict(_))
     ));
+    assert!(guard_import_delete(IMPORT_STATUS_PREVIEW_READY).is_ok());
+    assert!(guard_import_delete(IMPORT_STATUS_FAILED).is_ok());
+    assert!(matches!(
+        guard_import_delete(IMPORT_STATUS_COMMITTED),
+        Err(AppError::Conflict(_))
+    ));
+
+    // RFC-4180: UTF-8 BOM, Indonesian Excel semicolon delimiter, quoted comma/quotes
+    let excel_csv = "\u{feff}code;name\r\nRM-01;\"Brownies; \"\"Citra\"\"\"\r\n".as_bytes();
+    let tbl = parse_csv_table(excel_csv).expect("parse excel csv");
+    assert_eq!(tbl.delimiter, ';');
+    assert_eq!(tbl.rows.len(), 1);
+    assert_eq!(
+        tbl.rows[0].1.get("name").map(String::as_str),
+        Some("Brownies; \"Citra\"")
+    );
+
+    // Formula injection sanitization (CWE-1236) & slugify
+    assert_eq!(sanitize_csv_cell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+    assert_eq!(sanitize_csv_cell("Tepung, Halus"), "\"Tepung, Halus\"");
+    assert_eq!(slugify_ascii("Roti Sobek Cokelat!"), "roti-sobek-cokelat");
+
+    // Templates exist with BOM for all 4 types
+    for kind in ["INVENTORY_ITEMS", "PRODUCTS", "RECIPES", "OPENING_LOTS"] {
+        let (fname, csv) = build_template_csv(kind).expect("template csv");
+        assert!(fname.ends_with(".csv"));
+        assert!(csv.starts_with('\u{feff}'));
+    }
 }

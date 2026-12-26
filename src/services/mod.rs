@@ -7,6 +7,8 @@ pub mod cockpit_service;
 pub mod customer_hybrid_service;
 pub mod device_token_service;
 pub mod finance_service;
+pub mod import_commit;
+pub mod import_parser;
 pub mod import_service;
 pub mod inventory_fefo_service;
 pub mod master_service;

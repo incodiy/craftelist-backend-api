@@ -1073,10 +1073,30 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HppSimulationResponse' } } } }
 
+  /imports:
+    get:
+      tags: [Imports]
+      summary: Daftar riwayat impor CSV tenant (paginated)
+      operationId: listDataImportJobs
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: import_type, in: query, schema: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] } }
+        - { name: status, in: query, schema: { type: string, enum: [VALIDATING, PREVIEW_READY, COMMITTED, FAILED] } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DataImportJobListEnvelope' } } } }
+  /imports/templates/{import_type}:
+    get:
+      tags: [Imports]
+      summary: Unduh templat CSV UTF-8 BOM siap Excel per tipe impor
+      operationId: downloadImportTemplate
+      parameters: [{ name: import_type, in: path, required: true, schema: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] } }]
+      responses:
+        '200': { description: CSV template, content: { text/csv: { schema: { type: string } } } }
   /imports/{import_type}:
     post:
       tags: [Imports]
-      summary: Unggah & validasi awal impor massal CSV/XLSX -> PREVIEW_READY (PRD-F-23)
+      summary: Unggah & validasi awal impor massal CSV -> PREVIEW_READY (PRD-F-23)
       operationId: createDataImportJob
       parameters: [{ name: import_type, in: path, required: true, schema: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateImportJobRequest' } } } }
@@ -1090,10 +1110,18 @@ paths:
       parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DataImportJobEnvelope' } } } }
+    delete:
+      tags: [Imports]
+      summary: Soft-delete draf/gagal import job (menolak COMMITTED dengan 409)
+      operationId: deleteDataImportJob
+      parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Dihapus }
+        '409': { $ref: '#/components/responses/ConflictError' }
   /imports/{job_id}/commit:
     post:
       tags: [Imports]
-      summary: Mengonfirmasi & memasukkan baris valid impor ke DB (PREVIEW_READY -> COMMITTED)
+      summary: Mengonfirmasi & memasukkan baris valid impor ke DB secara atomik (PREVIEW_READY -> COMMITTED)
       operationId: commitDataImportJob
       parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
@@ -2418,19 +2446,73 @@ components:
             take_home_pay_batch_low: { $ref: '#/components/schemas/DecimalString' }
             negative_margin_warning: { type: boolean }
 
-    CreateImportJobRequest: { type: object, required: [source_asset_id], properties: { source_asset_id: { type: string, format: uuid } } }
+    CreateImportJobRequest:
+      type: object
+      required: [csv_content]
+      properties:
+        csv_content: { type: string }
+        source_asset_id: { type: string, format: uuid, nullable: true }
+    ImportRowErrorDto:
+      type: object
+      required: [row_number, message]
+      properties:
+        row_number: { type: integer }
+        message: { type: string }
+    ImportCommitSummaryDto:
+      type: object
+      required: [created_count, updated_count, skipped_count]
+      properties:
+        created_count: { type: integer }
+        updated_count: { type: integer }
+        skipped_count: { type: integer }
+    ImportPreviewReportDto:
+      type: object
+      required: [total_rows, valid_rows, error_rows, errors]
+      properties:
+        total_rows: { type: integer }
+        valid_rows: { type: integer }
+        error_rows: { type: integer }
+        delimiter: { type: string, nullable: true }
+        headers: { type: array, items: { type: string } }
+        preview_rows: { type: array, items: { type: object, additionalProperties: { type: string } } }
+        errors: { type: array, items: { $ref: '#/components/schemas/ImportRowErrorDto' } }
+        summary: { allOf: [{ $ref: '#/components/schemas/ImportCommitSummaryDto' }], nullable: true }
     DataImportJobDto:
       type: object
-      required: [id, import_type, status, total_rows, valid_rows, error_rows]
+      required: [id, import_type, status, source_asset_id, created_at, total_rows, valid_rows, error_rows, report]
       properties:
         id: { type: string, format: uuid }
         import_type: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] }
         status: { type: string, enum: [VALIDATING, PREVIEW_READY, COMMITTED, FAILED] }
+        source_asset_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
         total_rows: { type: integer }
         valid_rows: { type: integer }
         error_rows: { type: integer }
-        validation_errors: { type: array, items: { type: string } }
+        report: { $ref: '#/components/schemas/ImportPreviewReportDto' }
+    DataImportJobListItemDto:
+      type: object
+      required: [id, import_type, status, source_asset_id, total_rows, valid_rows, error_rows, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        import_type: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] }
+        status: { type: string, enum: [VALIDATING, PREVIEW_READY, COMMITTED, FAILED] }
+        source_asset_id: { type: string, format: uuid }
+        total_rows: { type: integer }
+        valid_rows: { type: integer }
+        error_rows: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        summary: { allOf: [{ $ref: '#/components/schemas/ImportCommitSummaryDto' }], nullable: true }
     DataImportJobEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/DataImportJobDto' } } }
+    DataImportJobListEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/DataImportJobListItemDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
 
     PurchaseOrderItemInput:
       type: object

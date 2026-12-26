@@ -513,17 +513,39 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         assert_eq!(st, StatusCode::OK, "DELETE {del}");
     }
 
-    // T_LIVE_05: Import Jobs FSM (PREVIEW_READY -> COMMITTED -> 409)
+    // T_LIVE_05: Import Jobs FSM (PREVIEW_READY -> COMMITTED -> 409) with real DB rows
+    let (_, cat_imp) = send_json(
+        r,
+        Method::POST,
+        "/api/v1/masters/categories",
+        Some(&tok_a),
+        Some(&tid_a),
+        Some(json!({ "name": "Bahan Impor Test", "category_scope": "INVENTORY" })),
+    )
+    .await;
+    assert!(cat_imp["data"]["id"].as_str().is_some());
+    let (_, unit_imp) = send_json(
+        r,
+        Method::POST,
+        "/api/v1/masters/units",
+        Some(&tok_a),
+        Some(&tid_a),
+        Some(json!({ "code": "grimp", "name": "Gram Impor", "dimension": "MASS" })),
+    )
+    .await;
+    assert!(unit_imp["data"]["id"].as_str().is_some());
     let (st, job) = send_json(
         r,
         Method::POST,
         "/api/v1/imports/inventory-items",
         Some(&tok_a),
         Some(&tid_a),
-        Some(json!({ "csv_content": "code,name\nRM1,Tepung\nRM2,Gula\n" })),
+        Some(json!({
+            "csv_content": "sku_code,name,item_type,category_name,base_unit_code\nRM1,Tepung,RAW_MATERIAL,Bahan Impor Test,grimp\nRM2,Gula,RAW_MATERIAL,Bahan Impor Test,grimp\n"
+        })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "import preview: {job}");
+    assert_eq!(st, StatusCode::ACCEPTED, "import preview: {job}");
     let job_id = job["data"]["id"].as_str().expect("job id").to_owned();
     assert_eq!(job["data"]["status"], "PREVIEW_READY");
     let (st, job_get) = send_json(
@@ -548,6 +570,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(job_c["data"]["status"], "COMMITTED");
+    assert_eq!(job_c["data"]["report"]["summary"]["created_count"], 2);
     let (st, _) = send_json(
         r,
         Method::POST,
