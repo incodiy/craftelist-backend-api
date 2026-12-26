@@ -2,9 +2,11 @@ use axum::routing::{get, patch, post};
 use axum::Router;
 
 use crate::routes::{
-    capex_routes, cockpit_routes, device_token_routes, notification_routes, opname_routes,
-    payable_routes, promotion_routes, public_order_routes, shift_routes, transfer_routes,
+    capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
+    opname_routes, payable_routes, promotion_routes, public_order_routes, shift_routes,
+    transfer_routes,
 };
+use crate::services::order_delivery_service;
 use crate::AppState;
 
 /// Wave 1.5 (*Should Have*) sub-router (`Phase 6`, Tasks `6a` & `6b`).
@@ -104,5 +106,19 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/public/tenants/{slug}/queue",
             get(public_order_routes::get_public_queue),
+        )
+        // Dynamic Master #11: Couriers & Order PO Schedule / Delivery Tracking (PRD-F-08, PRD-F-25)
+        .route(
+            "/api/v1/masters/couriers",
+            get(master_courier_routes::list_couriers).post(master_courier_routes::create_courier),
+        )
+        .route(
+            "/api/v1/masters/couriers/{courier_id}",
+            patch(master_courier_routes::update_courier)
+                .delete(master_courier_routes::delete_courier),
+        )
+        .route(
+            "/api/v1/orders/{order_id}/delivery",
+            patch(order_delivery_service::update_order_delivery),
         )
 }

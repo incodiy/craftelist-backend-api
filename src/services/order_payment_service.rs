@@ -256,7 +256,13 @@ async fn apply_verified_payment_in_tx(
         deposit_liab
     };
     let next_status = if order_type == "WALK_IN" && new_paid >= total {
-        "COMPLETED"
+        let (max_prep,): (i32,) = sqlx::query_as(
+            "SELECT COALESCE(MAX(pv.prep_time_minutes), 0) FROM order_items oi \
+             JOIN product_variants pv ON pv.id=oi.product_variant_id AND pv.tenant_id=oi.tenant_id \
+             WHERE oi.tenant_id=$1 AND oi.order_id=$2",
+        )
+        .bind(tenant_id).bind(order_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
+        if max_prep > 0 { "IN_PRODUCTION" } else { "READY" }
     } else if order_type == "PRE_ORDER" && status == "PENDING_PAYMENT" {
         "CONFIRMED"
     } else {

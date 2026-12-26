@@ -423,6 +423,7 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
             )
             .await?;
 
+            crate::f5_queue_couriers::seed_couriers_and_today_queue(&mut tx, &tctx_c, open_id).await?;
             Ok(((), tx))
         },
     )

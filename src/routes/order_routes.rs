@@ -20,12 +20,15 @@ use crate::routes::order_dto::{
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::notification_service::enqueue_with_24h_dedup_in_tx;
+use crate::services::order_delivery_service::{
+    resolve_delivery_with_courier_in_tx, validate_po_schedule,
+};
 use crate::services::order_lines_service::{
     fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
 };
 use crate::services::order_service::{
     can_view_order_cost, generate_order_no, load_order_detail_in_tx, map_order_header,
-    parse_order_status, reserve_po_quota_in_tx, resolve_delivery_fee_in_tx, tenant_local_now_in_tx,
+    parse_order_status, reserve_po_quota_in_tx, tenant_local_now_in_tx,
     validate_create_order_input, OrderHeaderRow,
 };
 use crate::services::promotion_service::redeem_promo_and_price_order_in_tx;
@@ -77,34 +80,26 @@ pub async fn list_orders(
             let list: Vec<OrderHeaderRow> = sqlx::query_as(
                 "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
                     o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
-                    o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
+                    o.status::text AS status, o.pickup_date, o.production_start_date, o.serving_at, o.reservation_expires_at, \
                     o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                     o.total_amount, o.paid_amount, o.deposit_liability_amount, \
                     o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
-                    tc.display_name AS customer_name, \
-                    tc.phone AS customer_phone, o.delivery_address, \
+                    tc.display_name AS customer_name, tc.phone AS customer_phone, o.delivery_address, \
+                    o.courier_id, c.name AS courier_name, c.courier_kind::text AS courier_kind, \
+                    o.delivery_driver_name, o.delivery_driver_phone, o.delivery_tracking_ref, \
+                    o.delivery_status::text AS delivery_status, \
                     o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
                     o.completed_at, o.created_at \
              FROM orders o \
              LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
-             WHERE o.tenant_id=$1 \
-               AND ($2::uuid IS NULL OR o.outlet_id=$2) \
-               AND ($3::text IS NULL OR o.status::text=$3) \
-               AND ($4::text IS NULL OR o.order_type::text=$4) \
-               AND ($5::date IS NULL OR o.pickup_date=$5) \
-             ORDER BY o.created_at DESC \
-             LIMIT $6 OFFSET $7",
+             LEFT JOIN couriers c ON c.id = o.courier_id AND c.tenant_id = o.tenant_id \
+             WHERE o.tenant_id=$1 AND ($2::uuid IS NULL OR o.outlet_id=$2) AND ($3::text IS NULL OR o.status::text=$3) \
+               AND ($4::text IS NULL OR o.order_type::text=$4) AND ($5::date IS NULL OR o.pickup_date=$5) \
+             ORDER BY o.created_at DESC LIMIT $6 OFFSET $7",
             )
-            .bind(t.tenant_id)
-            .bind(outlet_id)
-            .bind(&status)
-            .bind(&order_type)
-            .bind(pickup_date)
-            .bind(i64::from(per_page))
-            .bind(i64::from(offset))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            .bind(t.tenant_id).bind(outlet_id).bind(&status).bind(&order_type)
+            .bind(pickup_date).bind(i64::from(per_page)).bind(i64::from(offset))
+            .fetch_all(&mut *tx).await.map_err(map_db_err)?;
 
             Ok(((list, total.0), tx))
         },
@@ -232,76 +227,48 @@ pub async fn create_order(
             let (local_today, local_now_time) =
                 tenant_local_now_in_tx(&mut tx, t.tenant_id).await?;
             let today = local_today;
+            let eff_pickup_date = req.pickup_date.or_else(|| req.serving_at.map(|dt| dt.date_naive()));
+            validate_po_schedule(req.production_start_date, req.serving_at, eff_pickup_date)?;
             if order_type == "PRE_ORDER" {
-                if let Some(pd) = req.pickup_date {
+                if let Some(pd) = eff_pickup_date {
                     if pd < local_today {
-                        return Err(AppError::validation(
-                            "pickup_date",
-                            "Tanggal ambil PO tidak boleh di masa lalu",
-                        ));
+                        return Err(AppError::validation("pickup_date", "Tanggal ambil PO tidak boleh di masa lalu"));
                     }
-                    if pd == local_today {
-                        if let Some(cutoff) = cutoff_time {
-                            if local_now_time > cutoff {
-                                return Err(AppError::Conflict(
-                                    "Slot Pre-Order hari ini sudah melewati jam cut-off (SP-11)"
-                                        .to_owned(),
-                                ));
-                            }
-                        }
+                    if pd == local_today && cutoff_time.is_some_and(|cutoff| local_now_time > cutoff) {
+                        return Err(AppError::Conflict("Slot Pre-Order hari ini sudah melewati jam cut-off (SP-11)".to_owned()));
                     }
                 }
             }
 
-            let delivery_fee = resolve_delivery_fee_in_tx(
-                &mut tx,
-                t.tenant_id,
-                req.outlet_id,
-                &fulfillment,
-                req.delivery_zone_id,
-            )
-            .await?;
+            let deliv = resolve_delivery_with_courier_in_tx(
+                &mut tx, t.tenant_id, req.outlet_id, &fulfillment, req.delivery_zone_id,
+                req.courier_id, req.delivery_driver_name.as_deref(),
+                req.delivery_driver_phone.as_deref(), req.delivery_tracking_ref.as_deref(),
+            ).await?;
+            let delivery_fee = deliv.fee;
 
-            let order_no = generate_order_no(
-                if order_type == "PRE_ORDER" {
-                    "PO"
-                } else {
-                    "POS"
-                },
-                order_id,
-            );
-            let reservation_expires_at = if order_type == "PRE_ORDER" {
-                Some(Utc::now() + Duration::minutes(i64::from(ttl_minutes)))
-            } else {
-                None
-            };
+            let order_no = generate_order_no(if order_type == "PRE_ORDER" { "PO" } else { "POS" }, order_id);
+            let reservation_expires_at = (order_type == "PRE_ORDER")
+                .then(|| Utc::now() + Duration::minutes(i64::from(ttl_minutes)));
 
             sqlx::query(
                 "INSERT INTO orders \
                 (id, tenant_id, outlet_id, cashier_shift_id, customer_id, delivery_zone_id, \
                  delivery_address, notes, order_no, channel, order_type, fulfillment_type, \
-                 status, pickup_date, reservation_expires_at, idempotency_key) \
+                 status, pickup_date, production_start_date, serving_at, reservation_expires_at, \
+                 courier_id, delivery_driver_name, delivery_driver_phone, delivery_tracking_ref, \
+                 delivery_status, idempotency_key) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::order_channel,$11::order_type,\
-                     $12::order_fulfillment_type,'PENDING_PAYMENT'::order_status,$13,$14,$15)",
+                     $12::order_fulfillment_type,'PENDING_PAYMENT'::order_status,$13,$14,$15,$16,\
+                     $17,$18,$19,$20,$21::delivery_status_enum,$22)",
             )
-            .bind(order_id)
-            .bind(t.tenant_id)
-            .bind(req.outlet_id)
-            .bind(resolved_shift_id)
-            .bind(req.customer_id)
-            .bind(req.delivery_zone_id)
-            .bind(&clean_addr)
-            .bind(&clean_notes)
-            .bind(&order_no)
-            .bind(&channel)
-            .bind(&order_type)
-            .bind(&fulfillment)
-            .bind(req.pickup_date)
-            .bind(reservation_expires_at)
-            .bind(&idem_key)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            .bind(order_id).bind(t.tenant_id).bind(req.outlet_id).bind(resolved_shift_id)
+            .bind(req.customer_id).bind(req.delivery_zone_id).bind(&clean_addr).bind(&clean_notes)
+            .bind(&order_no).bind(&channel).bind(&order_type).bind(&fulfillment)
+            .bind(eff_pickup_date).bind(req.production_start_date).bind(req.serving_at)
+            .bind(reservation_expires_at).bind(deliv.courier_id).bind(&deliv.driver_name)
+            .bind(&deliv.driver_phone).bind(&deliv.tracking_ref).bind(deliv.status).bind(&idem_key)
+            .execute(&mut *tx).await.map_err(map_db_err)?;
 
             let sum = insert_order_items_in_tx(
                 &mut tx,
@@ -319,19 +286,8 @@ pub async fn create_order(
             .await?;
 
             if order_type == "PRE_ORDER" {
-                let pd = req
-                    .pickup_date
-                    .ok_or_else(|| AppError::validation("pickup_date", "Wajib diisi"))?;
-                reserve_po_quota_in_tx(
-                    &mut tx,
-                    t.tenant_id,
-                    req.outlet_id,
-                    pd,
-                    default_quota,
-                    sum.total_quota_weight,
-                    None,
-                )
-                .await?;
+                let pd = eff_pickup_date.ok_or_else(|| AppError::validation("pickup_date", "Wajib diisi"))?;
+                reserve_po_quota_in_tx(&mut tx, t.tenant_id, req.outlet_id, pd, default_quota, sum.total_quota_weight, None).await?;
             }
 
             let pricing = redeem_promo_and_price_order_in_tx(
@@ -352,7 +308,7 @@ pub async fn create_order(
             let v_ids: Vec<Uuid> = req.items.iter().map(|i| i.product_variant_id).collect();
             let max_prep = max_prep_minutes_for_variants_in_tx(&mut tx, t.tenant_id, &v_ids).await?;
             let ahead = if order_type == "WALK_IN" { count_active_walkin_ahead_in_tx(&mut tx, t.tenant_id, req.outlet_id, order_id, today, &tenant_tz).await? } else { 0 };
-            let qalloc = allocate_order_queue_in_tx(&mut tx, t.tenant_id, req.outlet_id, req.pickup_date.unwrap_or(today), &order_type, max_prep, ahead).await?;
+            let qalloc = allocate_order_queue_in_tx(&mut tx, t.tenant_id, req.outlet_id, eff_pickup_date.unwrap_or(today), &order_type, max_prep, ahead).await?;
             sqlx::query(
                 "UPDATE orders SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
                  delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, queue_prefix=$10, queue_no=$11, estimated_ready_at=$12, updated_at=NOW() \

@@ -386,7 +386,7 @@ async fn t_5e_02_walkin_pos_requires_open_shift_and_deducts_fefo() {
     assert_eq!(ord["data"]["total_amount"], "100000.0000");
     assert_eq!(ord["data"]["items"][0]["notes"], "Potong 4");
 
-    // Full cash payment -> COMPLETED
+    // Full cash payment -> READY (when max prep_time_minutes == 0), then transition to COMPLETED
     let (st, _) = send(
         &r,
         Method::POST,
@@ -401,7 +401,7 @@ async fn t_5e_02_walkin_pos_requires_open_shift_and_deducts_fefo() {
     .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    let (_, detail) = send(
+    let (_, mid) = send(
         &r,
         Method::GET,
         &format!("/api/v1/orders/{oid}"),
@@ -411,8 +411,21 @@ async fn t_5e_02_walkin_pos_requires_open_shift_and_deducts_fefo() {
         None,
     )
     .await;
-    assert_eq!(detail["data"]["status"], "COMPLETED");
-    let cogs: Decimal = detail["data"]["total_direct_cogs_snapshot"]
+    assert_eq!(mid["data"]["status"], "READY");
+
+    let (st_done, done_ord) = send(
+        &r,
+        Method::PATCH,
+        &format!("/api/v1/orders/{oid}/status"),
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "target_status": "COMPLETED" })),
+    )
+    .await;
+    assert_eq!(st_done, StatusCode::OK, "complete walkin: {done_ord}");
+    assert_eq!(done_ord["data"]["status"], "COMPLETED");
+    let cogs: Decimal = done_ord["data"]["total_direct_cogs_snapshot"]
         .as_str()
         .unwrap()
         .parse()

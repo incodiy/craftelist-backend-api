@@ -7,44 +7,55 @@ use craftelist_api::db::rls_tx::with_tenant_tx;
 use craftelist_api::error::AppResult;
 
 use crate::f1_f2::SeedTenantContext;
+use crate::s3_seed_upload::{build_demo_logo_png, build_demo_qris_png, SeedS3Config};
 
 pub const DEMO_GUEST_ORDER_NO: &str = "SEED-WEB-PO-001";
 
-/// Seeds Task 5f (PRD-F-11 / PRD-F-12) Space A storefront demo data idempotently.
+/// Seeds Task 5f (PRD-F-11 / PRD-F-12) Space A storefront demo data idempotently,
+/// uploading real PNG demo media into MinIO (`S3_ENDPOINT`) so URLs return HTTP 200.
 pub async fn run_f6(pool: &PgPool, tctx: &SeedTenantContext, demo_password: &str) -> AppResult<()> {
     let tid = tctx.oven_tenant_id;
     let uid = tctx.owner_id;
     let outlet_id = tctx.out_pusat_id;
     let seed_pw = demo_password.to_owned();
 
-    with_tenant_tx(pool, tid, uid, move |mut tx| async move {
-        // 1. Public logo & static QRIS media records (immutable UUIDs)
-        let logo_id = Uuid::parse_str("01960000-0000-7000-8000-00000000f601").unwrap();
-        let qris_id = Uuid::parse_str("01960000-0000-7000-8000-00000000f602").unwrap();
-        let logo_key = format!("public/{tid}/{logo_id}.png");
-        let qris_key = format!("public/{tid}/{qris_id}.png");
+    let s3 = SeedS3Config::from_env()?;
+    let logo_id = Uuid::parse_str("01960000-0000-7000-8000-00000000f601").unwrap();
+    let qris_id = Uuid::parse_str("01960000-0000-7000-8000-00000000f602").unwrap();
+    let logo_key = format!("public/{tid}/{logo_id}.png");
+    let qris_key = format!("public/{tid}/{qris_id}.png");
 
+    s3.put_public_object(&logo_key, "image/png", &build_demo_logo_png()).await?;
+    s3.put_public_object(&qris_key, "image/png", &build_demo_qris_png()).await?;
+    let logo_url = s3.public_url(&logo_key);
+    let qris_url = s3.public_url(&qris_key);
+    let bucket_name = s3.public_bucket.clone();
+
+    with_tenant_tx(pool, tid, uid, move |mut tx| async move {
+        // 1. Public logo & static QRIS media records (heal any stale placeholder URL idempotently)
         sqlx::query(
             "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type) \
-             VALUES ($1,$2,'TENANT_LOGO'::public_media_kind,'craftelist-public-media',$3,$4,'image/png') \
-             ON CONFLICT (id) DO NOTHING",
+             VALUES ($1,$2,'TENANT_LOGO'::public_media_kind,$3,$4,$5,'image/png') \
+             ON CONFLICT (id) DO UPDATE SET storage_bucket=EXCLUDED.storage_bucket, public_url=EXCLUDED.public_url",
         )
         .bind(logo_id)
         .bind(tid)
+        .bind(&bucket_name)
         .bind(&logo_key)
-        .bind(format!("https://cdn.craftelist.local/{logo_key}"))
+        .bind(&logo_url)
         .execute(&mut *tx)
         .await?;
 
         sqlx::query(
             "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type) \
-             VALUES ($1,$2,'STATIC_QRIS'::public_media_kind,'craftelist-public-media',$3,$4,'image/png') \
-             ON CONFLICT (id) DO NOTHING",
+             VALUES ($1,$2,'STATIC_QRIS'::public_media_kind,$3,$4,$5,'image/png') \
+             ON CONFLICT (id) DO UPDATE SET storage_bucket=EXCLUDED.storage_bucket, public_url=EXCLUDED.public_url",
         )
         .bind(qris_id)
         .bind(tid)
+        .bind(&bucket_name)
         .bind(&qris_key)
-        .bind(format!("https://cdn.craftelist.local/{qris_key}"))
+        .bind(&qris_url)
         .execute(&mut *tx)
         .await?;
 

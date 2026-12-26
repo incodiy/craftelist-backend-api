@@ -199,7 +199,17 @@ pub async fn list_products_filtered_in_tx(
                    AND il.has_negative_conflict=FALSE AND il.qty_remaining > 0 \
                    AND (il.expiry_date IS NULL OR il.expiry_date >= $9::date) \
                )) \
-         ORDER BY p.created_at DESC LIMIT $10 OFFSET $11",
+         ORDER BY \
+           CASE WHEN $8::uuid IS NOT NULL AND EXISTS ( \
+             SELECT 1 FROM product_variants pv \
+             JOIN inventory_lots il ON il.tenant_id=pv.tenant_id \
+               AND il.inventory_item_id=pv.linked_inventory_item_id \
+             WHERE pv.tenant_id=p.tenant_id AND pv.product_id=p.id AND pv.deleted_at IS NULL \
+               AND pv.is_active=TRUE AND il.outlet_id=$8 AND il.deleted_at IS NULL \
+               AND il.has_negative_conflict=FALSE AND il.qty_remaining > 0 \
+               AND (il.expiry_date IS NULL OR il.expiry_date >= $9::date) \
+           ) THEN 0 ELSE 1 END ASC, \
+           p.created_at DESC LIMIT $10 OFFSET $11",
     )
     .bind(tenant_id)
     .bind(q.category_id)

@@ -84,6 +84,7 @@ pub struct PublicVariantDto {
     pub selling_price: String,
     pub po_quota_weight: i32,
     pub prep_time_minutes: i32,
+    pub po_lead_time_hours: i32,
     pub available: bool,
 }
 

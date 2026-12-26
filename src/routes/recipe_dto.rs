@@ -25,6 +25,7 @@ pub(crate) type RecipeRow = (
     Decimal,
     Decimal,
     Decimal,
+    i32,
 );
 
 type RecipeIngRow = (
@@ -68,6 +69,7 @@ pub struct RecipeDto {
     pub risk_pct: String,
     pub profit_low_pct: String,
     pub profit_high_pct: String,
+    pub estimated_prep_minutes: i32,
     pub ingredients: Vec<RecipeIngredientDto>,
 }
 
@@ -84,6 +86,7 @@ pub struct UpsertRecipeRequest {
     pub risk_pct: Option<String>,
     pub profit_low_pct: Option<String>,
     pub profit_high_pct: Option<String>,
+    pub estimated_prep_minutes: Option<i32>,
     pub ingredients: Vec<RecipeIngredientInput>,
 }
 
@@ -109,6 +112,7 @@ pub(crate) fn map_recipe(r: RecipeRow, ingredients: Vec<RecipeIngredientDto>) ->
         risk_pct: r.11.to_string(),
         profit_low_pct: r.12.to_string(),
         profit_high_pct: r.13.to_string(),
+        estimated_prep_minutes: r.14,
         ingredients,
     }
 }

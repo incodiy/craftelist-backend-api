@@ -146,12 +146,24 @@ fn map_dz(r: DzRow) -> DeliveryZoneDto {
 
 pub async fn list_delivery_zones(State(st): State<AppState>, ctx: TenantContext, Query(q): Query<MasterListQuery>) -> AppResult<Json<ApiEnvelope<Vec<DeliveryZoneDto>>>> {
     let (p, pp, off, srch) = pg(&q);
-    let tid = ctx.tenant_id;
+    let (tid, oid, active_only) = (ctx.tenant_id, q.outlet_id, q.active_only.unwrap_or(false));
     let (rows, tot): (Vec<DzRow>, i64) = with_tenant_tx(&st.pg, tid, ctx.user.user_id, move |mut tx| async move {
-        let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM delivery_zones dz WHERE dz.tenant_id=$1 AND dz.deleted_at IS NULL AND ($2::text IS NULL OR dz.name ILIKE $2 ESCAPE '\\')")
-            .bind(tid).bind(&srch).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
-        let rows = sqlx::query_as(&format!("{DZ_SEL} WHERE dz.tenant_id=$1 AND dz.deleted_at IS NULL AND ($2::text IS NULL OR dz.name ILIKE $2 ESCAPE '\\') ORDER BY dz.created_at DESC LIMIT $3 OFFSET $4"))
-            .bind(tid).bind(&srch).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
+        let tot: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM delivery_zones dz \
+             WHERE dz.tenant_id=$1 AND dz.deleted_at IS NULL \
+               AND ($2::text IS NULL OR dz.name ILIKE $2 ESCAPE '\\') \
+               AND ($3::uuid IS NULL OR dz.outlet_id=$3) \
+               AND ($4::boolean = FALSE OR dz.is_active=TRUE)",
+        )
+        .bind(tid).bind(&srch).bind(oid).bind(active_only).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
+        let rows = sqlx::query_as(&format!(
+            "{DZ_SEL} WHERE dz.tenant_id=$1 AND dz.deleted_at IS NULL \
+               AND ($2::text IS NULL OR dz.name ILIKE $2 ESCAPE '\\') \
+               AND ($3::uuid IS NULL OR dz.outlet_id=$3) \
+               AND ($4::boolean = FALSE OR dz.is_active=TRUE) \
+             ORDER BY dz.created_at DESC LIMIT $5 OFFSET $6"
+        ))
+        .bind(tid).bind(&srch).bind(oid).bind(active_only).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(rows.into_iter().map(map_dz).collect(), page_meta(p, pp, tot), "Daftar zona kirim")))

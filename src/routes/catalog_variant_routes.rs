@@ -38,6 +38,7 @@ pub(crate) type VariantRow = (
     Decimal,
     Option<Decimal>,
     i32,
+    i32,
     bool,
 );
 
@@ -54,6 +55,7 @@ pub struct ProductVariantDto {
     pub selling_price: String,
     pub weight_gram: Option<String>,
     pub prep_time_minutes: i32,
+    pub po_lead_time_hours: i32,
     pub is_active: bool,
     pub live_hpp_murni_low: Option<String>,
     pub is_margin_eroded: bool,
@@ -73,6 +75,7 @@ pub struct CreateProductVariantRequest {
     pub selling_price: String,
     pub weight_gram: Option<String>,
     pub prep_time_minutes: Option<i32>,
+    pub po_lead_time_hours: Option<i32>,
     pub is_active: Option<bool>,
 }
 
@@ -87,6 +90,7 @@ pub struct UpdateProductVariantRequest {
     pub selling_price: Option<String>,
     pub weight_gram: Option<String>,
     pub prep_time_minutes: Option<i32>,
+    pub po_lead_time_hours: Option<i32>,
     pub is_active: Option<bool>,
 }
 
@@ -95,6 +99,16 @@ fn validate_prep_time(raw: i32) -> AppResult<i32> {
         return Err(AppError::validation(
             "prep_time_minutes",
             "Estimasi waktu saji harus antara 0 hingga 1440 menit",
+        ));
+    }
+    Ok(raw)
+}
+
+fn validate_po_lead_time(raw: i32) -> AppResult<i32> {
+    if !(0..=720).contains(&raw) {
+        return Err(AppError::validation(
+            "po_lead_time_hours",
+            "Lead time Pre-Order harus antara 0 hingga 720 jam",
         ));
     }
     Ok(raw)
@@ -154,7 +168,8 @@ async fn map_variant_with_recipe(
         selling_price: r.8.to_string(),
         weight_gram: r.9.map(|v| v.to_string()),
         prep_time_minutes: r.10,
-        is_active: r.11,
+        po_lead_time_hours: r.11,
+        is_active: r.12,
         live_hpp_murni_low: live_hpp,
         is_margin_eroded: eroded,
         available_qty: None,
@@ -195,7 +210,7 @@ pub(crate) async fn fetch_variants_for_product(
     let rows: Vec<VariantRow> = sqlx::query_as(
         "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                 product_fulfillment_mode::text, po_quota_weight, selling_price, \
-                weight_gram, prep_time_minutes, is_active \
+                weight_gram, prep_time_minutes, po_lead_time_hours, is_active \
          FROM product_variants \
          WHERE tenant_id=$1 AND product_id=$2 AND deleted_at IS NULL \
          ORDER BY created_at ASC",
@@ -272,6 +287,7 @@ pub async fn create_variant(
     let price = parse_non_neg_dec("selling_price", &req.selling_price)?;
     let w_gram = parse_opt_dec("weight_gram", req.weight_gram.as_deref())?;
     let prep_time = validate_prep_time(req.prep_time_minutes.unwrap_or(0))?;
+    let po_lead = validate_po_lead_time(req.po_lead_time_hours.unwrap_or(0))?;
     let barcode = norm_opt_str(req.barcode);
     let is_active = req.is_active.unwrap_or(true);
     let id = Uuid::now_v7();
@@ -291,15 +307,15 @@ pub async fn create_variant(
                 "INSERT INTO product_variants \
                     (id, tenant_id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                      product_fulfillment_mode, po_quota_weight, selling_price, weight_gram, \
-                     prep_time_minutes, is_active) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::product_fulfillment_mode,$9,$10,$11,$12,$13) \
+                     prep_time_minutes, po_lead_time_hours, is_active) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::product_fulfillment_mode,$9,$10,$11,$12,$13,$14) \
                  RETURNING id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                            product_fulfillment_mode::text, po_quota_weight, selling_price, \
-                           weight_gram, prep_time_minutes, is_active",
+                           weight_gram, prep_time_minutes, po_lead_time_hours, is_active",
             )
             .bind(id).bind(ctx.tenant_id).bind(product_id).bind(&sku).bind(&name).bind(barcode)
             .bind(req.linked_inventory_item_id).bind(&mode).bind(weight).bind(price).bind(w_gram)
-            .bind(prep_time).bind(is_active)
+            .bind(prep_time).bind(po_lead).bind(is_active)
             .fetch_one(&mut *tx).await.map_err(map_db_err)?;
             insert_catalog_audit(
                 &mut tx, ctx.tenant_id, ctx.user.user_id,
@@ -329,6 +345,7 @@ pub async fn update_variant(
     let next_price = match req.selling_price.as_deref() { Some(s) if !s.trim().is_empty() => Some(parse_non_neg_dec("selling_price", s)?), _ => None };
     let next_wgram = match req.weight_gram.as_deref() { Some(s) if !s.trim().is_empty() => parse_opt_dec("weight_gram", Some(s))?, _ => None };
     let next_prep = match req.prep_time_minutes { Some(m) => Some(validate_prep_time(m)?), None => None };
+    let next_po_lead = match req.po_lead_time_hours { Some(h) => Some(validate_po_lead_time(h)?), None => None };
 
     let dto = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
@@ -336,7 +353,7 @@ pub async fn update_variant(
             let ex: Option<VariantRow> = sqlx::query_as(
                 "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                         product_fulfillment_mode::text, po_quota_weight, selling_price, \
-                        weight_gram, prep_time_minutes, is_active \
+                        weight_gram, prep_time_minutes, po_lead_time_hours, is_active \
                  FROM product_variants \
                  WHERE id=$1 AND product_id=$2 AND tenant_id=$3 AND deleted_at IS NULL",
             )
@@ -356,22 +373,23 @@ pub async fn update_variant(
             let price = next_price.unwrap_or(cur.8);
             let w_gram = next_wgram.or(cur.9);
             let prep_time = next_prep.unwrap_or(cur.10);
-            let is_active = req.is_active.unwrap_or(cur.11);
+            let po_lead = next_po_lead.unwrap_or(cur.11);
+            let is_active = req.is_active.unwrap_or(cur.12);
 
             let row: VariantRow = sqlx::query_as(
                 "UPDATE product_variants \
                  SET sku_code=$4, name=$5, barcode=$6, linked_inventory_item_id=$7, \
                      product_fulfillment_mode=$8::product_fulfillment_mode, po_quota_weight=$9, \
-                     selling_price=$10, weight_gram=$11, prep_time_minutes=$12, is_active=$13, \
-                     updated_at=NOW() \
+                     selling_price=$10, weight_gram=$11, prep_time_minutes=$12, \
+                     po_lead_time_hours=$13, is_active=$14, updated_at=NOW() \
                  WHERE id=$1 AND product_id=$2 AND tenant_id=$3 AND deleted_at IS NULL \
                  RETURNING id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                            product_fulfillment_mode::text, po_quota_weight, selling_price, \
-                           weight_gram, prep_time_minutes, is_active",
+                           weight_gram, prep_time_minutes, po_lead_time_hours, is_active",
             )
             .bind(variant_id).bind(product_id).bind(ctx.tenant_id)
             .bind(&sku).bind(&name).bind(barcode).bind(inv_id).bind(&mode)
-            .bind(weight).bind(price).bind(w_gram).bind(prep_time).bind(is_active)
+            .bind(weight).bind(price).bind(w_gram).bind(prep_time).bind(po_lead).bind(is_active)
             .fetch_one(&mut *tx).await.map_err(map_db_err)?;
             insert_catalog_audit(
                 &mut tx, ctx.tenant_id, ctx.user.user_id,

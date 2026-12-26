@@ -27,6 +27,8 @@ pub struct OrderHeaderRow {
     pub fulfillment_type: String,
     pub status: String,
     pub pickup_date: Option<NaiveDate>,
+    pub production_start_date: Option<NaiveDate>,
+    pub serving_at: Option<DateTime<Utc>>,
     pub reservation_expires_at: Option<DateTime<Utc>>,
     pub subtotal_amount: Decimal,
     pub discount_amount: Decimal,
@@ -43,6 +45,13 @@ pub struct OrderHeaderRow {
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
     pub delivery_address: Option<String>,
+    pub courier_id: Option<Uuid>,
+    pub courier_name: Option<String>,
+    pub courier_kind: Option<String>,
+    pub delivery_driver_name: Option<String>,
+    pub delivery_driver_phone: Option<String>,
+    pub delivery_tracking_ref: Option<String>,
+    pub delivery_status: String,
     pub void_reason_kind: Option<String>,
     pub offline_stock_conflict: bool,
     pub notes: Option<String>,
@@ -61,9 +70,8 @@ pub fn map_order_header(r: OrderHeaderRow, include_cost: bool) -> OrderDto {
         channel: r.channel,
         order_type: r.order_type,
         fulfillment_type: r.fulfillment_type,
-        status: r.status,
-        pickup_date: r.pickup_date,
-        reservation_expires_at: r.reservation_expires_at,
+        status: r.status, pickup_date: r.pickup_date, production_start_date: r.production_start_date,
+        serving_at: r.serving_at, reservation_expires_at: r.reservation_expires_at,
         subtotal_amount: round_scale4(r.subtotal_amount).to_string(),
         discount_amount: round_scale4(r.discount_amount).to_string(),
         tax_amount: round_scale4(r.tax_amount).to_string(),
@@ -73,22 +81,17 @@ pub fn map_order_header(r: OrderHeaderRow, include_cost: bool) -> OrderDto {
         paid_amount: round_scale4(r.paid_amount).to_string(),
         balance_due: round_scale4(balance).to_string(),
         deposit_liability_amount: round_scale4(r.deposit_liability_amount).to_string(),
-        total_direct_cogs_snapshot: include_cost
-            .then(|| round_scale4(r.total_direct_cogs_snapshot).to_string()),
-        queue_prefix: r.queue_prefix,
-        queue_no: r.queue_no,
-        queue_label,
+        total_direct_cogs_snapshot: include_cost.then(|| round_scale4(r.total_direct_cogs_snapshot).to_string()),
+        queue_prefix: r.queue_prefix, queue_no: r.queue_no, queue_label,
         estimated_ready_at: r.estimated_ready_at,
-        customer_name: r.customer_name,
-        customer_phone: r.customer_phone,
-        delivery_address: r.delivery_address,
-        void_reason_kind: r.void_reason_kind,
-        offline_stock_conflict: r.offline_stock_conflict,
-        notes: r.notes,
-        completed_at: r.completed_at,
-        created_at: r.created_at,
-        items: Vec::new(),
-        payments: Vec::new(),
+        customer_name: r.customer_name, customer_phone: r.customer_phone,
+        delivery_address: r.delivery_address, courier_id: r.courier_id,
+        courier_name: r.courier_name, courier_kind: r.courier_kind,
+        delivery_driver_name: r.delivery_driver_name, delivery_driver_phone: r.delivery_driver_phone,
+        delivery_tracking_ref: r.delivery_tracking_ref, delivery_status: r.delivery_status,
+        void_reason_kind: r.void_reason_kind, offline_stock_conflict: r.offline_stock_conflict,
+        notes: r.notes, completed_at: r.completed_at, created_at: r.created_at,
+        items: Vec::new(), payments: Vec::new(),
     }
 }
 
@@ -232,23 +235,22 @@ pub async fn load_order_detail_in_tx(
     let row: Option<OrderHeaderRow> = sqlx::query_as(
         "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
                 o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
-                o.status::text AS status, o.pickup_date, o.reservation_expires_at, \
+                o.status::text AS status, o.pickup_date, o.production_start_date, o.serving_at, o.reservation_expires_at, \
                 o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                 o.total_amount, o.paid_amount, o.deposit_liability_amount, \
                 o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
-                tc.display_name AS customer_name, \
-                tc.phone AS customer_phone, o.delivery_address, \
+                tc.display_name AS customer_name, tc.phone AS customer_phone, o.delivery_address, \
+                o.courier_id, c.name AS courier_name, c.courier_kind::text AS courier_kind, \
+                o.delivery_driver_name, o.delivery_driver_phone, o.delivery_tracking_ref, \
+                o.delivery_status::text AS delivery_status, \
                 o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
                 o.completed_at, o.created_at \
          FROM orders o \
          LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
+         LEFT JOIN couriers c ON c.id = o.courier_id AND c.tenant_id = o.tenant_id \
          WHERE o.id=$1 AND o.tenant_id=$2",
     )
-    .bind(order_id)
-    .bind(tenant_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(order_id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_db_err)?;
 
     let Some(header) = row else {
         return Err(AppError::NotFound("Pesanan tidak ditemukan".to_owned()));
@@ -419,31 +421,11 @@ pub async fn release_po_quota_in_tx(
         return Ok(());
     }
     if was_confirmed {
-        sqlx::query(
-            "UPDATE po_daily_quotas \
-             SET quota_confirmed = GREATEST(quota_confirmed - $4, 0), updated_at = NOW() \
-             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
-        )
-        .bind(tenant_id)
-        .bind(outlet_id)
-        .bind(target_date)
-        .bind(w)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
+        sqlx::query("UPDATE po_daily_quotas SET quota_confirmed = GREATEST(quota_confirmed - $4, 0), updated_at = NOW() WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3")
+            .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w).execute(&mut **tx).await.map_err(map_db_err)?;
     } else {
-        sqlx::query(
-            "UPDATE po_daily_quotas \
-             SET quota_reserved = GREATEST(quota_reserved - $4, 0), updated_at = NOW() \
-             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
-        )
-        .bind(tenant_id)
-        .bind(outlet_id)
-        .bind(target_date)
-        .bind(w)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
+        sqlx::query("UPDATE po_daily_quotas SET quota_reserved = GREATEST(quota_reserved - $4, 0), updated_at = NOW() WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3")
+            .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w).execute(&mut **tx).await.map_err(map_db_err)?;
     }
     Ok(())
 }
@@ -486,10 +468,10 @@ pub fn validate_create_order_input(
             "Pesanan wajib memiliki minimal 1 item",
         ));
     }
-    if order_type == "PRE_ORDER" && req.pickup_date.is_none() {
+    if order_type == "PRE_ORDER" && req.pickup_date.is_none() && req.serving_at.is_none() {
         return Err(AppError::validation(
             "pickup_date",
-            "pickup_date wajib diisi untuk PRE_ORDER",
+            "pickup_date atau serving_at wajib diisi untuk PRE_ORDER",
         ));
     }
     Ok((channel, order_type, fulfillment))

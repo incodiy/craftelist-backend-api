@@ -23,6 +23,7 @@ pub mod master_validation;
 pub mod member_service;
 pub mod notification_service;
 pub mod opname_service;
+pub mod order_delivery_service;
 pub mod order_lines_service;
 pub mod order_payment_service;
 pub mod order_service;

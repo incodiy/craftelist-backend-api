@@ -25,7 +25,17 @@ use crate::AppState;
 
 const RECIPE_COLS: &str = "id, output_inventory_item_id, name, version, is_active, \
     base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-    ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct";
+    ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes";
+
+fn validate_recipe_prep(raw: i32) -> AppResult<i32> {
+    if !(0..=10080).contains(&raw) {
+        return Err(AppError::validation(
+            "estimated_prep_minutes",
+            "Estimasi waktu produksi batch harus antara 0 hingga 10080 menit",
+        ));
+    }
+    Ok(raw)
+}
 
 struct ParsedOverhead {
     mult: Decimal,
@@ -136,12 +146,13 @@ pub async fn create_recipe(
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let name = non_empty("name", &req.name)?;
     let n = parse_recipe_nums(&req, None)?;
+    let est_prep = validate_recipe_prep(req.estimated_prep_minutes.unwrap_or(0))?;
     let id = Uuid::now_v7();
     let sql = format!(
         "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, is_active, \
          base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
-         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {RECIPE_COLS}"
+         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes) \
+         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {RECIPE_COLS}"
     );
     let dto: RecipeDto = with_tenant_tx(
         &st.pg,
@@ -182,6 +193,7 @@ pub async fn create_recipe(
                 .bind(n.risk)
                 .bind(n.p_lo)
                 .bind(n.p_hi)
+                .bind(est_prep)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -205,10 +217,15 @@ pub async fn update_recipe(
 ) -> AppResult<Json<ApiEnvelope<RecipeDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let name = non_empty("name", &req.name)?;
+    let req_prep = match req.estimated_prep_minutes {
+        Some(m) => Some(validate_recipe_prep(m)?),
+        None => None,
+    };
     let sql = format!(
         "UPDATE recipes SET output_inventory_item_id=$3, name=$4, base_recipe_multiplier=$5, \
          expected_yield_qty=$6, labor_low_pct=$7, labor_high_pct=$8, ops_low_pct=$9, \
-         ops_high_pct=$10, risk_pct=$11, profit_low_pct=$12, profit_high_pct=$13, updated_at=NOW() \
+         ops_high_pct=$10, risk_pct=$11, profit_low_pct=$12, profit_high_pct=$13, \
+         estimated_prep_minutes=COALESCE($14, estimated_prep_minutes), updated_at=NOW() \
          WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING {RECIPE_COLS}"
     );
     let dto: Option<RecipeDto> = with_tenant_tx(
@@ -273,6 +290,7 @@ pub async fn update_recipe(
                 .bind(n.risk)
                 .bind(n.p_lo)
                 .bind(n.p_hi)
+                .bind(req_prep)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -350,8 +368,8 @@ pub async fn clone_recipe(
     let ins_sql = format!(
         "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, is_active, \
          base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
-         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {RECIPE_COLS}"
+         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes) \
+         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {RECIPE_COLS}"
     );
     let dto: RecipeDto = with_tenant_tx(
         &st.pg,
@@ -416,6 +434,7 @@ pub async fn clone_recipe(
                 .bind(s.11)
                 .bind(s.12)
                 .bind(s.13)
+                .bind(s.14)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;

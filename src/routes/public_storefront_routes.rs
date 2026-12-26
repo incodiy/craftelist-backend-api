@@ -233,9 +233,9 @@ pub async fn list_public_products(
 
         let mut out = Vec::with_capacity(prods.len());
         for p in prods {
-            type VarRow = (Uuid, String, String, Decimal, i32, i32, bool);
+            type VarRow = (Uuid, String, String, Decimal, i32, i32, i32, bool);
             let vars: Vec<VarRow> = sqlx::query_as(
-                "SELECT id, name, sku_code, selling_price, po_quota_weight, prep_time_minutes, is_active \
+                "SELECT id, name, sku_code, selling_price, po_quota_weight, prep_time_minutes, po_lead_time_hours, is_active \
                  FROM product_variants \
                  WHERE tenant_id=$1 AND product_id=$2 AND is_active=TRUE AND deleted_at IS NULL \
                  ORDER BY created_at ASC",
@@ -310,7 +310,8 @@ pub async fn list_public_products(
                         selling_price: round_scale4(v.3).to_string(),
                         po_quota_weight: v.4,
                         prep_time_minutes: v.5,
-                        available: v.6,
+                        po_lead_time_hours: v.6,
+                        available: v.7,
                     })
                     .collect(),
             });

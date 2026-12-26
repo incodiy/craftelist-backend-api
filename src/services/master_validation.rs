@@ -10,7 +10,17 @@ pub struct MasterListQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
     pub search: Option<String>,
+    pub outlet_id: Option<Uuid>,
+    pub active_only: Option<bool>,
 }
+
+pub const COURIER_KINDS: &[&str] = &["INTERNAL", "INSTANT_APP", "EXPEDITION"];
+pub const DELIVERY_STATUSES: &[&str] = &[
+    "NOT_REQUIRED",
+    "PENDING_DISPATCH",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+];
 
 pub const CATEGORY_SCOPES: &[&str] = &["INVENTORY", "PRODUCT", "BOTH"];
 pub const UNIT_DIMENSIONS: &[&str] = &["MASS", "VOLUME", "COUNT"];

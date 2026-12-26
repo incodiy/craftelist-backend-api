@@ -1050,6 +1050,43 @@ paths:
       operationId: deleteDeliveryZone
       parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /masters/couriers:
+    get:
+      tags: [Dynamic Masters]
+      summary: Daftar kurir & layanan pengiriman per tenant/outlet
+      operationId: listCouriers
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: active_only, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CourierListEnvelope' } } } }
+    post:
+      tags: [Dynamic Masters]
+      summary: Menambahkan kurir & layanan pengiriman baru
+      operationId: createCourier
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateCourierRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CourierEnvelope' } } } }
+  /masters/couriers/{id}:
+    patch:
+      tags: [Dynamic Masters]
+      summary: Memperbarui kurir & layanan pengiriman (anti-silent-reset)
+      operationId: updateCourier
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateCourierRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CourierEnvelope' } } } }
+    delete:
+      tags: [Dynamic Masters]
+      summary: Soft-delete kurir (409 bila masih terikat pesanan aktif)
+      operationId: deleteCourier
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
+        '409': { $ref: '#/components/responses/ConflictError' }
   /settings/payment-gateway:
     get:
       tags: [Dynamic Masters]
@@ -1931,6 +1968,16 @@ paths:
       operationId: transitionOrderStatus
       parameters: [{ $ref: '#/components/parameters/OrderIdPath' }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TransitionOrderStatusRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderEnvelope' } } } }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /orders/{order_id}/delivery:
+    patch:
+      tags: [Orders, PO & Payments]
+      summary: Memperbarui kurir, driver, resi, status pengiriman, dan jadwal produksi/serving PO
+      operationId: updateOrderDelivery
+      parameters: [{ $ref: '#/components/parameters/OrderIdPath' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateOrderDeliveryRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderEnvelope' } } } }
         '409': { $ref: '#/components/responses/ConflictError' }
@@ -2828,6 +2875,44 @@ components:
 
     DeliveryZoneRequest: { type: object, required: [outlet_id, name, flat_fee], properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, max_distance_km: { $ref: '#/components/schemas/DecimalString' }, flat_fee: { $ref: '#/components/schemas/DecimalString' }, is_active: { type: boolean } } }
     DeliveryZoneDto: { allOf: [{ $ref: '#/components/schemas/DeliveryZoneRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid }, outlet_name: { type: string, nullable: true } } }] }
+    CreateCourierRequest:
+      type: object
+      required: [code, name, courier_kind]
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        code: { type: string }
+        name: { type: string }
+        courier_kind: { type: string, enum: [INTERNAL, INSTANT_APP, EXPEDITION] }
+        default_fee: { $ref: '#/components/schemas/DecimalString' }
+        estimated_minutes: { type: integer, minimum: 0 }
+        contact_name: { type: string, nullable: true }
+        contact_phone: { type: string, nullable: true }
+        vehicle_info: { type: string, nullable: true }
+        is_active: { type: boolean }
+    UpdateCourierRequest:
+      type: object
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        clear_outlet: { type: boolean }
+        code: { type: string }
+        name: { type: string }
+        courier_kind: { type: string, enum: [INTERNAL, INSTANT_APP, EXPEDITION] }
+        default_fee: { $ref: '#/components/schemas/DecimalString' }
+        estimated_minutes: { type: integer, minimum: 0 }
+        contact_name: { type: string, nullable: true }
+        contact_phone: { type: string, nullable: true }
+        vehicle_info: { type: string, nullable: true }
+        is_active: { type: boolean }
+    CourierDto:
+      allOf:
+        - { $ref: '#/components/schemas/CreateCourierRequest' }
+        - type: object
+          required: [id, default_fee, estimated_minutes, is_active]
+          properties:
+            id: { type: string, format: uuid }
+            outlet_name: { type: string, nullable: true }
+    CourierEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CourierDto' } } }
+    CourierListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CourierDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     DeliveryZoneEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/DeliveryZoneDto' } } }
     DeliveryZoneListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/DeliveryZoneDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -2903,15 +2988,17 @@ components:
         selling_price: { $ref: '#/components/schemas/DecimalString' }
         weight_gram: { $ref: '#/components/schemas/DecimalString' }
         prep_time_minutes: { type: integer, minimum: 0, maximum: 1440 }
+        po_lead_time_hours: { type: integer, minimum: 0, maximum: 720 }
         is_active: { type: boolean }
     ProductVariantDto:
       allOf:
         - $ref: '#/components/schemas/ProductVariantRequest'
         - type: object
-          required: [id, prep_time_minutes, is_margin_eroded, has_expiring_soon]
+          required: [id, prep_time_minutes, po_lead_time_hours, is_margin_eroded, has_expiring_soon]
           properties:
             id: { type: string, format: uuid }
             prep_time_minutes: { type: integer, minimum: 0 }
+            po_lead_time_hours: { type: integer, minimum: 0 }
             live_hpp_murni_low: { $ref: '#/components/schemas/DecimalString', nullable: true }
             is_margin_eroded: { type: boolean }
             available_qty: { $ref: '#/components/schemas/DecimalString', nullable: true }
@@ -2956,8 +3043,9 @@ components:
         risk_pct: { $ref: '#/components/schemas/DecimalString' }
         profit_low_pct: { $ref: '#/components/schemas/DecimalString' }
         profit_high_pct: { $ref: '#/components/schemas/DecimalString' }
+        estimated_prep_minutes: { type: integer, minimum: 0, maximum: 10080 }
         ingredients: { type: array, items: { $ref: '#/components/schemas/RecipeIngredientInput' } }
-    RecipeDto: { allOf: [{ $ref: '#/components/schemas/RecipeRequest' }, { type: object, required: [id, version, is_active], properties: { id: { type: string, format: uuid }, version: { type: integer }, is_active: { type: boolean } } }] }
+    RecipeDto: { allOf: [{ $ref: '#/components/schemas/RecipeRequest' }, { type: object, required: [id, version, is_active, estimated_prep_minutes], properties: { id: { type: string, format: uuid }, version: { type: integer }, is_active: { type: boolean }, estimated_prep_minutes: { type: integer, minimum: 0 } } }] }
     RecipeEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecipeDto' } } }
     RecipeListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/RecipeDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     CloneRecipeRequest: { type: object, required: [new_name, target_output_inventory_item_id], properties: { new_name: { type: string }, target_output_inventory_item_id: { type: string, format: uuid } } }
@@ -3832,17 +3920,23 @@ components:
         cashier_shift_id: { type: string, format: uuid }
         customer_id: { type: string, format: uuid }
         delivery_zone_id: { type: string, format: uuid }
+        courier_id: { type: string, format: uuid }
+        delivery_driver_name: { type: string }
+        delivery_driver_phone: { type: string }
+        delivery_tracking_ref: { type: string }
         channel: { type: string, enum: [WEB_POS, DESKTOP_POS, MOBILE_POS, STOREFRONT_WEB, CUSTOMER_APP] }
         order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
         fulfillment_type: { type: string, enum: [PICKUP, DELIVERY] }
         pickup_date: { type: string, format: date }
+        production_start_date: { type: string, format: date }
+        serving_at: { type: string, format: date-time }
         delivery_address: { type: string }
         notes: { type: string }
         promo_code: { type: string }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     OrderDto:
       type: object
-      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, offline_stock_conflict, created_at]
+      required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, delivery_status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, offline_stock_conflict, created_at]
       properties:
         id: { type: string, format: uuid }
         order_no: { type: string }
@@ -3853,6 +3947,8 @@ components:
         fulfillment_type: { type: string, enum: [PICKUP, DELIVERY] }
         status: { type: string, enum: [PENDING_PAYMENT, AWAITING_VERIFICATION, CONFIRMED, IN_PRODUCTION, READY, COMPLETED, EXPIRED, VOIDED, REFUNDED] }
         pickup_date: { type: string, format: date, nullable: true }
+        production_start_date: { type: string, format: date, nullable: true }
+        serving_at: { type: string, format: date-time, nullable: true }
         reservation_expires_at: { type: string, format: date-time, nullable: true }
         subtotal_amount: { $ref: '#/components/schemas/DecimalString' }
         discount_amount: { $ref: '#/components/schemas/DecimalString' }
@@ -3871,6 +3967,13 @@ components:
         customer_name: { type: string, nullable: true }
         customer_phone: { type: string, nullable: true }
         delivery_address: { type: string, nullable: true }
+        courier_id: { type: string, format: uuid, nullable: true }
+        courier_name: { type: string, nullable: true }
+        courier_kind: { type: string, enum: [INTERNAL, INSTANT_APP, EXPEDITION], nullable: true }
+        delivery_driver_name: { type: string, nullable: true }
+        delivery_driver_phone: { type: string, nullable: true }
+        delivery_tracking_ref: { type: string, nullable: true }
+        delivery_status: { type: string, enum: [NOT_REQUIRED, PENDING_DISPATCH, OUT_FOR_DELIVERY, DELIVERED] }
         void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO], nullable: true }
         offline_stock_conflict: { type: boolean }
         notes: { type: string, nullable: true }
@@ -3886,6 +3989,18 @@ components:
     VerifyPaymentRequest: { type: object, required: [decision], properties: { decision: { type: string, enum: [APPROVE, REJECT] }, notes: { type: string } } }
     TransitionOrderStatusRequest: { type: object, required: [target_status], properties: { target_status: { type: string, enum: [CONFIRMED, IN_PRODUCTION, READY, COMPLETED] } } }
     VoidOrRefundOrderRequest: { type: object, required: [action, void_reason_kind, reason], properties: { action: { type: string, enum: [VOID, REFUND, DP_FORFEIT] }, void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO] }, refund_amount: { $ref: '#/components/schemas/DecimalString' }, reason: { type: string } } }
+    UpdateOrderDeliveryRequest:
+      type: object
+      properties:
+        courier_id: { type: string, format: uuid, nullable: true }
+        clear_courier: { type: boolean }
+        delivery_driver_name: { type: string, nullable: true }
+        delivery_driver_phone: { type: string, nullable: true }
+        delivery_tracking_ref: { type: string, nullable: true }
+        delivery_status: { type: string, enum: [NOT_REQUIRED, PENDING_DISPATCH, OUT_FOR_DELIVERY, DELIVERED] }
+        production_start_date: { type: string, format: date, nullable: true }
+        clear_production_start_date: { type: boolean }
+        serving_at: { type: string, format: date-time, nullable: true }
 
     CreateCashLedgerRequest: { type: object, required: [allocation, direction, entry_kind, amount, occurred_at], properties: { outlet_id: { type: string, format: uuid }, expense_category_id: { type: string, format: uuid }, allocation: { type: string, enum: [BISNIS, PRIBADI] }, direction: { type: string, enum: [IN, OUT] }, entry_kind: { type: string, enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT] }, amount: { $ref: '#/components/schemas/DecimalString' }, occurred_at: { type: string, format: date-time }, notes: { type: string } } }
     CashLedgerEntryDto: { allOf: [{ $ref: '#/components/schemas/CreateCashLedgerRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
