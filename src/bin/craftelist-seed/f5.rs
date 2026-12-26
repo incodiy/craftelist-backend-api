@@ -52,6 +52,34 @@ async fn ensure_order(
             .execute(&mut **tx)
             .await?;
         }
+        // Idempotently heal stale SEED-% COGS snapshots against linked inventory reference cost.
+        if s.status != "PENDING_PAYMENT" && s.order_no.starts_with("SEED-") {
+            sqlx::query(
+                "UPDATE order_items oi \
+                 SET unit_direct_cogs_snapshot = ROUND(COALESCE(ii.reference_unit_cost, 0), 4) \
+                 FROM product_variants pv \
+                 LEFT JOIN inventory_items ii ON ii.id = pv.linked_inventory_item_id AND ii.tenant_id = pv.tenant_id \
+                 WHERE oi.tenant_id=$1 AND oi.order_id=$2 \
+                   AND pv.id = oi.product_variant_id AND pv.tenant_id = oi.tenant_id \
+                   AND oi.unit_direct_cogs_snapshot IS DISTINCT FROM ROUND(COALESCE(ii.reference_unit_cost, 0), 4)",
+            )
+            .bind(tctx.oven_tenant_id)
+            .bind(oid)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query(
+                "UPDATE orders o \
+                 SET total_direct_cogs_snapshot = COALESCE(( \
+                     SELECT ROUND(SUM(oi.qty * oi.unit_direct_cogs_snapshot), 4) \
+                     FROM order_items oi WHERE oi.tenant_id=o.tenant_id AND oi.order_id=o.id \
+                 ), 0) \
+                 WHERE o.tenant_id=$1 AND o.id=$2",
+            )
+            .bind(tctx.oven_tenant_id)
+            .bind(oid)
+            .execute(&mut **tx)
+            .await?;
+        }
         return Ok(());
     }
 

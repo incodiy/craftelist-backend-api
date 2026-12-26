@@ -57,7 +57,21 @@ use crate::services::auth_service::{
 };
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
 use crate::services::capex_service::{CapexAssetDto, CreateCapexRequest, UpdateCapexRequest};
-use crate::services::cockpit_service::{OutletCockpitSummaryDto, OwnerCockpitDto, TopSkuProfitDto};
+use crate::services::cockpit_analytics_types::{
+    CashOutSegmentDto, ChannelMixItemDto, CockpitPeriodDto, LastCompletedOrderHintDto,
+    LotHealthSegmentDto, NextPayableDueDto, PaymentMethodMixItemDto, PoPipelineStageDto,
+    ProductionSummaryDto, RevenueSeriesPointDto,
+};
+use crate::services::cockpit_drilldown_service::{
+    CockpitDrilldownDto, DrilldownCashRowDto, DrilldownOrderRowDto, DrilldownPaymentRowDto,
+};
+use crate::services::cockpit_service::{
+    CockpitAlertsSummaryDto, OutletCockpitSummaryDto, OwnerCockpitDto, TopSkuProfitDto,
+};
+use crate::services::operational_pulse_service::{
+    OperationalPulseDto, PulseAlertItemDto, PulsePickupItemDto, PulseProductionItemDto,
+    PulseShiftDto, PulseStatusCountDto,
+};
 use crate::services::customer_hybrid_service::{
     CustomerOrderSummaryDto, CustomerSavedTenantDto, DirectoryOutletDto, SaveCustomerTenantRequest,
 };
@@ -243,9 +257,30 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         CapexAssetDto,
         CreateCapexRequest,
         UpdateCapexRequest,
+        CockpitPeriodDto,
+        RevenueSeriesPointDto,
+        CashOutSegmentDto,
+        ChannelMixItemDto,
+        PaymentMethodMixItemDto,
+        PoPipelineStageDto,
+        LotHealthSegmentDto,
+        NextPayableDueDto,
+        ProductionSummaryDto,
+        LastCompletedOrderHintDto,
+        CockpitAlertsSummaryDto,
         OutletCockpitSummaryDto,
         TopSkuProfitDto,
         OwnerCockpitDto,
+        DrilldownOrderRowDto,
+        DrilldownCashRowDto,
+        DrilldownPaymentRowDto,
+        CockpitDrilldownDto,
+        PulseShiftDto,
+        PulseStatusCountDto,
+        PulsePickupItemDto,
+        PulseProductionItemDto,
+        PulseAlertItemDto,
+        OperationalPulseDto,
         PromotionDto,
         PublicPromotionDto,
         CreatePromotionRequest,

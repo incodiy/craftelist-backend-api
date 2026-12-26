@@ -1878,12 +1878,47 @@ paths:
   /finance/owner-cockpit:
     get:
       tags: [Finance & Analytics]
-      summary: Ringkasan eksekutif Owner lintas outlet (Wave 1.5 PRD-F-21, eksklusif ROLE_OWNER)
+      summary: Ringkasan eksekutif Owner lintas outlet dengan periode dinamis & cross-filter (Wave 1.5 PRD-F-21, eksklusif ROLE_OWNER)
       operationId: getOwnerCockpit
       parameters:
         - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: preset, in: query, schema: { type: string, enum: [today, 7d, 30d, month, 3m, 6m, 9m, 1y, custom] } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: channel, in: query, schema: { type: string, enum: [WEB_POS, STOREFRONT_WEB, DESKTOP_POS, MOBILE_POS] } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OwnerCockpitEnvelope' } } } }
+        '403': { description: Khusus OWNER }
+        '422': { description: Rentang tanggal atau parameter tidak valid }
+  /finance/owner-cockpit/drilldown:
+    get:
+      tags: [Finance & Analytics]
+      summary: Rincian transaksi, kas, atau pembayaran tersinkron filter aktif Cockpit (eksklusif ROLE_OWNER)
+      operationId: getOwnerCockpitDrilldown
+      parameters:
+        - { name: mode, in: query, schema: { type: string, enum: [orders, cash_ledger, payments] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: preset, in: query, schema: { type: string } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: channel, in: query, schema: { type: string } }
+        - { name: payment_method_id, in: query, schema: { type: string, format: uuid } }
+        - { name: order_status, in: query, schema: { type: string } }
+        - { name: entry_kind, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CockpitDrilldownEnvelope' } } } }
+        '403': { description: Khusus OWNER }
+  /workspace/operational-pulse:
+    get:
+      tags: [Finance & Analytics]
+      summary: Ringkasan operasional non-sensitif untuk seluruh staf (tanpa kas PRIBADI, P&L, HPP, atau MARGIN_EROSION)
+      operationId: getOperationalPulse
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OperationalPulseEnvelope' } } } }
   /finance/capex:
     get:
       tags: [Finance & Analytics]
@@ -3684,9 +3719,106 @@ components:
             net_business_profit: { $ref: '#/components/schemas/DecimalString' }
             personal_cash_out: { $ref: '#/components/schemas/DecimalString' }
             po_deposit_liability_balance: { $ref: '#/components/schemas/DecimalString' }
+    CockpitPeriodDto:
+      type: object
+      required: [preset, date_from, date_to, prev_date_from, prev_date_to, granularity, days_count]
+      properties:
+        preset: { type: string }
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        prev_date_from: { type: string, format: date }
+        prev_date_to: { type: string, format: date }
+        granularity: { type: string, enum: [DAILY, WEEKLY, MONTHLY] }
+        days_count: { type: integer }
+    RevenueSeriesPointDto:
+      type: object
+      required: [bucket_start, bucket_end, label, net_revenue, cash_in, direct_cogs, gross_profit, orders_count]
+      properties:
+        bucket_start: { type: string, format: date }
+        bucket_end: { type: string, format: date }
+        label: { type: string }
+        net_revenue: { $ref: '#/components/schemas/DecimalString' }
+        cash_in: { $ref: '#/components/schemas/DecimalString' }
+        direct_cogs: { $ref: '#/components/schemas/DecimalString' }
+        gross_profit: { $ref: '#/components/schemas/DecimalString' }
+        orders_count: { type: integer }
+    CashOutSegmentDto:
+      type: object
+      required: [segment_key, allocation, amount, tx_count]
+      properties:
+        segment_key: { type: string }
+        allocation: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        tx_count: { type: integer }
+    ChannelMixItemDto:
+      type: object
+      required: [channel, revenue, orders_count]
+      properties:
+        channel: { type: string }
+        revenue: { $ref: '#/components/schemas/DecimalString' }
+        orders_count: { type: integer }
+    PaymentMethodMixItemDto:
+      type: object
+      required: [payment_method_id, code, name, amount, tx_count]
+      properties:
+        payment_method_id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        tx_count: { type: integer }
+    PoPipelineStageDto:
+      type: object
+      required: [status, orders_count, total_amount, paid_amount, receivable_amount, overdue_pickup_count]
+      properties:
+        status: { type: string }
+        orders_count: { type: integer }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        receivable_amount: { $ref: '#/components/schemas/DecimalString' }
+        overdue_pickup_count: { type: integer }
+    LotHealthSegmentDto:
+      type: object
+      required: [status, lots_count, stock_value]
+      properties:
+        status: { type: string }
+        lots_count: { type: integer }
+        stock_value: { $ref: '#/components/schemas/DecimalString' }
+    NextPayableDueDto:
+      type: object
+      required: [purchase_order_id, po_number, supplier_name, amount_due, is_overdue, unpaid_count]
+      properties:
+        purchase_order_id: { type: string, format: uuid }
+        po_number: { type: string }
+        supplier_name: { type: string }
+        due_date: { type: string, format: date, nullable: true }
+        amount_due: { $ref: '#/components/schemas/DecimalString' }
+        is_overdue: { type: boolean }
+        unpaid_count: { type: integer }
+    ProductionSummaryDto:
+      type: object
+      required: [planned_count, in_progress_count, completed_period_count, waste_spoilage_period]
+      properties:
+        planned_count: { type: integer }
+        in_progress_count: { type: integer }
+        completed_period_count: { type: integer }
+        waste_spoilage_period: { $ref: '#/components/schemas/DecimalString' }
+    LastCompletedOrderHintDto:
+      type: object
+      required: [order_no, completed_date, total_amount]
+      properties:
+        order_no: { type: string }
+        completed_date: { type: string, format: date }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+    CockpitAlertsSummaryDto:
+      type: object
+      required: [total, critical, warn]
+      properties:
+        total: { type: integer }
+        critical: { type: integer }
+        warn: { type: integer }
     OutletCockpitSummaryDto:
       type: object
-      required: [outlet_id, outlet_code, outlet_name, is_open, today_revenue, today_orders_count, po_receivables, active_shifts_count]
+      required: [outlet_id, outlet_code, outlet_name, is_open, today_revenue, today_orders_count, period_revenue, period_orders_count, po_receivables, active_shifts_count]
       properties:
         outlet_id: { type: string, format: uuid }
         outlet_code: { type: string }
@@ -3694,19 +3826,26 @@ components:
         is_open: { type: boolean }
         today_revenue: { $ref: '#/components/schemas/DecimalString' }
         today_orders_count: { type: integer }
+        period_revenue: { $ref: '#/components/schemas/DecimalString' }
+        period_orders_count: { type: integer }
         po_receivables: { $ref: '#/components/schemas/DecimalString' }
         active_shifts_count: { type: integer }
     TopSkuProfitDto:
       type: object
-      required: [product_variant_id, sku_code, variant_name, qty_sold, gross_revenue, direct_cogs, gross_profit]
+      required: [product_variant_id, sku_code, product_name, variant_name, qty_sold, gross_revenue, allocated_discount, net_revenue, direct_cogs, gross_profit, margin_pct]
       properties:
         product_variant_id: { type: string, format: uuid }
         sku_code: { type: string }
+        product_name: { type: string }
         variant_name: { type: string }
+        image_url: { type: string, nullable: true }
         qty_sold: { $ref: '#/components/schemas/DecimalString' }
         gross_revenue: { $ref: '#/components/schemas/DecimalString' }
+        allocated_discount: { $ref: '#/components/schemas/DecimalString' }
+        net_revenue: { $ref: '#/components/schemas/DecimalString' }
         direct_cogs: { $ref: '#/components/schemas/DecimalString' }
         gross_profit: { $ref: '#/components/schemas/DecimalString' }
+        margin_pct: { $ref: '#/components/schemas/DecimalString' }
     OwnerCockpitEnvelope:
       type: object
       required: [success, message, data]
@@ -3715,9 +3854,38 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [as_of_date, today_revenue, today_cash_in, po_receivables, po_deposit_liability, business_cash_out_month, personal_cash_out, supplier_payables_due, active_alerts_count, outlets, top_skus, urgent_alerts]
+          required:
+            - as_of_date
+            - period
+            - today_revenue
+            - today_cash_in
+            - po_receivables
+            - po_deposit_liability
+            - business_cash_out_month
+            - personal_cash_out
+            - supplier_payables_due
+            - active_alerts_count
+            - alerts_summary
+            - period_pnl
+            - previous_pnl
+            - period_cash_in
+            - previous_cash_in
+            - period_business_cash_out
+            - previous_business_cash_out
+            - daily_series
+            - cash_out_breakdown
+            - channel_mix
+            - payment_method_mix
+            - po_pipeline
+            - lot_health
+            - production_summary
+            - outlets
+            - top_skus
+            - urgent_alerts
           properties:
             as_of_date: { type: string, format: date }
+            period: { $ref: '#/components/schemas/CockpitPeriodDto' }
+            active_channel: { type: string, nullable: true }
             today_revenue: { $ref: '#/components/schemas/DecimalString' }
             today_cash_in: { $ref: '#/components/schemas/DecimalString' }
             po_receivables: { $ref: '#/components/schemas/DecimalString' }
@@ -3726,9 +3894,166 @@ components:
             personal_cash_out: { $ref: '#/components/schemas/DecimalString' }
             supplier_payables_due: { $ref: '#/components/schemas/DecimalString' }
             active_alerts_count: { type: integer }
+            alerts_summary: { $ref: '#/components/schemas/CockpitAlertsSummaryDto' }
+            period_pnl: { type: object }
+            previous_pnl: { type: object }
+            period_cash_in: { $ref: '#/components/schemas/DecimalString' }
+            previous_cash_in: { $ref: '#/components/schemas/DecimalString' }
+            period_business_cash_out: { $ref: '#/components/schemas/DecimalString' }
+            previous_business_cash_out: { $ref: '#/components/schemas/DecimalString' }
+            daily_series: { type: array, items: { $ref: '#/components/schemas/RevenueSeriesPointDto' } }
+            cash_out_breakdown: { type: array, items: { $ref: '#/components/schemas/CashOutSegmentDto' } }
+            channel_mix: { type: array, items: { $ref: '#/components/schemas/ChannelMixItemDto' } }
+            payment_method_mix: { type: array, items: { $ref: '#/components/schemas/PaymentMethodMixItemDto' } }
+            po_pipeline: { type: array, items: { $ref: '#/components/schemas/PoPipelineStageDto' } }
+            lot_health: { type: array, items: { $ref: '#/components/schemas/LotHealthSegmentDto' } }
+            next_payable_due: { allOf: [{ $ref: '#/components/schemas/NextPayableDueDto' }], nullable: true }
+            production_summary: { $ref: '#/components/schemas/ProductionSummaryDto' }
+            last_completed_order_hint: { allOf: [{ $ref: '#/components/schemas/LastCompletedOrderHintDto' }], nullable: true }
             outlets: { type: array, items: { $ref: '#/components/schemas/OutletCockpitSummaryDto' } }
             top_skus: { type: array, items: { $ref: '#/components/schemas/TopSkuProfitDto' } }
-            urgent_alerts: { type: array, items: { type: object, required: [category, severity, title, message, entity_id], properties: { category: { type: string }, severity: { type: string }, title: { type: string }, message: { type: string }, entity_id: { type: string, format: uuid } } } }
+            urgent_alerts:
+              type: array
+              items:
+                type: object
+                required: [category, severity, title, message, entity_id]
+                properties:
+                  category: { type: string }
+                  severity: { type: string }
+                  title: { type: string }
+                  message: { type: string }
+                  entity_id: { type: string, format: uuid }
+                  sku_code: { type: string, nullable: true }
+                  item_name: { type: string, nullable: true }
+                  lot_code: { type: string, nullable: true }
+                  outlet_name: { type: string, nullable: true }
+                  image_url: { type: string, nullable: true }
+                  recommended_action: { type: string, nullable: true }
+    DrilldownOrderRowDto:
+      type: object
+      required: [order_id, order_no, outlet_name, channel, order_type, status, is_overdue, occurred_at, discount_amount, total_amount, paid_amount, items_count]
+      properties:
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        outlet_name: { type: string }
+        channel: { type: string }
+        order_type: { type: string }
+        status: { type: string }
+        pickup_date: { type: string, format: date, nullable: true }
+        is_overdue: { type: boolean }
+        occurred_at: { type: string, format: date-time }
+        discount_amount: { $ref: '#/components/schemas/DecimalString' }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        items_count: { type: integer }
+    DrilldownCashRowDto:
+      type: object
+      required: [id, allocation, direction, entry_kind, amount, occurred_at]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_name: { type: string, nullable: true }
+        allocation: { type: string }
+        direction: { type: string }
+        entry_kind: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        occurred_at: { type: string, format: date-time }
+        notes: { type: string, nullable: true }
+    DrilldownPaymentRowDto:
+      type: object
+      required: [id, order_id, order_no, outlet_name, payment_method_name, payment_kind, verification_status, amount, paid_at]
+      properties:
+        id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        outlet_name: { type: string }
+        payment_method_name: { type: string }
+        payment_kind: { type: string }
+        verification_status: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+    CockpitDrilldownEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [mode, orders, cash_entries, payments]
+          properties:
+            mode: { type: string }
+            orders: { type: array, items: { $ref: '#/components/schemas/DrilldownOrderRowDto' } }
+            cash_entries: { type: array, items: { $ref: '#/components/schemas/DrilldownCashRowDto' } }
+            payments: { type: array, items: { $ref: '#/components/schemas/DrilldownPaymentRowDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    OperationalPulseEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [as_of_date, active_shifts, today_orders_by_status, po_pickups_upcoming, overdue_pickups_count, production_queue, operational_alerts]
+          properties:
+            as_of_date: { type: string, format: date }
+            active_shifts:
+              type: array
+              items:
+                type: object
+                required: [shift_id, outlet_id, outlet_name, cashier_name, opened_at]
+                properties:
+                  shift_id: { type: string, format: uuid }
+                  outlet_id: { type: string, format: uuid }
+                  outlet_name: { type: string }
+                  cashier_name: { type: string }
+                  opened_at: { type: string, format: date-time }
+            today_orders_by_status:
+              type: array
+              items:
+                type: object
+                required: [status, count]
+                properties:
+                  status: { type: string }
+                  count: { type: integer }
+            po_pickups_upcoming:
+              type: array
+              items:
+                type: object
+                required: [order_id, order_no, outlet_name, status, pickup_date, is_overdue]
+                properties:
+                  order_id: { type: string, format: uuid }
+                  order_no: { type: string }
+                  outlet_name: { type: string }
+                  status: { type: string }
+                  pickup_date: { type: string, format: date }
+                  is_overdue: { type: boolean }
+            overdue_pickups_count: { type: integer }
+            production_queue:
+              type: array
+              items:
+                type: object
+                required: [batch_id, batch_code, recipe_name, outlet_name, status, expected_yield_qty]
+                properties:
+                  batch_id: { type: string, format: uuid }
+                  batch_code: { type: string }
+                  recipe_name: { type: string }
+                  outlet_name: { type: string }
+                  status: { type: string }
+                  expected_yield_qty: { type: string }
+            operational_alerts:
+              type: array
+              items:
+                type: object
+                required: [category, severity, title, message, entity_id]
+                properties:
+                  category: { type: string }
+                  severity: { type: string }
+                  title: { type: string }
+                  message: { type: string }
+                  entity_id: { type: string, format: uuid }
+                  outlet_name: { type: string, nullable: true }
+                  recommended_action: { type: string, nullable: true }
     CapexRequest: { type: object, required: [name, purchase_date, acquisition_cost], properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, purchase_date: { type: string, format: date }, acquisition_cost: { $ref: '#/components/schemas/DecimalString' }, target_payback_months: { type: integer }, notes: { type: string }, record_cash_out: { type: boolean } } }
     UpdateCapexRequest: { type: object, properties: { outlet_id: { type: string, format: uuid }, name: { type: string }, purchase_date: { type: string, format: date }, acquisition_cost: { $ref: '#/components/schemas/DecimalString' }, target_payback_months: { type: integer }, notes: { type: string } } }
     CapexDto: { allOf: [{ $ref: '#/components/schemas/CapexRequest' }, { type: object, required: [id, accumulated_net_profit, remaining_to_payback, payback_progress_pct, is_paid_back], properties: { id: { type: string, format: uuid }, accumulated_net_profit: { $ref: '#/components/schemas/DecimalString' }, remaining_to_payback: { $ref: '#/components/schemas/DecimalString' }, payback_progress_pct: { $ref: '#/components/schemas/DecimalString' }, estimated_months_to_payback: { $ref: '#/components/schemas/DecimalString', nullable: true }, is_paid_back: { type: boolean } } }] }

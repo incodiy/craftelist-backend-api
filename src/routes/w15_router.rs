@@ -60,6 +60,14 @@ pub fn build_w15_router() -> Router<AppState> {
             get(cockpit_routes::get_owner_cockpit),
         )
         .route(
+            "/api/v1/finance/owner-cockpit/drilldown",
+            get(cockpit_routes::get_owner_cockpit_drilldown),
+        )
+        .route(
+            "/api/v1/workspace/operational-pulse",
+            get(cockpit_routes::get_operational_pulse),
+        )
+        .route(
             "/api/v1/promotions",
             get(promotion_routes::list_promotions).post(promotion_routes::create_promotion),
         )
