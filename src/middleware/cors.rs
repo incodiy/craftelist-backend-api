@@ -33,5 +33,9 @@ pub fn build_cors_layer(allowed_origins: &[String]) -> AppResult<CorsLayer> {
             header::HeaderName::from_static("x-tenant-id"),
             header::HeaderName::from_static("x-idempotency-key"),
         ])
+        .expose_headers([
+            header::CONTENT_DISPOSITION,
+            header::HeaderName::from_static("x-export-row-count"),
+        ])
         .allow_credentials(true))
 }

@@ -8,6 +8,7 @@ pub mod catalog_variant_routes;
 pub mod cockpit_routes;
 pub mod customer_hybrid_routes;
 pub mod device_token_routes;
+pub mod export_routes;
 pub mod finance_routes;
 pub mod health;
 pub mod import_routes;

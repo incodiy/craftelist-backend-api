@@ -5,7 +5,8 @@ use craftelist_api::middleware::rbac::{
     require_roles, ALL_TENANT_ROLES, ROLE_ADMIN, ROLE_CASHIER, ROLE_OWNER,
 };
 use craftelist_api::services::import_parser::{
-    build_template_csv, parse_csv_table, sanitize_csv_cell, slugify_ascii,
+    build_template_csv, encode_csv_row, format_csv_document, headers_for, parse_csv_table,
+    sanitize_csv_cell, slugify_ascii,
 };
 use craftelist_api::services::import_service::{
     guard_import_commit, guard_import_delete, validate_csv_payload, validate_import_type,
@@ -178,10 +179,22 @@ fn f1_import_csv_preview_and_commit_state_machine() {
     assert_eq!(sanitize_csv_cell("Tepung, Halus"), "\"Tepung, Halus\"");
     assert_eq!(slugify_ascii("Roti Sobek Cokelat!"), "roti-sobek-cokelat");
 
-    // Templates exist with BOM for all 4 types
+    // Templates & round-trip export headers stay 100% symmetric with BOM for all 4 types
     for kind in ["INVENTORY_ITEMS", "PRODUCTS", "RECIPES", "OPENING_LOTS"] {
         let (fname, csv) = build_template_csv(kind).expect("template csv");
         assert!(fname.ends_with(".csv"));
         assert!(csv.starts_with('\u{feff}'));
+        let expected_headers = headers_for(kind).expect("headers");
+        let parsed = parse_csv_table(csv.as_bytes()).expect("parse template");
+        assert_eq!(parsed.headers, expected_headers.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
     }
+
+    // Round-trip CSV formatting preserves CWE-1236 formula escaping & parses cleanly
+    let row = vec!["=cmd|'/C calc'!A0".to_owned(), "Brownies; \"Citra\"".to_owned()];
+    assert!(encode_csv_row(&row).starts_with("'=cmd"));
+    let doc = format_csv_document(&["code", "name"], &[row]);
+    let reparsed = parse_csv_table(doc.as_bytes()).expect("parse exported doc");
+    assert_eq!(reparsed.rows.len(), 1);
+    assert_eq!(reparsed.rows[0].1.get("code").map(String::as_str), Some("'=cmd|'/C calc'!A0"));
+    assert_eq!(reparsed.rows[0].1.get("name").map(String::as_str), Some("Brownies; \"Citra\""));
 }

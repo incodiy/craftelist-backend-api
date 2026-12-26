@@ -1093,6 +1093,23 @@ paths:
       parameters: [{ name: import_type, in: path, required: true, schema: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] } }]
       responses:
         '200': { description: CSV template, content: { text/csv: { schema: { type: string } } } }
+  /imports/exports/{import_type}:
+    get:
+      tags: [Imports]
+      summary: Ekspor CSV round-trip server-authoritative simetris dengan templat impor (PRD-F-23)
+      operationId: exportRoundtripCsv
+      parameters:
+        - { name: import_type, in: path, required: true, schema: { type: string, enum: [INVENTORY_ITEMS, PRODUCTS, RECIPES, OPENING_LOTS] } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: include_zero_stock, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: CSV export UTF-8 BOM (sanitasi CWE-1236)
+          headers:
+            X-Export-Row-Count: { schema: { type: integer } }
+          content: { text/csv: { schema: { type: string } } }
+        '403': { description: Akses ditolak (khusus Owner/Admin Outlet), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /imports/{import_type}:
     post:
       tags: [Imports]

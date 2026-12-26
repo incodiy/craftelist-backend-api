@@ -20,8 +20,8 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, finance_routes,
-    health, import_routes, inventory_item_routes, inventory_lot_detail, inventory_lot_routes,
+    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, export_routes,
+    finance_routes, health, import_routes, inventory_item_routes, inventory_lot_detail, inventory_lot_routes,
     master_extra_routes, master_misc_routes, master_payment_routes, master_routes, media,
     member_routes, modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
     payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
@@ -209,11 +209,15 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             patch(master_misc_routes::update_delivery_zone)
                 .delete(master_misc_routes::delete_delivery_zone),
         )
-        // PRD-F-23: CSV Import Jobs (static routes first, combined wildcard for Axum 0.8 matchit)
+        // PRD-F-23: CSV Import & Round-Trip Export (static routes first, combined wildcard for Axum 0.8 matchit)
         .route("/api/v1/imports", get(import_routes::list_import_jobs))
         .route(
             "/api/v1/imports/templates/{import_type}",
             get(import_routes::download_import_template),
+        )
+        .route(
+            "/api/v1/imports/exports/{import_type}",
+            get(export_routes::export_roundtrip_csv),
         )
         .route(
             "/api/v1/imports/{job_id}",

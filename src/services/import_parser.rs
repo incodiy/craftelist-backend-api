@@ -79,25 +79,92 @@ pub fn sanitize_csv_cell(raw: &str) -> String {
     }
 }
 
+/// Canonical column headers shared by both CSV templates and round-trip exports (DRY SSOT).
+pub fn headers_for(import_type: &str) -> AppResult<&'static [&'static str]> {
+    match import_type {
+        "INVENTORY_ITEMS" => Ok(&[
+            "sku_code",
+            "name",
+            "item_type",
+            "category_name",
+            "base_unit_code",
+            "purchase_unit_code",
+            "pack_size_base_qty",
+            "reference_unit_cost",
+            "min_stock_alert",
+            "default_shelf_life_days",
+            "default_storage_location_code",
+            "substitution_group",
+        ]),
+        "PRODUCTS" => Ok(&[
+            "product_name",
+            "category_name",
+            "description",
+            "variant_sku",
+            "variant_name",
+            "linked_inventory_sku",
+            "selling_price",
+            "product_fulfillment_mode",
+            "po_quota_weight",
+            "weight_gram",
+            "is_preorder_enabled",
+            "is_ready_stock_enabled",
+            "is_published_storefront",
+        ]),
+        "RECIPES" => Ok(&[
+            "recipe_name",
+            "output_inventory_sku",
+            "expected_yield_qty",
+            "base_recipe_multiplier",
+            "ingredient_sku",
+            "qty_per_base_recipe",
+            "scales_with_yield",
+            "is_packaging",
+            "substitution_group",
+        ]),
+        "OPENING_LOTS" => Ok(&[
+            "outlet_code",
+            "storage_location_code",
+            "inventory_sku",
+            "lot_code",
+            "qty_initial",
+            "unit_cost",
+            "expiry_date",
+        ]),
+        _ => Err(AppError::validation(
+            "import_type",
+            "Jenis templat/ekspor impor tidak didukung",
+        )),
+    }
+}
+
+/// Encodes a single CSV row applying CWE-1236 formula-injection sanitization per cell.
+pub fn encode_csv_row(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|v| sanitize_csv_cell(v))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Formats a complete Excel-ready UTF-8 (with BOM) CSV document using CRLF line endings.
+pub fn format_csv_document(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let mut out = String::from("\u{feff}");
+    out.push_str(&headers.join(","));
+    out.push_str("\r\n");
+    for row in rows {
+        out.push_str(&encode_csv_row(row));
+        out.push_str("\r\n");
+    }
+    out
+}
+
 /// Generates an Excel-ready UTF-8 (with BOM) CSV template with an illustrative row.
 pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)> {
-    let (filename, headers, sample): (&str, &[&str], &[&str]) = match import_type {
+    let headers = headers_for(import_type)?;
+    let (filename, sample): (&str, &[&str]) = match import_type {
         "INVENTORY_ITEMS" => (
             "template_bahan_kemasan.csv",
-            &[
-                "sku_code",
-                "name",
-                "item_type",
-                "category_name",
-                "base_unit_code",
-                "purchase_unit_code",
-                "pack_size_base_qty",
-                "reference_unit_cost",
-                "min_stock_alert",
-                "default_shelf_life_days",
-                "default_storage_location_code",
-                "substitution_group",
-            ],
             &[
                 "BHN-CONTOH-01",
                 "Tepung Terigu Protein Tinggi",
@@ -115,21 +182,6 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
         ),
         "PRODUCTS" => (
             "template_produk_katalog.csv",
-            &[
-                "product_name",
-                "category_name",
-                "description",
-                "variant_sku",
-                "variant_name",
-                "linked_inventory_sku",
-                "selling_price",
-                "product_fulfillment_mode",
-                "po_quota_weight",
-                "weight_gram",
-                "is_preorder_enabled",
-                "is_ready_stock_enabled",
-                "is_published_storefront",
-            ],
             &[
                 "Roti Sobek Cokelat",
                 "Produk Jadi",
@@ -149,17 +201,6 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
         "RECIPES" => (
             "template_resep_bom.csv",
             &[
-                "recipe_name",
-                "output_inventory_sku",
-                "expected_yield_qty",
-                "base_recipe_multiplier",
-                "ingredient_sku",
-                "qty_per_base_recipe",
-                "scales_with_yield",
-                "is_packaging",
-                "substitution_group",
-            ],
-            &[
                 "Resep Brownies Contoh",
                 "BCG-REG",
                 "1",
@@ -173,15 +214,6 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
         ),
         "OPENING_LOTS" => (
             "template_saldo_awal_lot.csv",
-            &[
-                "outlet_code",
-                "storage_location_code",
-                "inventory_sku",
-                "lot_code",
-                "qty_initial",
-                "unit_cost",
-                "expiry_date",
-            ],
             &[
                 "OUT-BDG-01",
                 "RAK-A1",
@@ -199,13 +231,8 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
             ))
         }
     };
-    let h = headers.join(",");
-    let s = sample
-        .iter()
-        .map(|v| sanitize_csv_cell(v))
-        .collect::<Vec<_>>()
-        .join(",");
-    Ok((filename, format!("\u{feff}{h}\r\n{s}\r\n")))
+    let sample_owned: Vec<String> = sample.iter().map(|v| (*v).to_owned()).collect();
+    Ok((filename, format_csv_document(headers, &[sample_owned])))
 }
 
 /// Detects `,` vs `;` on the first non-empty line outside quoted strings.
