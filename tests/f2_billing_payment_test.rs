@@ -10,8 +10,8 @@ use craftelist_api::services::billing_service::{
     validate_subscription_override, verify_webhook_amount, SubscriptionOverrideRequest,
 };
 use craftelist_api::services::payment_gateway_service::{
-    generate_webhook_token_pair, hash_webhook_token, validate_gateway_provider,
-    verify_webhook_signature,
+    build_webhook_path, generate_webhook_token_pair, hash_webhook_token, validate_gateway_provider,
+    validate_gateway_secret, verify_webhook_signature,
 };
 use craftelist_api::services::quota_guard::{
     assert_member_quota, assert_outlet_quota, assert_subscription_active, PlanQuotaSnapshot,
@@ -170,6 +170,18 @@ fn f2_webhook_token_rotation_and_hmac_verification() {
         validate_gateway_provider("unknown_pg"),
         Err(AppError::Validation { .. })
     ));
+    assert_eq!(
+        validate_gateway_secret("api_key", "  xnd_test_1234  ").ok().as_deref(),
+        Some("xnd_test_1234")
+    );
+    assert!(matches!(
+        validate_gateway_secret("api_key", "ab"),
+        Err(AppError::Validation { .. })
+    ));
+    assert_eq!(
+        build_webhook_path("tok123", "XENDIT"),
+        "/api/v1/webhooks/tenants/tok123/xendit"
+    );
 
     let (token_old, hash_old) = generate_webhook_token_pair();
     let (token_new, hash_new) = generate_webhook_token_pair();

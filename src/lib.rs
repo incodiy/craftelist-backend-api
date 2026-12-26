@@ -279,8 +279,17 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
                 .put(payment_gateway_routes::upsert_gateway_config),
         )
         .route(
+            "/api/v1/settings/payment-gateway/providers",
+            get(payment_gateway_routes::list_gateway_configs),
+        )
+        .route(
             "/api/v1/settings/payment-gateway/rotate-webhook-token",
             post(payment_gateway_routes::rotate_webhook_token),
+        )
+        .route(
+            "/api/v1/settings/payment-gateway/{provider}",
+            patch(payment_gateway_routes::toggle_gateway_provider)
+                .delete(payment_gateway_routes::delete_gateway_provider),
         )
         .route(
             "/api/v1/webhooks/platform/payments/{provider}",

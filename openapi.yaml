@@ -911,22 +911,66 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpsertPaymentGatewayRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentGatewayRotateEnvelope' } } } }
-  /settings/payment-gateway/rotate-webhook-token:
-    post:
+  /settings/payment-gateway/providers:
+    get:
       tags: [Dynamic Masters]
-      summary: Merotasi webhook_token_hash tenant bila URL webhook lama bocor (ADR-016)
-      operationId: rotatePaymentGatewayWebhookToken
+      summary: Daftar seluruh konfigurasi provider payment gateway tenant (OWNER eksklusif)
+      operationId: listPaymentGatewayProviders
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentGatewaySettingsEnvelope' } } } }
+        '403':
+          description: Akses ditolak (hanya OWNER)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /settings/payment-gateway/{provider}:
+    patch:
+      tags: [Dynamic Masters]
+      summary: Mengaktifkan/menonaktifkan provider tanpa memasukkan ulang secret
+      operationId: togglePaymentGatewayProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [XENDIT, MIDTRANS] }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [provider]
+              required: [is_enabled]
+              properties:
+                is_enabled: { type: boolean }
+      responses:
+        '200': { description: OK }
+    delete:
+      tags: [Dynamic Masters]
+      summary: Memutuskan (soft-delete) konfigurasi provider payment gateway
+      operationId: deletePaymentGatewayProvider
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [XENDIT, MIDTRANS] }
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
+  /settings/payment-gateway/rotate-webhook-token:
+    post:
+      tags: [Dynamic Masters]
+      summary: Merotasi webhook_token_hash tenant bila URL webhook lama bocor (ADR-016)
+      operationId: rotatePaymentGatewayWebhookToken
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
               properties:
                 provider: { type: string, enum: [XENDIT, MIDTRANS] }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentGatewayRotateEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
 
   /inventory-items:
     get:
@@ -2455,9 +2499,19 @@ components:
     DeliveryZoneListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/DeliveryZoneDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     UpsertPaymentGatewayRequest: { type: object, required: [provider, is_enabled, api_key, webhook_secret], properties: { provider: { type: string, enum: [XENDIT, MIDTRANS] }, is_enabled: { type: boolean }, api_key: { type: string }, webhook_secret: { type: string } } }
-    PaymentGatewaySettingsDto: { type: object, required: [provider, is_enabled, kyc_status, has_credentials], properties: { provider: { type: string, enum: [XENDIT, MIDTRANS] }, is_enabled: { type: boolean }, kyc_status: { type: string, enum: [NOT_STARTED, PENDING, VERIFIED, REJECTED] }, has_credentials: { type: boolean } } }
+    PaymentGatewaySettingsDto:
+      type: object
+      required: [provider, is_enabled, kyc_status, key_version, has_api_key, has_webhook_secret, updated_at]
+      properties:
+        provider: { type: string, enum: [XENDIT, MIDTRANS] }
+        is_enabled: { type: boolean }
+        kyc_status: { type: string, enum: [NOT_STARTED, PENDING, VERIFIED, REJECTED] }
+        key_version: { type: integer }
+        has_api_key: { type: boolean }
+        has_webhook_secret: { type: boolean }
+        updated_at: { type: string, format: date-time }
     PaymentGatewaySettingsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PaymentGatewaySettingsDto' } } } }
-    PaymentGatewayRotateEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [provider, webhook_url_once], properties: { provider: { type: string, enum: [XENDIT, MIDTRANS] }, webhook_url_once: { type: string } } } } }
+    PaymentGatewayRotateEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [provider, webhook_token, webhook_url_once, key_version], properties: { provider: { type: string, enum: [XENDIT, MIDTRANS] }, webhook_token: { type: string }, webhook_url_once: { type: string }, key_version: { type: integer } } } } }
 
     InventoryItemRequest:
       type: object
