@@ -2085,7 +2085,7 @@ components:
 
     TenantProfileDto:
       type: object
-      required: [id, slug, business_name, timezone, tax_enabled, tax_rate_pct, service_charge_pct, status]
+      required: [id, slug, business_name, timezone, tax_enabled, tax_rate_pct, service_charge_pct, status, white_label_enabled]
       properties:
         id: { type: string, format: uuid }
         slug: { type: string }
@@ -2096,6 +2096,8 @@ components:
         service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
         status: { type: string, enum: [TRIAL, ACTIVE, GRACE_PERIOD, SUSPENDED] }
         white_label_enabled: { type: boolean }
+        logo_asset_id: { type: string, format: uuid, nullable: true }
+        logo_public_url: { type: string, nullable: true }
     UpdateTenantProfileRequest:
       type: object
       properties:
@@ -2104,6 +2106,8 @@ components:
         tax_enabled: { type: boolean }
         tax_rate_pct: { $ref: '#/components/schemas/DecimalString' }
         service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
+        logo_asset_id: { type: string, format: uuid, nullable: true }
+        clear_logo: { type: boolean, nullable: true }
     TenantProfileEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TenantProfileDto' } } }
     TenantMemberDto:
       type: object

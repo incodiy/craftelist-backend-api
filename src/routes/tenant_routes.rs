@@ -16,11 +16,30 @@ use crate::services::outlet_types::{
 };
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::services::tenant_service::{
-    validate_tax_rate, TenantProfileDto, UpdateTenantProfileRequest,
+    validate_business_name, validate_tax_rate, validate_timezone_iana, TenantProfileDto,
+    UpdateTenantProfileRequest,
 };
 use crate::AppState;
 
-type TenantRow = (Uuid, String, String, String, bool, Decimal, Decimal, String);
+type TenantRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    bool,
+    Decimal,
+    Decimal,
+    String,
+    bool,
+    Option<Uuid>,
+    Option<String>,
+);
+
+const TENANT_SEL: &str = "SELECT t.id, t.slug, t.business_name, t.timezone, t.tax_enabled, \
+    t.tax_rate_pct, t.service_charge_pct, t.status::text, t.white_label_enabled, \
+    t.logo_asset_id, m.public_url \
+    FROM tenants t \
+    LEFT JOIN public_media_assets m ON m.id = t.logo_asset_id AND m.tenant_id = t.id";
 
 fn map_tenant(r: TenantRow) -> TenantProfileDto {
     TenantProfileDto {
@@ -32,6 +51,9 @@ fn map_tenant(r: TenantRow) -> TenantProfileDto {
         tax_rate_pct: r.5.to_string(),
         service_charge_pct: r.6.to_string(),
         status: r.7,
+        white_label_enabled: r.8,
+        logo_asset_id: r.9,
+        logo_public_url: r.10,
     }
 }
 
@@ -44,14 +66,12 @@ pub async fn get_profile(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let r = sqlx::query_as(
-                "SELECT id, slug, business_name, timezone, tax_enabled, tax_rate_pct, service_charge_pct, status::text \
-                 FROM tenants WHERE id = $1 AND deleted_at IS NULL",
-            )
-            .bind(ctx.tenant_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            let sql = format!("{TENANT_SEL} WHERE t.id = $1 AND t.deleted_at IS NULL");
+            let r = sqlx::query_as(&sql)
+                .bind(ctx.tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
             Ok((r, tx))
         },
     )
@@ -66,37 +86,101 @@ pub async fn update_profile(
     Json(req): Json<UpdateTenantProfileRequest>,
 ) -> AppResult<Json<ApiEnvelope<TenantProfileDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
+    let business_name = match req.business_name.as_deref() {
+        Some(raw) => Some(validate_business_name(raw)?),
+        None => None,
+    };
+    let timezone = match req.timezone.as_deref() {
+        Some(raw) => Some(validate_timezone_iana(raw)?),
+        None => None,
+    };
     if let Some(t) = req.tax_rate_pct {
         validate_tax_rate(t, "tax_rate_pct")?;
     }
     if let Some(s) = req.service_charge_pct {
         validate_tax_rate(s, "service_charge_pct")?;
     }
+    let clear_logo = req.clear_logo.unwrap_or(false);
+    let logo_asset_id = req.logo_asset_id;
+    let tenant_id = ctx.tenant_id;
+    let user_id = ctx.user.user_id;
+
     let row: Option<TenantRow> = with_tenant_tx(
         &state.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
+        tenant_id,
+        user_id,
         move |mut tx| async move {
-            let r = sqlx::query_as(
+            if let Some(aid) = logo_asset_id {
+                let ok: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM public_media_assets \
+                     WHERE id = $1 AND tenant_id = $2 AND media_kind = 'TENANT_LOGO'::public_media_kind",
+                )
+                .bind(aid)
+                .bind(tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+                if ok.is_none() {
+                    return Err(AppError::validation(
+                        "logo_asset_id",
+                        "Aset logo tidak ditemukan atau bukan milik tenant ini",
+                    ));
+                }
+            }
+
+            let updated: Option<(Uuid,)> = sqlx::query_as(
                 "UPDATE tenants SET \
                    business_name = COALESCE($2, business_name), \
                    timezone = COALESCE($3, timezone), \
                    tax_enabled = COALESCE($4, tax_enabled), \
                    tax_rate_pct = COALESCE($5, tax_rate_pct), \
                    service_charge_pct = COALESCE($6, service_charge_pct), \
+                   logo_asset_id = CASE WHEN $7::boolean THEN NULL ELSE COALESCE($8, logo_asset_id) END, \
                    updated_at = NOW() \
                  WHERE id = $1 AND deleted_at IS NULL \
-                 RETURNING id, slug, business_name, timezone, tax_enabled, tax_rate_pct, service_charge_pct, status::text",
+                 RETURNING id",
             )
-            .bind(ctx.tenant_id)
-            .bind(req.business_name)
-            .bind(req.timezone)
+            .bind(tenant_id)
+            .bind(&business_name)
+            .bind(&timezone)
             .bind(req.tax_enabled)
             .bind(req.tax_rate_pct)
             .bind(req.service_charge_pct)
+            .bind(clear_logo)
+            .bind(logo_asset_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
+            if updated.is_none() {
+                return Ok((None, tx));
+            }
+
+            let meta = serde_json::json!({
+                "business_name_changed": business_name.is_some(),
+                "timezone_changed": timezone.is_some(),
+                "tax_enabled": req.tax_enabled,
+                "tax_rate_pct": req.tax_rate_pct.map(|d| d.to_string()),
+                "service_charge_pct": req.service_charge_pct.map(|d| d.to_string()),
+                "logo_changed": clear_logo || logo_asset_id.is_some(),
+            });
+            sqlx::query(
+                "INSERT INTO security_audit_logs (id, tenant_id, actor_user_id, action, entity_table, entity_id, result, metadata_json) \
+                 VALUES ($1, $2, $3, 'TENANT_PROFILE_UPDATE', 'tenants', $2, 'ALLOW'::audit_result, $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant_id)
+            .bind(user_id)
+            .bind(meta)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+
+            let sql = format!("{TENANT_SEL} WHERE t.id = $1 AND t.deleted_at IS NULL");
+            let r = sqlx::query_as(&sql)
+                .bind(tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
             Ok((r, tx))
         },
     )

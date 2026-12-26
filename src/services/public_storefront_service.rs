@@ -33,6 +33,7 @@ pub struct ResolvedPublicTenant {
     pub tax_enabled: bool,
     pub tax_rate_pct: Decimal,
     pub service_charge_pct: Decimal,
+    pub logo_asset_id: Option<Uuid>,
 }
 
 pub fn normalize_slug(raw: &str) -> AppResult<String> {
@@ -52,11 +53,21 @@ pub async fn resolve_public_tenant(
     raw_slug: &str,
 ) -> AppResult<ResolvedPublicTenant> {
     let slug = normalize_slug(raw_slug)?;
-    type Row = (Uuid, String, String, String, bool, bool, Decimal, Decimal);
+    type Row = (
+        Uuid,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Decimal,
+        Decimal,
+        Option<Uuid>,
+    );
     let found: Option<Row> = with_public_tx(&state.pg, None, move |mut tx| async move {
         let row = sqlx::query_as(
             "SELECT id, slug, business_name, timezone, white_label_enabled, \
-                    tax_enabled, tax_rate_pct, service_charge_pct \
+                    tax_enabled, tax_rate_pct, service_charge_pct, logo_asset_id \
              FROM tenants \
              WHERE slug = $1 AND deleted_at IS NULL \
                AND status IN ('TRIAL', 'ACTIVE', 'GRACE_PERIOD')",
@@ -81,6 +92,7 @@ pub async fn resolve_public_tenant(
         tax_enabled: r.5,
         tax_rate_pct: r.6,
         service_charge_pct: r.7,
+        logo_asset_id: r.8,
     })
 }
 

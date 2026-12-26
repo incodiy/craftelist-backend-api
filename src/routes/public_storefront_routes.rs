@@ -28,17 +28,22 @@ pub async fn get_public_storefront(
     let tid = tenant.id;
     let tslug = tenant.slug.clone();
     let bname = tenant.business_name.clone();
+    let logo_asset_id = tenant.logo_asset_id;
 
     let (logo_url, outlets, pms, zones) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
-        let logo: Option<(String,)> = sqlx::query_as(
-            "SELECT public_url FROM public_media_assets \
-             WHERE tenant_id=$1 AND media_kind='TENANT_LOGO' \
-             ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(tid)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
+        let logo: Option<(String,)> = if let Some(lid) = logo_asset_id {
+            sqlx::query_as(
+                "SELECT public_url FROM public_media_assets \
+                 WHERE id=$1 AND tenant_id=$2 AND media_kind='TENANT_LOGO'",
+            )
+            .bind(lid)
+            .bind(tid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?
+        } else {
+            None
+        };
 
         type OutletRow = (
             Uuid,

@@ -5,6 +5,16 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
+pub const ALLOWED_TIMEZONES: &[&str] = &[
+    "Asia/Jakarta",
+    "Asia/Makassar",
+    "Asia/Jayapura",
+    "Asia/Singapore",
+    "Asia/Kuala_Lumpur",
+    "Asia/Bangkok",
+    "UTC",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TenantProfileDto {
     pub id: Uuid,
@@ -15,6 +25,9 @@ pub struct TenantProfileDto {
     pub tax_rate_pct: String,
     pub service_charge_pct: String,
     pub status: String,
+    pub white_label_enabled: bool,
+    pub logo_asset_id: Option<Uuid>,
+    pub logo_public_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -26,6 +39,9 @@ pub struct UpdateTenantProfileRequest {
     pub tax_rate_pct: Option<Decimal>,
     #[schema(value_type = Option<String>)]
     pub service_charge_pct: Option<Decimal>,
+    pub logo_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_logo: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -89,4 +105,35 @@ pub fn validate_tax_rate(rate: Decimal, field: &str) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+pub fn validate_business_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::validation(
+            "business_name",
+            "Nama usaha wajib diisi",
+        ));
+    }
+    if trimmed.chars().count() > 160 {
+        return Err(AppError::validation(
+            "business_name",
+            "Nama usaha maksimal 160 karakter",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn validate_timezone_iana(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if !ALLOWED_TIMEZONES.contains(&trimmed) {
+        return Err(AppError::validation(
+            "timezone",
+            format!(
+                "Zona waktu '{trimmed}' tidak didukung. Pilih salah satu dari: {}",
+                ALLOWED_TIMEZONES.join(", ")
+            ),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }

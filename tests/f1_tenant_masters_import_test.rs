@@ -18,7 +18,9 @@ use craftelist_api::services::master_service::{
 use craftelist_api::services::member_service::{
     validate_member_creation, validate_member_mutation,
 };
-use craftelist_api::services::tenant_service::{validate_coordinates, validate_tax_rate};
+use craftelist_api::services::tenant_service::{
+    validate_business_name, validate_coordinates, validate_tax_rate, validate_timezone_iana,
+};
 
 #[test]
 fn f1_rbac_and_last_owner_guards() {
@@ -72,6 +74,21 @@ fn f1_tenant_gps_and_tax_validation() {
     ));
     assert!(matches!(
         validate_tax_rate(Decimal::from(101), "tax_rate_pct"),
+        Err(AppError::Validation { .. })
+    ));
+    assert_eq!(validate_business_name("  Oven Ibu Bakery  ").ok().as_deref(), Some("Oven Ibu Bakery"));
+    assert!(matches!(
+        validate_business_name("   "),
+        Err(AppError::Validation { .. })
+    ));
+    assert!(matches!(
+        validate_business_name(&"a".repeat(161)),
+        Err(AppError::Validation { .. })
+    ));
+    assert_eq!(validate_timezone_iana("Asia/Jakarta").ok().as_deref(), Some("Asia/Jakarta"));
+    assert_eq!(validate_timezone_iana("Asia/Makassar").ok().as_deref(), Some("Asia/Makassar"));
+    assert!(matches!(
+        validate_timezone_iana("Mars/Olympus"),
         Err(AppError::Validation { .. })
     ));
 }
