@@ -37,6 +37,7 @@ pub mod purchase_service;
 pub mod quota_guard;
 pub mod recipe_hpp_service;
 pub mod recipe_hpp_types;
+pub mod report_export_service;
 pub mod tenant_service;
 pub mod transfer_ops_service;
 pub mod transfer_service;

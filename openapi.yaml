@@ -1110,6 +1110,53 @@ paths:
           content: { text/csv: { schema: { type: string } } }
         '403': { description: Akses ditolak (khusus Owner/Admin Outlet), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /exports:
+    get:
+      tags: [Imports]
+      summary: Daftar riwayat ekspor 5 laporan operasional & keuangan (PRD-F-26)
+      operationId: listReportExports
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: report_type, in: query, schema: { type: string, enum: [SALES_SUMMARY, BATCH_HPP, FEFO_MOVEMENTS, CASHIER_SHIFTS, PROFIT_AND_LOSS] } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReportExportJobListEnvelope' } } } }
+    post:
+      tags: [Imports]
+      summary: Buat ekspor laporan resmi CSV UTF-8 BOM (PRD-F-26 Fase A)
+      operationId: createReportExport
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateReportExportRequest' } } } }
+      responses:
+        '201': { description: Job ekspor selesai dibuat, content: { application/json: { schema: { $ref: '#/components/schemas/ReportExportJobEnvelope' } } } }
+        '403': { description: Akses ditolak, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /exports/{job_id}:
+    get:
+      tags: [Imports]
+      summary: Detail job ekspor laporan
+      operationId: getReportExport
+      parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReportExportJobEnvelope' } } } }
+    delete:
+      tags: [Imports]
+      summary: Soft-delete riwayat ekspor laporan
+      operationId: deleteReportExport
+      parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Dihapus }
+  /exports/{job_id}/download:
+    get:
+      tags: [Imports]
+      summary: Unduh berkas CSV UTF-8 BOM hasil ekspor laporan (SP-04 read-only safe)
+      operationId: downloadReportExport
+      parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: CSV report export
+          headers:
+            X-Export-Row-Count: { schema: { type: integer } }
+          content: { text/csv: { schema: { type: string } } }
   /imports/{import_type}:
     post:
       tags: [Imports]
@@ -2529,6 +2576,50 @@ components:
         success: { type: boolean, const: true }
         message: { type: string }
         data: { type: array, items: { $ref: '#/components/schemas/DataImportJobListItemDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    ReportExportFilterDto:
+      type: object
+      required: [date_from, date_to]
+      properties:
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        outlet_id: { type: string, format: uuid, nullable: true }
+    CreateReportExportRequest:
+      type: object
+      required: [report_type, date_from, date_to]
+      properties:
+        report_type: { type: string, enum: [SALES_SUMMARY, BATCH_HPP, FEFO_MOVEMENTS, CASHIER_SHIFTS, PROFIT_AND_LOSS] }
+        export_format: { type: string, enum: [CSV, XLSX, PDF], default: CSV }
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        outlet_id: { type: string, format: uuid, nullable: true }
+    ReportExportJobDto:
+      type: object
+      required: [id, report_type, export_format, status, row_count, filter_params, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        report_type: { type: string, enum: [SALES_SUMMARY, BATCH_HPP, FEFO_MOVEMENTS, CASHIER_SHIFTS, PROFIT_AND_LOSS] }
+        export_format: { type: string, enum: [CSV, XLSX, PDF] }
+        status: { type: string, enum: [QUEUED, PROCESSING, COMPLETED, FAILED] }
+        row_count: { type: integer }
+        filter_params: { $ref: '#/components/schemas/ReportExportFilterDto' }
+        error_summary: { type: string, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    ReportExportJobEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/ReportExportJobDto' }
+    ReportExportJobListEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/ReportExportJobDto' } }
         meta: { $ref: '#/components/schemas/PaginatedMeta' }
 
     PurchaseOrderItemInput:

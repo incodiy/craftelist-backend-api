@@ -26,7 +26,7 @@ use crate::routes::{
     member_routes, modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
     payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
-    purchase_detail_routes, purchase_routes, recipe_routes, shift_routes, tenant_routes, w15_router,
+    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, shift_routes, tenant_routes, w15_router,
     w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
@@ -228,6 +228,21 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route(
             "/api/v1/imports/{job_id}/commit",
             post(import_routes::commit_import_job),
+        )
+        // PRD-F-26: Operational & Financial Report Exports
+        .route(
+            "/api/v1/exports",
+            get(report_export_routes::list_report_exports)
+                .post(report_export_routes::create_report_export),
+        )
+        .route(
+            "/api/v1/exports/{job_id}",
+            get(report_export_routes::get_report_export)
+                .delete(report_export_routes::delete_report_export),
+        )
+        .route(
+            "/api/v1/exports/{job_id}/download",
+            get(report_export_routes::download_report_export),
         )
         // PRD-F-03: Superadmin SaaS & Tenant Billing
         .route(
