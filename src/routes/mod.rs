@@ -3,6 +3,7 @@ pub mod admin_routes;
 pub mod auth;
 pub mod billing_routes;
 pub mod capex_routes;
+pub mod catalog_links_routes;
 pub mod catalog_routes;
 pub mod catalog_variant_routes;
 pub mod cockpit_routes;

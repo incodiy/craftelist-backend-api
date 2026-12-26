@@ -3,6 +3,7 @@ pub mod auth_service;
 pub mod auto_seed;
 pub mod billing_service;
 pub mod capex_service;
+pub mod catalog_service;
 pub mod cockpit_service;
 pub mod customer_hybrid_service;
 pub mod device_token_service;

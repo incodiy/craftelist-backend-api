@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -13,6 +15,9 @@ use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::non_empty;
+use crate::services::catalog_service::{
+    ensure_inventory_item_owned, guard_delete_variant, insert_catalog_audit,
+};
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
 use crate::services::recipe_hpp_types::{
     map_db_err, norm_opt_str, parse_non_neg_dec, parse_opt_dec, HppSimulateInput,
@@ -53,7 +58,7 @@ pub struct ProductVariantDto {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct UpsertProductVariantRequest {
+pub struct CreateProductVariantRequest {
     pub sku_code: String,
     pub name: String,
     pub barcode: Option<String>,
@@ -61,6 +66,19 @@ pub struct UpsertProductVariantRequest {
     pub product_fulfillment_mode: Option<String>,
     pub po_quota_weight: Option<i32>,
     pub selling_price: String,
+    pub weight_gram: Option<String>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProductVariantRequest {
+    pub sku_code: Option<String>,
+    pub name: Option<String>,
+    pub barcode: Option<String>,
+    pub linked_inventory_item_id: Option<Uuid>,
+    pub product_fulfillment_mode: Option<String>,
+    pub po_quota_weight: Option<i32>,
+    pub selling_price: Option<String>,
     pub weight_gram: Option<String>,
     pub is_active: Option<bool>,
 }
@@ -77,26 +95,15 @@ pub(crate) fn validate_fulfillment_mode(raw: Option<&str>) -> AppResult<String> 
     }
 }
 
-pub(crate) async fn enrich_variant_dto(
+async fn map_variant_with_recipe(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     r: VariantRow,
     include_cost: bool,
+    active_recipe_id: Option<Uuid>,
 ) -> AppResult<ProductVariantDto> {
     let (live_hpp, eroded) = if include_cost {
-        let active_recipe: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM recipes \
-             WHERE tenant_id=$1 AND output_inventory_item_id=$2 \
-               AND is_active=true AND deleted_at IS NULL \
-             ORDER BY version DESC LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(r.5)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-
-        if let Some((rid,)) = active_recipe {
+        if let Some(rid) = active_recipe_id {
             let sim_in = HppSimulateInput {
                 custom_selling_price: Some(r.8.to_string()),
                 ..Default::default()
@@ -106,7 +113,10 @@ pub(crate) async fn enrich_variant_dto(
                     Some(sim.hpp_murni_unit_low_rounded),
                     sim.negative_margin_warning,
                 ),
-                Err(_) => (None, false),
+                Err(err) => {
+                    tracing::warn!(tenant_id = %tenant_id, variant_id = %r.0, recipe_id = %rid, error = %err, "HPP simulation failed during variant enrichment");
+                    (None, false)
+                }
             }
         } else {
             (None, false)
@@ -132,6 +142,30 @@ pub(crate) async fn enrich_variant_dto(
     })
 }
 
+pub(crate) async fn enrich_variant_dto(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    r: VariantRow,
+    include_cost: bool,
+) -> AppResult<ProductVariantDto> {
+    let recipe_id = if include_cost {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM recipes \
+             WHERE tenant_id=$1 AND output_inventory_item_id=$2 \
+               AND is_active=true AND deleted_at IS NULL \
+             ORDER BY version DESC LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(r.5)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?
+    } else {
+        None
+    };
+    map_variant_with_recipe(tx, tenant_id, r, include_cost, recipe_id).await
+}
+
 pub(crate) async fn fetch_variants_for_product(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -152,9 +186,29 @@ pub(crate) async fn fetch_variants_for_product(
     .await
     .map_err(map_db_err)?;
 
+    let recipe_map: HashMap<Uuid, Uuid> = if include_cost && !rows.is_empty() {
+        let item_ids: Vec<Uuid> = rows.iter().map(|r| r.5).collect();
+        let rec_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT DISTINCT ON (output_inventory_item_id) output_inventory_item_id, id \
+             FROM recipes \
+             WHERE tenant_id=$1 AND output_inventory_item_id = ANY($2) \
+               AND is_active=true AND deleted_at IS NULL \
+             ORDER BY output_inventory_item_id, version DESC",
+        )
+        .bind(tenant_id)
+        .bind(&item_ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        rec_rows.into_iter().collect()
+    } else {
+        HashMap::new()
+    };
+
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        out.push(enrich_variant_dto(tx, tenant_id, r, include_cost).await?);
+        let rid = recipe_map.get(&r.5).copied();
+        out.push(map_variant_with_recipe(tx, tenant_id, r, include_cost, rid).await?);
     }
     Ok(out)
 }
@@ -185,7 +239,7 @@ pub async fn create_variant(
     State(st): State<AppState>,
     ctx: TenantContext,
     Path(product_id): Path<Uuid>,
-    Json(req): Json<UpsertProductVariantRequest>,
+    Json(req): Json<CreateProductVariantRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<ProductVariantDto>>)> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let sku = non_empty("sku_code", &req.sku_code)?;
@@ -202,10 +256,16 @@ pub async fn create_variant(
     let id = Uuid::now_v7();
 
     let dto = with_tenant_tx(
-        &st.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
+        &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_inventory_item_owned(&mut tx, ctx.tenant_id, req.linked_inventory_item_id, "linked_inventory_item_id").await?;
+            let prod_ok: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM products WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+            )
+            .bind(product_id).bind(ctx.tenant_id).fetch_optional(&mut *tx).await.map_err(map_db_err)?;
+            if prod_ok.is_none() {
+                return Err(AppError::NotFound("Produk tidak ditemukan".to_owned()));
+            }
             let r: VariantRow = sqlx::query_as(
                 "INSERT INTO product_variants \
                     (id, tenant_id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
@@ -215,57 +275,65 @@ pub async fn create_variant(
                            product_fulfillment_mode::text, po_quota_weight, selling_price, \
                            weight_gram, is_active",
             )
-            .bind(id)
-            .bind(ctx.tenant_id)
-            .bind(product_id)
-            .bind(&sku)
-            .bind(&name)
-            .bind(barcode)
-            .bind(req.linked_inventory_item_id)
-            .bind(&mode)
-            .bind(weight)
-            .bind(price)
-            .bind(w_gram)
-            .bind(is_active)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            .bind(id).bind(ctx.tenant_id).bind(product_id).bind(&sku).bind(&name).bind(barcode)
+            .bind(req.linked_inventory_item_id).bind(&mode).bind(weight).bind(price).bind(w_gram).bind(is_active)
+            .fetch_one(&mut *tx).await.map_err(map_db_err)?;
+            insert_catalog_audit(
+                &mut tx, ctx.tenant_id, ctx.user.user_id,
+                "CATALOG_VARIANT_CREATE", "product_variants", id,
+                serde_json::json!({ "product_id": product_id, "sku_code": sku }),
+            ).await?;
             let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, r, true).await?;
             Ok((enriched, tx))
         },
-    )
-    .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(ApiEnvelope::ok(dto, "Varian produk dibuat")),
-    ))
+    ).await?;
+    Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(dto, "Varian produk dibuat"))))
 }
 
 pub async fn update_variant(
     State(st): State<AppState>,
     ctx: TenantContext,
     Path((product_id, variant_id)): Path<(Uuid, Uuid)>,
-    Json(req): Json<UpsertProductVariantRequest>,
+    Json(req): Json<UpdateProductVariantRequest>,
 ) -> AppResult<Json<ApiEnvelope<ProductVariantDto>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let sku = non_empty("sku_code", &req.sku_code)?;
-    let name = non_empty("name", &req.name)?;
-    let mode = validate_fulfillment_mode(req.product_fulfillment_mode.as_deref())?;
-    let weight = req.po_quota_weight.unwrap_or(1);
-    if weight < 1 {
+    let next_sku = match req.sku_code.as_deref() { Some(s) => Some(non_empty("sku_code", s)?), None => None };
+    let next_name = match req.name.as_deref() { Some(s) => Some(non_empty("name", s)?), None => None };
+    let next_mode = match req.product_fulfillment_mode.as_deref() { Some(s) => Some(validate_fulfillment_mode(Some(s))?), None => None };
+    if req.po_quota_weight.is_some_and(|w| w < 1) {
         return Err(AppError::validation("po_quota_weight", "Minimal 1"));
     }
-    let price = parse_non_neg_dec("selling_price", &req.selling_price)?;
-    let w_gram = parse_opt_dec("weight_gram", req.weight_gram.as_deref())?;
-    let barcode = norm_opt_str(req.barcode);
-    let is_active = req.is_active.unwrap_or(true);
+    let next_price = match req.selling_price.as_deref() { Some(s) if !s.trim().is_empty() => Some(parse_non_neg_dec("selling_price", s)?), _ => None };
+    let next_wgram = match req.weight_gram.as_deref() { Some(s) if !s.trim().is_empty() => parse_opt_dec("weight_gram", Some(s))?, _ => None };
 
     let dto = with_tenant_tx(
-        &st.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
+        &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
-            let r: Option<VariantRow> = sqlx::query_as(
+            let ex: Option<VariantRow> = sqlx::query_as(
+                "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
+                        product_fulfillment_mode::text, po_quota_weight, selling_price, \
+                        weight_gram, is_active \
+                 FROM product_variants \
+                 WHERE id=$1 AND product_id=$2 AND tenant_id=$3 AND deleted_at IS NULL",
+            )
+            .bind(variant_id).bind(product_id).bind(ctx.tenant_id)
+            .fetch_optional(&mut *tx).await.map_err(map_db_err)?;
+            let Some(cur) = ex else { return Ok((None, tx)); };
+
+            let inv_id = req.linked_inventory_item_id.unwrap_or(cur.5);
+            if req.linked_inventory_item_id.is_some() {
+                ensure_inventory_item_owned(&mut tx, ctx.tenant_id, inv_id, "linked_inventory_item_id").await?;
+            }
+            let sku = next_sku.unwrap_or(cur.2);
+            let name = next_name.unwrap_or(cur.3);
+            let barcode = match req.barcode { Some(b) => norm_opt_str(Some(b)), None => cur.4 };
+            let mode = next_mode.unwrap_or(cur.6);
+            let weight = req.po_quota_weight.unwrap_or(cur.7);
+            let price = next_price.unwrap_or(cur.8);
+            let w_gram = next_wgram.or(cur.9);
+            let is_active = req.is_active.unwrap_or(cur.10);
+
+            let row: VariantRow = sqlx::query_as(
                 "UPDATE product_variants \
                  SET sku_code=$4, name=$5, barcode=$6, linked_inventory_item_id=$7, \
                      product_fulfillment_mode=$8::product_fulfillment_mode, po_quota_weight=$9, \
@@ -275,33 +343,21 @@ pub async fn update_variant(
                            product_fulfillment_mode::text, po_quota_weight, selling_price, \
                            weight_gram, is_active",
             )
-            .bind(variant_id)
-            .bind(product_id)
-            .bind(ctx.tenant_id)
-            .bind(&sku)
-            .bind(&name)
-            .bind(barcode)
-            .bind(req.linked_inventory_item_id)
-            .bind(&mode)
-            .bind(weight)
-            .bind(price)
-            .bind(w_gram)
-            .bind(is_active)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-            let Some(row) = r else {
-                return Ok((None, tx));
-            };
+            .bind(variant_id).bind(product_id).bind(ctx.tenant_id)
+            .bind(&sku).bind(&name).bind(barcode).bind(inv_id).bind(&mode)
+            .bind(weight).bind(price).bind(w_gram).bind(is_active)
+            .fetch_one(&mut *tx).await.map_err(map_db_err)?;
+            insert_catalog_audit(
+                &mut tx, ctx.tenant_id, ctx.user.user_id,
+                "CATALOG_VARIANT_UPDATE", "product_variants", variant_id,
+                serde_json::json!({ "sku_code": sku, "is_active": is_active }),
+            ).await?;
             let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, row, true).await?;
             Ok((Some(enriched), tx))
         },
-    )
-    .await?;
+    ).await?;
     let Some(res) = dto else {
-        return Err(AppError::NotFound(
-            "Varian produk tidak ditemukan".to_owned(),
-        ));
+        return Err(AppError::NotFound("Varian produk tidak ditemukan".to_owned()));
     };
     Ok(Json(ApiEnvelope::ok(res, "Varian produk diperbarui")))
 }
@@ -313,31 +369,27 @@ pub async fn delete_variant(
 ) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let n = with_tenant_tx(
-        &st.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
+        &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            guard_delete_variant(&mut tx, ctx.tenant_id, variant_id).await?;
             let res = sqlx::query(
                 "UPDATE product_variants SET deleted_at=NOW(), is_active=false, updated_at=NOW() \
                  WHERE id=$1 AND product_id=$2 AND tenant_id=$3 AND deleted_at IS NULL",
             )
-            .bind(variant_id)
-            .bind(product_id)
-            .bind(ctx.tenant_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            .bind(variant_id).bind(product_id).bind(ctx.tenant_id)
+            .execute(&mut *tx).await.map_err(map_db_err)?;
+            if res.rows_affected() > 0 {
+                insert_catalog_audit(
+                    &mut tx, ctx.tenant_id, ctx.user.user_id,
+                    "CATALOG_VARIANT_DELETE", "product_variants", variant_id,
+                    serde_json::json!({ "product_id": product_id }),
+                ).await?;
+            }
             Ok((res.rows_affected(), tx))
         },
-    )
-    .await?;
+    ).await?;
     if n == 0 {
-        return Err(AppError::NotFound(
-            "Varian produk tidak ditemukan".to_owned(),
-        ));
+        return Err(AppError::NotFound("Varian produk tidak ditemukan".to_owned()));
     }
-    Ok(Json(ApiEnvelope::ok(
-        serde_json::json!({ "deleted": true }),
-        "Varian produk dihapus",
-    )))
+    Ok(Json(ApiEnvelope::ok(serde_json::json!({ "deleted": true }), "Varian produk dihapus")))
 }

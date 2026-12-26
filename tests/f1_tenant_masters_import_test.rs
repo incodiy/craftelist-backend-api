@@ -98,6 +98,14 @@ fn f1_rbac_and_last_owner_guards() {
     assert!(can_cancel_privacy_request("PENDING"));
     assert!(!can_cancel_privacy_request("COMPLETED"));
     assert!(!can_cancel_privacy_request("REJECTED"));
+
+    // Catalog modifier link dedup preserves order
+    let g1 = Uuid::now_v7();
+    let g2 = Uuid::now_v7();
+    assert_eq!(
+        craftelist_api::routes::catalog_links_routes::dedup_group_ids(&[g1, g2, g1]),
+        vec![g1, g2]
+    );
 }
 
 #[test]

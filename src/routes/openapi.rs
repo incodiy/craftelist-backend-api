@@ -2,18 +2,27 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use crate::response::PaginationMeta;
-use crate::routes::catalog_routes::{
-    CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto, UpsertProductRequest,
+use crate::routes::catalog_links_routes::{
+    ProductModifierGroupLinksDto, SetProductModifierGroupsRequest,
 };
-use crate::routes::catalog_variant_routes::{ProductVariantDto, UpsertProductVariantRequest};
-use crate::routes::inventory_item_routes::{InventoryItemDto, UpsertInventoryItemRequest};
+use crate::routes::catalog_routes::{
+    CreateProductRequest, CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto,
+    UpdateProductRequest,
+};
+use crate::routes::catalog_variant_routes::{
+    CreateProductVariantRequest, ProductVariantDto, UpdateProductVariantRequest,
+};
+use crate::routes::inventory_item_routes::{
+    CreateInventoryItemRequest, InventoryItemDto, UpdateInventoryItemRequest,
+};
 use crate::routes::inventory_lot_routes::{InventoryLotDto, LotWriteOffDto, LotWriteOffRequest};
 use crate::routes::master_extra_routes::{ExpenseCategoryDto, SupplierDto, WasteReasonDto};
 use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
 use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, WarehouseDto};
 use crate::routes::modifier_routes::{
-    ModifierDto, ModifierGroupDto, UpsertModifierGroupRequest, UpsertModifierRequest,
+    CreateModifierGroupRequest, ModifierDto, ModifierGroupDto, UpdateModifierGroupRequest,
+    UpsertModifierRequest,
 };
 use crate::routes::order_dto::{
     AddOrderPaymentRequest, CreateOrderRequest, OrderDto, OrderItemDto, OrderItemInput,
@@ -141,15 +150,21 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         WebhookTokenRotationDto,
         PrivacyRequestDto,
         InventoryItemDto,
-        UpsertInventoryItemRequest,
+        CreateInventoryItemRequest,
+        UpdateInventoryItemRequest,
         ProductDto,
-        UpsertProductRequest,
+        CreateProductRequest,
+        UpdateProductRequest,
+        ProductModifierGroupLinksDto,
+        SetProductModifierGroupsRequest,
         InlineRecipeInput,
         CreateProductWithRecipeRequest,
         ProductVariantDto,
-        UpsertProductVariantRequest,
+        CreateProductVariantRequest,
+        UpdateProductVariantRequest,
         ModifierGroupDto,
-        UpsertModifierGroupRequest,
+        CreateModifierGroupRequest,
+        UpdateModifierGroupRequest,
         ModifierDto,
         UpsertModifierRequest,
         RecipeDto,

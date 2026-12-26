@@ -69,6 +69,7 @@ pub struct PublicModifierDto {
 pub struct PublicModifierGroupDto {
     pub id: Uuid,
     pub name: String,
+    pub selection_mode: String,
     pub is_required: bool,
     pub min_select: i32,
     pub max_select: i32,

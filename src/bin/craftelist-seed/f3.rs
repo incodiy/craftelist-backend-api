@@ -242,7 +242,7 @@ async fn ensure_recipe(
 
 pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3Context> {
     let ctx_clone = ctx.clone();
-    with_tenant_tx(pool, ctx.oven_tenant_id, ctx.owner_id, move |mut tx| async move {
+    let res = with_tenant_tx(pool, ctx.oven_tenant_id, ctx.owner_id, move |mut tx| async move {
         let mut items = HashMap::new();
         let mut item_costs = HashMap::new();
 
@@ -365,7 +365,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
 
         ensure_product_with_variants(&mut tx, &ctx_clone, ProductSeed {
             cat_key: "PROD_CAKE", slug: "bcg-reg", name: "Brownies Citra Reguler 20x10",
-            description: "Brownies cokelat panggang dengan paritas resep BROCIT_SYSTEM_v2.1.", published: true,
+            description: "Brownies cokelat panggang dengan tekstur fudgy dan aroma cokelat pekat.", published: true,
             variants: &[("BCG-REG", "Reguler 20x10", items["BCG-REG"], "55000")],
         }).await?;
         ensure_product_with_variants(&mut tx, &ctx_clone, ProductSeed {
@@ -381,7 +381,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         // Selling price intentionally low relative to HPP to surface MARGIN_EROSION alert
         ensure_product_with_variants(&mut tx, &ctx_clone, ProductSeed {
             cat_key: "PROD_CAKE", slug: "chiffon-pandan", name: "Chiffon Cake Pandan",
-            description: "Chiffon pandan lembut edisi promo uji margin erosion.", published: false,
+            description: "Chiffon pandan lembut beraroma daun pandan pilihan.", published: false,
             variants: &[("CFP-01", "Loyang Mini", items["CFP-01"], "18000")],
         }).await?;
 
@@ -422,5 +422,40 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         .execute(&mut *tx).await?;
 
         Ok((SeedF3Context { items, item_costs, recipes }, tx))
+    }).await?;
+    seed_roti_nusantara_catalog(pool, ctx.owner_id).await?;
+    Ok(res)
+}
+
+async fn seed_roti_nusantara_catalog(pool: &PgPool, actor_id: Uuid) -> AppResult<()> {
+    let row: Option<(Uuid, Uuid)> = craftelist_api::db::rls_tx::with_superadmin_tx(pool, actor_id, |mut tx| async move {
+        let t: Option<(Uuid, Uuid)> = sqlx::query_as("SELECT id, owner_user_id FROM tenants WHERE slug='roti-nusantara' AND deleted_at IS NULL LIMIT 1").fetch_optional(&mut *tx).await?;
+        Ok((t, tx))
+    }).await?;
+    let Some((tid, owner_id)) = row else { return Ok(()); };
+    with_tenant_tx(pool, tid, owner_id, move |mut tx| async move {
+        let cat: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM categories WHERE tenant_id=$1 AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1").bind(tid).fetch_optional(&mut *tx).await?;
+        let unit: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM units WHERE tenant_id=$1 AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1").bind(tid).fetch_optional(&mut *tx).await?;
+        let (Some((cat_id,)), Some((unit_id,))) = (cat, unit) else { return Ok(((), tx)); };
+        let mut fg_id = Uuid::now_v7();
+        for (sku, name, itype, cost) in [("RN-BHN-01", "Tepung Protein Tinggi", "RAW_MATERIAL", "14000"), ("RN-FG-01", "Roti Tawar Gandum", "FINISHED_GOOD", "0")] {
+            let ex: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM inventory_items WHERE tenant_id=$1 AND sku_code=$2 AND deleted_at IS NULL").bind(tid).bind(sku).fetch_optional(&mut *tx).await?;
+            let id = if let Some((eid,)) = ex { eid } else {
+                let nid = Uuid::now_v7();
+                sqlx::query("INSERT INTO inventory_items (id,tenant_id,sku_code,name,item_type,category_id,base_unit_id,pack_size_base_qty,reference_unit_cost,min_stock_alert) VALUES ($1,$2,$3,$4,$5::inventory_item_type,$6,$7,1,$8,0)")
+                    .bind(nid).bind(tid).bind(sku).bind(name).bind(itype).bind(cat_id).bind(unit_id).bind(dec(cost)).execute(&mut *tx).await?;
+                nid
+            };
+            if sku == "RN-FG-01" { fg_id = id; }
+        }
+        let pex: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM products WHERE tenant_id=$1 AND slug='roti-tawar-gandum' AND deleted_at IS NULL").bind(tid).fetch_optional(&mut *tx).await?;
+        if pex.is_none() {
+            let pid = Uuid::now_v7();
+            sqlx::query("INSERT INTO products (id,tenant_id,category_id,name,slug,description,is_preorder_enabled,is_ready_stock_enabled,is_published_storefront) VALUES ($1,$2,$3,'Roti Tawar Gandum','roti-tawar-gandum','Roti tawar gandum panggang segar harian.',true,true,true)")
+                .bind(pid).bind(tid).bind(cat_id).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO product_variants (id,tenant_id,product_id,sku_code,name,linked_inventory_item_id,product_fulfillment_mode,po_quota_weight,selling_price,is_active) VALUES ($1,$2,$3,'RN-RTG-01','Loaf 400g',$4,'HYBRID'::product_fulfillment_mode,1,26000,true)")
+                .bind(Uuid::now_v7()).bind(tid).bind(pid).bind(fg_id).execute(&mut *tx).await?;
+        }
+        Ok(((), tx))
     }).await
 }

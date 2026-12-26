@@ -246,13 +246,13 @@ pub async fn list_public_products(
             .await
             .map_err(map_db_err)?;
 
-            type GrpRow = (Uuid, String, bool, i32, i32);
+            type GrpRow = (Uuid, String, String, bool, i32, i32);
             let grps: Vec<GrpRow> = sqlx::query_as(
-                "SELECT mg.id, mg.name, mg.is_required, mg.min_select, mg.max_select \
+                "SELECT mg.id, mg.name, mg.selection_mode::text, mg.is_required, mg.min_select, mg.max_select \
                  FROM product_modifier_group_links l \
                  JOIN modifier_groups mg ON mg.id = l.modifier_group_id AND mg.tenant_id = l.tenant_id \
                  WHERE l.tenant_id=$1 AND l.product_id=$2 AND l.deleted_at IS NULL AND mg.deleted_at IS NULL \
-                 ORDER BY mg.created_at ASC",
+                 ORDER BY l.sort_order ASC, mg.created_at ASC",
             )
             .bind(tid)
             .bind(p.0)
@@ -276,9 +276,10 @@ pub async fn list_public_products(
                 mod_groups.push(PublicModifierGroupDto {
                     id: g.0,
                     name: g.1,
-                    is_required: g.2,
-                    min_select: g.3,
-                    max_select: g.4,
+                    selection_mode: g.2,
+                    is_required: g.3,
+                    min_select: g.4,
+                    max_select: g.5,
                     modifiers: mods
                         .into_iter()
                         .map(|m| PublicModifierDto {

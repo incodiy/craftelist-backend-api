@@ -20,14 +20,15 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, catalog_routes, catalog_variant_routes, export_routes,
-    finance_routes, health, import_routes, inventory_item_routes, inventory_lot_detail, inventory_lot_routes,
-    master_extra_routes, master_misc_routes, master_payment_routes, master_routes, media,
-    member_routes, modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
+    admin_routes, auth, billing_routes, catalog_links_routes, catalog_routes,
+    catalog_variant_routes, export_routes, finance_routes, health, import_routes,
+    inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
+    master_misc_routes, master_payment_routes, master_routes, media, member_routes,
+    modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
     payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
-    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, shift_routes, tenant_routes, w15_router,
-    w2_router, w3_router, webhook_routes,
+    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, shift_routes,
+    tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
 
@@ -303,32 +304,13 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(inventory_item_routes::list_inventory_items)
                 .post(inventory_item_routes::create_inventory_item),
         )
-        .route(
-            "/api/v1/inventory-items/{item_id}",
-            patch(inventory_item_routes::update_inventory_item)
-                .delete(inventory_item_routes::delete_inventory_item),
-        )
-        .route(
-            "/api/v1/products",
-            get(catalog_routes::list_products).post(catalog_routes::create_product),
-        )
-        .route(
-            "/api/v1/products/with-recipe",
-            post(catalog_routes::create_product_with_recipe),
-        )
-        .route(
-            "/api/v1/products/{product_id}",
-            patch(catalog_routes::update_product).delete(catalog_routes::delete_product),
-        )
-        .route(
-            "/api/v1/products/{product_id}/variants",
-            get(catalog_variant_routes::list_variants).post(catalog_variant_routes::create_variant),
-        )
-        .route(
-            "/api/v1/products/{product_id}/variants/{variant_id}",
-            patch(catalog_variant_routes::update_variant)
-                .delete(catalog_variant_routes::delete_variant),
-        )
+        .route("/api/v1/inventory-items/{item_id}", get(inventory_item_routes::get_inventory_item).patch(inventory_item_routes::update_inventory_item).delete(inventory_item_routes::delete_inventory_item))
+        .route("/api/v1/products", get(catalog_routes::list_products).post(catalog_routes::create_product))
+        .route("/api/v1/products/with-recipe", post(catalog_routes::create_product_with_recipe))
+        .route("/api/v1/products/{product_id}", get(catalog_links_routes::get_product).patch(catalog_routes::update_product).delete(catalog_routes::delete_product))
+        .route("/api/v1/products/{product_id}/modifier-groups", get(catalog_links_routes::get_product_modifier_groups).put(catalog_links_routes::set_product_modifier_groups))
+        .route("/api/v1/products/{product_id}/variants", get(catalog_variant_routes::list_variants).post(catalog_variant_routes::create_variant))
+        .route("/api/v1/products/{product_id}/variants/{variant_id}", patch(catalog_variant_routes::update_variant).delete(catalog_variant_routes::delete_variant))
         .route(
             "/api/v1/modifiers/groups",
             get(modifier_routes::list_modifier_groups).post(modifier_routes::create_modifier_group),
