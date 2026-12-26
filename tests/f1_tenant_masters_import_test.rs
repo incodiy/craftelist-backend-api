@@ -20,6 +20,9 @@ use craftelist_api::services::member_service::{
     validate_staff_full_name,
 };
 use uuid::Uuid;
+use craftelist_api::services::privacy_service::{
+    can_cancel_privacy_request, validate_privacy_reason, validate_source_channel,
+};
 use craftelist_api::services::tenant_service::{
     validate_business_name, validate_coordinates, validate_tax_rate, validate_timezone_iana,
 };
@@ -76,6 +79,25 @@ fn f1_rbac_and_last_owner_guards() {
     let u1 = Uuid::now_v7();
     let u2 = Uuid::now_v7();
     assert_eq!(dedup_uuids(&[u1, u2, u1, u2]), vec![u1, u2]);
+
+    // UU PDP privacy helpers
+    assert_eq!(validate_source_channel(None).ok().as_deref(), Some("WEB"));
+    assert_eq!(
+        validate_source_channel(Some("mobile_app")).ok().as_deref(),
+        Some("MOBILE_APP")
+    );
+    assert!(matches!(
+        validate_source_channel(Some("CARRIER_PIGEON")),
+        Err(AppError::Validation { .. })
+    ));
+    assert_eq!(validate_privacy_reason(Some("  ")).ok().flatten(), None);
+    assert!(matches!(
+        validate_privacy_reason(Some(&"a".repeat(501))),
+        Err(AppError::Validation { .. })
+    ));
+    assert!(can_cancel_privacy_request("PENDING"));
+    assert!(!can_cancel_privacy_request("COMPLETED"));
+    assert!(!can_cancel_privacy_request("REJECTED"));
 }
 
 #[test]

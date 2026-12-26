@@ -592,7 +592,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "privacy export: {exp}");
+    assert_eq!(st, StatusCode::ACCEPTED, "privacy export: {exp}");
     assert_eq!(exp["data"]["request_type"], "EXPORT");
     let (st, del) = send_json(
         r,
@@ -603,7 +603,7 @@ async fn live_pg_5a_5b_end_to_end_suite() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "privacy delete: {del}");
+    assert_eq!(st, StatusCode::ACCEPTED, "privacy delete: {del}");
     assert_eq!(del["data"]["request_type"], "DELETION");
 
     // T_LIVE_07: Superadmin + Server-Authoritative Billing Checkout + Platform Webhook Idempotency

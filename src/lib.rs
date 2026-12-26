@@ -10,7 +10,7 @@ pub mod services;
 pub mod storage;
 pub mod worker;
 
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
@@ -53,14 +53,12 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/me", get(auth::me))
-        .route(
-            "/api/v1/auth/me/export",
-            post(privacy_routes::request_export),
-        )
-        .route(
-            "/api/v1/auth/me/delete-request",
-            post(privacy_routes::request_delete),
-        )
+        .route("/api/v1/auth/me/export", post(privacy_routes::request_export))
+        .route("/api/v1/auth/me/delete-request", post(privacy_routes::request_delete))
+        .route("/api/v1/auth/me/privacy-requests", get(privacy_routes::list_privacy_requests))
+        .route("/api/v1/auth/me/privacy-requests/{request_id}", delete(privacy_routes::cancel_privacy_request))
+        .route("/api/v1/auth/me/privacy-requests/{request_id}/download", get(privacy_routes::download_privacy_export))
+        .route("/api/v1/auth/me/privacy-consents", get(privacy_routes::list_privacy_consents))
         // Media & Private Assets
         .route(
             "/api/v1/media/upload-url",

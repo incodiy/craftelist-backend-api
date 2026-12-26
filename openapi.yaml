@@ -94,7 +94,17 @@ paths:
       tags: [Auth & UU PDP]
       summary: Meminta ekspor data pribadi pengguna (UU PDP)
       operationId: authExportPrivacyData
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PrivacyRequestInput' }
       responses:
+        '200':
+          description: Tiket ekspor aktif eksisting dikembalikan (idempoten)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivacyRequestEnvelope' }
         '202':
           description: Permintaan ekspor dibuat
           content:
@@ -106,16 +116,79 @@ paths:
       summary: Penghapusan/anonimisasi akun mandiri in-app (UU PDP & App Store)
       operationId: authDeleteAccountRequest
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/DeleteAccountRequest' }
+            schema: { $ref: '#/components/schemas/PrivacyRequestInput' }
       responses:
+        '200':
+          description: Tiket penghapusan aktif eksisting dikembalikan (idempoten)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivacyRequestEnvelope' }
         '202':
           description: Permintaan penghapusan akun dibuat
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PrivacyRequestEnvelope' }
+  /auth/me/privacy-requests:
+    get:
+      tags: [Auth & UU PDP]
+      summary: Daftar riwayat permintaan ekspor & penghapusan akun milik sendiri
+      operationId: listMyPrivacyRequests
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: Riwayat permintaan privasi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivacyRequestListEnvelope' }
+  /auth/me/privacy-requests/{request_id}:
+    delete:
+      tags: [Auth & UU PDP]
+      summary: Membatalkan permintaan privasi yang masih PENDING milik sendiri
+      operationId: cancelMyPrivacyRequest
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Permintaan dibatalkan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivacyRequestEnvelope' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /auth/me/privacy-requests/{request_id}/download:
+    get:
+      tags: [Auth & UU PDP]
+      summary: Mengunduh snapshot JSON data pribadi untuk tiket EXPORT milik sendiri
+      operationId: downloadMyPrivacyExport
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Berkas JSON snapshot data pribadi
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /auth/me/privacy-consents:
+    get:
+      tags: [Auth & UU PDP]
+      summary: Daftar bukti persetujuan kebijakan privasi (UU PDP) milik sendiri
+      operationId: listMyPrivacyConsents
+      responses:
+        '200':
+          description: Riwayat persetujuan privasi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivacyConsentListEnvelope' }
   /auth/me/device-tokens:
     post:
       tags: [Auth & UU PDP]
@@ -2093,16 +2166,36 @@ components:
         is_superadmin: { type: boolean }
         memberships: { type: array, items: { $ref: '#/components/schemas/UserTenantMembershipDto' } }
     AuthMeEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/UserProfileDto' } } }
+    PrivacyRequestInput:
+      type: object
+      properties:
+        source_channel: { type: string, enum: [WEB, MOBILE_APP, API] }
+        reason: { type: string, maxLength: 500, nullable: true }
     PrivacyRequestDto:
       type: object
-      required: [id, request_type, status, created_at]
+      required: [id, request_type, source_channel, status, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         request_type: { type: string, enum: [EXPORT, DELETION] }
+        source_channel: { type: string, enum: [WEB, MOBILE_APP, API] }
         status: { type: string, enum: [PENDING, PROCESSING, COMPLETED, REJECTED] }
-        export_asset_id: { type: string, format: uuid }
+        reason: { type: string, nullable: true }
+        export_asset_id: { type: string, format: uuid, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PrivacyConsentDto:
+      type: object
+      required: [id, controller_scope, policy_version, consented_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid, nullable: true }
+        controller_scope: { type: string, enum: [PLATFORM, TENANT] }
+        policy_version: { type: string }
+        consented_at: { type: string, format: date-time }
     PrivacyRequestEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PrivacyRequestDto' } } }
+    PrivacyRequestListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PrivacyRequestDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    PrivacyConsentListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PrivacyConsentDto' } } } }
     RegisterDeviceTokenRequest:
       type: object
       required: [platform, fcm_token]

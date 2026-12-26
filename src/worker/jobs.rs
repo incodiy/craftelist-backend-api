@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::rls_tx::with_worker_tx;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::order_service::release_po_quota_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::storage::s3::S3Signer;
@@ -151,14 +151,15 @@ pub async fn process_privacy_exports(pool: &PgPool, s3: &S3Signer) -> AppResult<
                     .await
                     .map_err(map_db_err)?;
 
-            let consents: Vec<(String, String, bool)> = sqlx::query_as(
-                "SELECT consent_type::text, policy_version, granted \
-                 FROM privacy_consents WHERE user_id = $1 ORDER BY created_at ASC",
-            )
-            .bind(user_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            let consents: Vec<(Option<Uuid>, String, String, chrono::DateTime<chrono::Utc>)> =
+                sqlx::query_as(
+                    "SELECT tenant_id, controller_scope::text, policy_version, consented_at \
+                     FROM privacy_consents WHERE user_id = $1 ORDER BY consented_at ASC",
+                )
+                .bind(user_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
 
             let memberships: Vec<(Uuid, String, bool)> = sqlx::query_as(
                 "SELECT tenant_id, role::text, is_active \
@@ -171,7 +172,7 @@ pub async fn process_privacy_exports(pool: &PgPool, s3: &S3Signer) -> AppResult<
 
             let saved_tenants: Vec<(Uuid, String)> = sqlx::query_as(
                 "SELECT tenant_id, saved_via::text \
-                 FROM customer_saved_tenants WHERE user_id = $1 AND deleted_at IS NULL",
+                 FROM customer_saved_tenants WHERE customer_user_id = $1 AND deleted_at IS NULL",
             )
             .bind(user_id)
             .fetch_all(&mut *tx)
@@ -186,8 +187,8 @@ pub async fn process_privacy_exports(pool: &PgPool, s3: &S3Signer) -> AppResult<
                     "full_name": full_name,
                     "phone": phone,
                 })),
-                "consents": consents.into_iter().map(|(ct, pv, g)| json!({
-                    "consent_type": ct, "policy_version": pv, "granted": g
+                "consents": consents.into_iter().map(|(tid, scope, pv, at)| json!({
+                    "tenant_id": tid, "controller_scope": scope, "policy_version": pv, "consented_at": at
                 })).collect::<Vec<_>>(),
                 "tenant_memberships": memberships.into_iter().map(|(tid, r, a)| json!({
                     "tenant_id": tid, "role": r, "is_active": a
@@ -197,7 +198,8 @@ pub async fn process_privacy_exports(pool: &PgPool, s3: &S3Signer) -> AppResult<
                 })).collect::<Vec<_>>(),
             });
 
-            let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+            let bytes = serde_json::to_vec(&payload)
+                .map_err(|e| AppError::Internal(format!("privacy export serialize error: {e}")))?;
             let sha256_hex = hex::encode(Sha256::digest(&bytes));
             let size_bytes = bytes.len() as i64;
             let asset_id = Uuid::now_v7();
