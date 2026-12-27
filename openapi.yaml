@@ -3537,6 +3537,79 @@ paths:
       parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedDownloadUrlEnvelope' } } } }
+  /reports/sales:
+    get:
+      tags: [Reporting Hub]
+      summary: Laporan penjualan, kanal, SKU teratas, dan daily_metric_rollups
+      operationId: getSalesReport
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { success: { type: boolean }, data: { $ref: '#/components/schemas/SalesReportDto' }, message: { type: string } } } } } }
+  /reports/inventory:
+    get:
+      tags: [Reporting Hub]
+      summary: Laporan saldo stok, lot H-7/expired, dan waste write-off
+      operationId: getInventoryReport
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { success: { type: boolean }, data: { $ref: '#/components/schemas/InventoryReportDto' }, message: { type: string } } } } } }
+  /reports/hr:
+    get:
+      tags: [Reporting Hub]
+      summary: Laporan absensi, lembur, dan ringkasan payroll SDM
+      operationId: getHrReport
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { success: { type: boolean }, data: { $ref: '#/components/schemas/HrReportDto' }, message: { type: string } } } } } }
+  /reports/rollups/refresh:
+    post:
+      tags: [Reporting Hub]
+      summary: Segarkan cache daily_metric_rollups dari data transaksi aktual
+      operationId: refreshDailyMetricRollups
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /reports/schedules:
+    get:
+      tags: [Reporting Hub]
+      summary: Daftar jadwal laporan tautan aman (tanpa lampiran sensitif)
+      operationId: listReportSchedules
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { success: { type: boolean }, data: { type: array, items: { $ref: '#/components/schemas/ReportScheduleDto' } }, message: { type: string } } } } } }
+    post:
+      tags: [Reporting Hub]
+      summary: Tambah jadwal laporan tautan aman (Reporting FULL)
+      operationId: createReportSchedule
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateReportScheduleRequest' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /reports/schedules/{id}:
+    delete:
+      tags: [Reporting Hub]
+      summary: Hapus jadwal laporan aman
+      operationId: deleteReportSchedule
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /exports/{job_id}/signed-url:
+    get:
+      tags: [Reporting Hub]
+      summary: Pre-signed download URL (<= 5 menit) untuk PDF async yang sudah COMPLETED
+      operationId: getExportSignedUrl
+      parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedDownloadUrlEnvelope' } } } }
 
 components:
   securitySchemes:
@@ -6923,3 +6996,112 @@ components:
       type: object
       required: [success, message, data]
       properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/GatewaySettlementDto' } } }
+    SalesReportPointDto:
+      type: object
+      required: [metric_date, orders_count, gross_revenue, net_revenue, direct_cogs, waste_expense, gateway_fee]
+      properties:
+        metric_date: { type: string, format: date }
+        orders_count: { type: integer }
+        gross_revenue: { $ref: '#/components/schemas/DecimalString' }
+        net_revenue: { $ref: '#/components/schemas/DecimalString' }
+        direct_cogs: { $ref: '#/components/schemas/DecimalString' }
+        waste_expense: { $ref: '#/components/schemas/DecimalString' }
+        gateway_fee: { $ref: '#/components/schemas/DecimalString' }
+    SalesChannelBreakdownDto:
+      type: object
+      required: [channel, orders_count, revenue]
+      properties:
+        channel: { type: string }
+        orders_count: { type: integer }
+        revenue: { $ref: '#/components/schemas/DecimalString' }
+    SalesTopSkuDto:
+      type: object
+      required: [sku_name, qty_sold, revenue]
+      properties:
+        sku_name: { type: string }
+        qty_sold: { $ref: '#/components/schemas/DecimalString' }
+        revenue: { $ref: '#/components/schemas/DecimalString' }
+    SalesReportDto:
+      type: object
+      required: [date_from, date_to, total_orders, gross_revenue, net_revenue, direct_cogs, total_gateway_fee, channels, top_skus, daily_rollups]
+      properties:
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        total_orders: { type: integer }
+        gross_revenue: { $ref: '#/components/schemas/DecimalString' }
+        net_revenue: { $ref: '#/components/schemas/DecimalString' }
+        direct_cogs: { $ref: '#/components/schemas/DecimalString' }
+        total_gateway_fee: { $ref: '#/components/schemas/DecimalString' }
+        channels: { type: array, items: { $ref: '#/components/schemas/SalesChannelBreakdownDto' } }
+        top_skus: { type: array, items: { $ref: '#/components/schemas/SalesTopSkuDto' } }
+        daily_rollups: { type: array, items: { $ref: '#/components/schemas/SalesReportPointDto' } }
+    InventoryExpiringLotDto:
+      type: object
+      required: [lot_code, item_name, outlet_code, qty_remaining, remaining_value, status_tag]
+      properties:
+        lot_code: { type: string }
+        item_name: { type: string }
+        outlet_code: { type: string }
+        expiry_date: { type: [string, 'null'], format: date }
+        qty_remaining: { $ref: '#/components/schemas/DecimalString' }
+        remaining_value: { $ref: '#/components/schemas/DecimalString' }
+        status_tag: { type: string }
+    InventoryReportDto:
+      type: object
+      required: [active_lots_count, total_stock_value, expiring_soon_count, expired_pending_count, waste_writeoff_total, lots_attention]
+      properties:
+        active_lots_count: { type: integer }
+        total_stock_value: { $ref: '#/components/schemas/DecimalString' }
+        expiring_soon_count: { type: integer }
+        expired_pending_count: { type: integer }
+        waste_writeoff_total: { $ref: '#/components/schemas/DecimalString' }
+        lots_attention: { type: array, items: { $ref: '#/components/schemas/InventoryExpiringLotDto' } }
+    HrReportRowDto:
+      type: object
+      required: [employee_code, full_name, outlet_label, present_days, late_days, overtime_minutes, missing_clockouts]
+      properties:
+        employee_code: { type: string }
+        full_name: { type: string }
+        outlet_label: { type: string }
+        present_days: { type: integer }
+        late_days: { type: integer }
+        overtime_minutes: { type: integer }
+        missing_clockouts: { type: integer }
+    HrReportDto:
+      type: object
+      required: [date_from, date_to, active_employees, total_attendance_logs, total_overtime_minutes, active_cash_advances, payroll_included, rows]
+      properties:
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        active_employees: { type: integer }
+        total_attendance_logs: { type: integer }
+        total_overtime_minutes: { type: integer }
+        active_cash_advances: { $ref: '#/components/schemas/DecimalString' }
+        latest_payroll_net: { oneOf: [{ $ref: '#/components/schemas/DecimalString' }, { type: 'null' }] }
+        payroll_included: { type: boolean }
+        rows: { type: array, items: { $ref: '#/components/schemas/HrReportRowDto' } }
+    ReportScheduleDto:
+      type: object
+      required: [id, report_type, export_format, cadence, channel, recipient_target, filter_params, is_active, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        report_type: { type: string }
+        export_format: { type: string }
+        cadence: { type: string }
+        channel: { type: string }
+        recipient_target: { type: string }
+        filter_params: { type: object }
+        last_run_at: { type: [string, 'null'], format: date-time }
+        next_run_at: { type: [string, 'null'], format: date-time }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+    CreateReportScheduleRequest:
+      type: object
+      required: [report_type, export_format, cadence, channel, recipient_target]
+      properties:
+        report_type: { type: string }
+        export_format: { type: string }
+        cadence: { type: string }
+        channel: { type: string }
+        recipient_target: { type: string }
+        filter_params: { type: object }

@@ -58,6 +58,7 @@ pub mod purchase_routes;
 pub mod recipe_dto;
 pub mod recipe_routes;
 pub mod report_export_routes;
+pub mod report_hub_routes;
 pub mod shift_routes;
 pub mod tenant_routes;
 pub mod transfer_routes;

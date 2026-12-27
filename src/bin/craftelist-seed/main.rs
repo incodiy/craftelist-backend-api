@@ -11,6 +11,7 @@ mod f7;
 mod finance_gl;
 mod hr;
 mod hr_full;
+mod reporting;
 mod s3_seed_upload;
 mod seed_config;
 mod w15;
@@ -62,6 +63,7 @@ async fn run() -> craftelist_api::error::AppResult<()> {
         w15_6c::run_w15_6c(&pool, &tctx).await?;
         hr::run_hr_lite_seed(&pool, &tctx).await?;
         finance_gl::run_finance_gl_seed(&pool, &tctx).await?;
+        reporting::run_reporting_seed(&pool, &tctx).await?;
         println!(
             "dev seed complete: tenants=[oven-ibu, roti-nusantara] items={} recipes={} po=3 batches=3 shifts=2 orders=8 cash_entries=8 opnames=2 transfers=1 capex=2 promos=3 notif_samples=4",
             f3_ctx.items.len(),

@@ -136,6 +136,11 @@ use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
 use crate::services::recipe_hpp_types::{
     ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
+use crate::services::report_hub_service::{
+    CreateReportScheduleRequest, HrReportDto, HrReportRowDto, InventoryExpiringLotDto,
+    InventoryReportDto, ReportScheduleDto, SalesChannelBreakdownDto, SalesReportDto,
+    SalesReportPointDto, SalesTopSkuDto,
+};
 use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
 use crate::services::transfer_service::{
@@ -412,7 +417,17 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         CreateRecurringExpenseRequest,
         SettlementItemInputDto,
         CreateGatewaySettlementRequest,
-        GatewaySettlementDto
+        GatewaySettlementDto,
+        SalesReportPointDto,
+        SalesChannelBreakdownDto,
+        SalesTopSkuDto,
+        SalesReportDto,
+        InventoryExpiringLotDto,
+        InventoryReportDto,
+        HrReportRowDto,
+        HrReportDto,
+        ReportScheduleDto,
+        CreateReportScheduleRequest
     ))
 )]
 pub struct ApiDoc;

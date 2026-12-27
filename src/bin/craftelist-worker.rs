@@ -10,6 +10,9 @@ use craftelist_api::worker::jobs::{
 use craftelist_api::worker::notifications_job::{
     enqueue_inventory_alerts, report_unconfigured_queue_health,
 };
+use craftelist_api::worker::report_jobs::{
+    enqueue_due_report_schedules, process_pending_report_exports,
+};
 use craftelist_api::worker::{acquire_lock, release_lock};
 use tracing_subscriber::EnvFilter;
 
@@ -56,6 +59,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(n) if n > 0 => tracing::info!(exports_done = n, "privacy export job completed"),
                         Ok(_) => tracing::debug!("privacy export tick ok (0 pending)"),
                         Err(err) => tracing::error!(error = %err, "privacy export job failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
+                }
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:report_export", 50).await? {
+                    match process_pending_report_exports(&pg, &s3).await {
+                        Ok(n) if n > 0 => tracing::info!(report_exports_done = n, "async PDF report export completed"),
+                        Ok(_) => tracing::debug!("report export tick ok (0 pending)"),
+                        Err(err) => tracing::error!(error = %err, "async PDF report export failed"),
+                    }
+                    match enqueue_due_report_schedules(&pg).await {
+                        Ok(n) if n > 0 => tracing::info!(schedules_queued = n, "scheduled report links enqueued"),
+                        Ok(_) => tracing::debug!("report schedule tick ok (0 due)"),
+                        Err(err) => tracing::error!(error = %err, "report schedule tick failed"),
                     }
                     let _ = release_lock(&mut redis, &guard).await;
                 }

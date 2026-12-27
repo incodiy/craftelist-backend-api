@@ -29,7 +29,7 @@ use crate::routes::{
     order_routes, order_void_routes, payment_gateway_routes, po_quota_routes, privacy_routes,
     product_image_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
-    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, shift_routes,
+    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, report_hub_routes, shift_routes,
     tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
@@ -473,6 +473,7 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .merge(hr_full_routes::router())
         .merge(hr_kiosk_routes::router())
         .merge(finance_gl_routes::router())
+        .merge(report_hub_routes::router())
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state);

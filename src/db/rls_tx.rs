@@ -59,6 +59,31 @@ where
     Ok(val)
 }
 
+/// Read-only tenant transaction with strict `statement_timeout` (5s) isolating heavy analytics from POS.
+pub async fn with_tenant_readonly_tx<T, F, Fut>(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    timeout_ms: u32,
+    f: F,
+) -> AppResult<T>
+where
+    F: FnOnce(Transaction<'static, Postgres>) -> Fut,
+    Fut: Future<Output = AppResult<(T, Transaction<'static, Postgres>)>>,
+{
+    let mut tx = pool.begin().await?;
+    set_local_role(&mut tx, "craftelist_role_tenant").await?;
+    set_local_cfg(&mut tx, "app.current_tenant_id", &tenant_id.to_string()).await?;
+    set_local_cfg(&mut tx, "app.current_user_id", &user_id.to_string()).await?;
+    sqlx::query("SET LOCAL transaction_read_only = on")
+        .execute(&mut *tx)
+        .await?;
+    set_local_cfg(&mut tx, "statement_timeout", &timeout_ms.clamp(500, 15_000).to_string()).await?;
+    let (val, tx) = f(tx).await?;
+    tx.commit().await?;
+    Ok(val)
+}
+
 pub async fn with_customer_tx<T, F, Fut>(
     pool: &PgPool,
     tenant_id: Uuid,
