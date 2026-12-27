@@ -28,7 +28,7 @@ pub async fn list_capex_assets(
     ctx: TenantContext,
     Query(q): Query<ListCapexQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<CapexAssetDto>>>> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let outlet_id = q.outlet_id;
@@ -62,7 +62,7 @@ pub async fn create_capex_asset(
     headers: HeaderMap,
     Json(req): Json<CreateCapexRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<CapexAssetDto>>)> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     let idem_key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -95,7 +95,7 @@ pub async fn update_capex_asset(
     Path(capex_id): Path<Uuid>,
     Json(req): Json<UpdateCapexRequest>,
 ) -> AppResult<Json<ApiEnvelope<CapexAssetDto>>> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     let dto = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
@@ -115,7 +115,7 @@ pub async fn delete_capex_asset(
     ctx: TenantContext,
     Path(capex_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     with_tenant_tx(
         &state.pg,
         ctx.tenant_id,

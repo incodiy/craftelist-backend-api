@@ -13,6 +13,9 @@ use crate::services::billing_service::{
     map_billing_db_err, require_superadmin, validate_plan_creation, validate_subscription_override,
     SubscriptionOverrideRequest, SubscriptionPlanDto,
 };
+use crate::services::entitlement_service::{
+    invalidate_tenant_entitlement_cache, seed_default_entitlements_for_plan_in_tx,
+};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::AppState;
 
@@ -115,6 +118,7 @@ pub async fn create_plan(
         .fetch_one(&mut *tx)
         .await
         .map_err(map_billing_db_err)?;
+        seed_default_entitlements_for_plan_in_tx(&mut tx, id).await?;
         Ok((r, tx))
     })
     .await?;
@@ -221,5 +225,6 @@ pub async fn override_subscription(
         Ok(((), tx))
     })
     .await?;
+    invalidate_tenant_entitlement_cache(&state.redis, tenant_id, Some(req.plan_id)).await;
     Ok(Json(ApiEnvelope::ok((), "Override langganan berhasil")))
 }

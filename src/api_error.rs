@@ -15,10 +15,14 @@ pub enum AppError {
     Unauthorized(String),
     #[error("{0}")]
     Forbidden(String),
+    #[error("{message}")]
+    ForbiddenCoded { code: String, message: String },
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{message}")]
+    ConflictCoded { code: String, message: String },
     #[error("{message}")]
     Validation {
         message: String,
@@ -40,13 +44,27 @@ impl AppError {
         }
     }
 
+    pub fn forbidden_code(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::ForbiddenCoded {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn conflict_code(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::ConflictCoded {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
     fn status_code(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::ForbiddenCoded { .. } => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Conflict(_) | Self::ConflictCoded { .. } => StatusCode::CONFLICT,
             Self::Validation { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -58,6 +76,11 @@ impl IntoResponse for AppError {
         let status = self.status_code();
         let (message, errors) = match self {
             Self::Validation { message, errors } => (message, Some(errors)),
+            Self::ForbiddenCoded { code, message } | Self::ConflictCoded { code, message } => {
+                let mut map = BTreeMap::new();
+                map.insert("code".to_owned(), vec![code]);
+                (message, Some(map))
+            }
             Self::Database(err) => {
                 tracing::error!(error = %err, "database error");
                 ("Terjadi kesalahan pada server".to_owned(), None)

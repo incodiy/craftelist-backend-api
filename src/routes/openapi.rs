@@ -71,14 +71,15 @@ use crate::services::cockpit_drilldown_service::{
 use crate::services::cockpit_service::{
     CockpitAlertsSummaryDto, OutletCockpitSummaryDto, OwnerCockpitDto, TopSkuProfitDto,
 };
-use crate::services::operational_pulse_service::{
-    OperationalPulseDto, PulseAlertItemDto, PulsePickupItemDto, PulseProductionItemDto,
-    PulseShiftDto, PulseStatusCountDto,
-};
 use crate::services::customer_hybrid_service::{
     CustomerOrderSummaryDto, CustomerSavedTenantDto, DirectoryOutletDto, SaveCustomerTenantRequest,
 };
 use crate::services::device_token_service::{DeviceTokenDto, RegisterDeviceTokenRequest};
+use crate::services::entitlement_types::{
+    FeatureModuleDto, PlanEntitlementDto, ResolvedTenantEntitlementDto, TenantDependencyFlagsDto,
+    TenantEntitlementsOverviewDto, UpdatePlanEntitlementsRequest, UpsertPlanEntitlementItem,
+    UpsertTenantOverrideRequest,
+};
 use crate::services::finance_service::{
     CashLedgerEntryDto, CreateCashLedgerRequest, ProfitAndLossDto,
 };
@@ -86,6 +87,10 @@ use crate::services::import_service::ImportJobDto;
 use crate::services::member_service::{MemberDto, PrivacyRequestDto};
 use crate::services::notification_service::{
     NotificationLogDto, OrderNotificationResultDto, SendOrderNotificationRequest,
+};
+use crate::services::operational_pulse_service::{
+    OperationalPulseDto, PulseAlertItemDto, PulsePickupItemDto, PulseProductionItemDto,
+    PulseShiftDto, PulseStatusCountDto,
 };
 use crate::services::opname_service::{
     CreateOpnameLineInput, CreateOpnameRequest, StockOpnameDto, StockOpnameLineDto,
@@ -97,17 +102,17 @@ use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
 };
 use crate::services::pos_sync_types::{
-    PosSyncBatchData, PosSyncBatchRequest, PosSyncEventInput, PosSyncEventResultDto,
-    PosSyncLotDto, PosSyncPullData,
+    PosSyncBatchData, PosSyncBatchRequest, PosSyncEventInput, PosSyncEventResultDto, PosSyncLotDto,
+    PosSyncPullData,
 };
-use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
-use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::promotion_service::{
     CreatePromotionRequest, PromotionDto, PublicPromotionDto, UpdatePromotionRequest,
 };
+use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
 use crate::services::recipe_hpp_types::{
     ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
+use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
 use crate::services::transfer_service::{
     CreateTransferItemInput, CreateTransferRequest, ReceiveTransferItemInput,
@@ -311,7 +316,15 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         DirectoryOutletDto,
         SaveCustomerTenantRequest,
         CustomerSavedTenantDto,
-        CustomerOrderSummaryDto
+        CustomerOrderSummaryDto,
+        FeatureModuleDto,
+        PlanEntitlementDto,
+        UpsertPlanEntitlementItem,
+        UpdatePlanEntitlementsRequest,
+        ResolvedTenantEntitlementDto,
+        TenantDependencyFlagsDto,
+        TenantEntitlementsOverviewDto,
+        UpsertTenantOverrideRequest
     ))
 )]
 pub struct ApiDoc;

@@ -1,4 +1,5 @@
 mod bootstrap;
+mod entitlements;
 mod f1_f2;
 mod f1_f2_helpers;
 mod f3;

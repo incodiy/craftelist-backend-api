@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::AppResult;
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{require_roles, ROLE_ADMIN, ROLE_OWNER};
+use crate::middleware::rbac::{require_roles, ROLE_ADMIN, ROLE_FINANCE_ADMIN, ROLE_OWNER};
 use crate::response::{ApiEnvelope, PaginationMeta};
 use crate::services::inventory_fefo_service::require_idempotency_key;
 use crate::services::payable_service::{
@@ -29,7 +29,7 @@ pub async fn list_payables(
     ctx: TenantContext,
     Query(q): Query<PayablesListQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<SupplierPayableDto>>>> {
-    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN])?;
+    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN, ROLE_FINANCE_ADMIN])?;
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let include_settled = q.include_settled.unwrap_or(false);
@@ -69,7 +69,7 @@ pub async fn list_purchase_payments(
     ctx: TenantContext,
     Path(purchase_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<Vec<SupplierPaymentDto>>>> {
-    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN])?;
+    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN, ROLE_FINANCE_ADMIN])?;
     let items = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
@@ -94,7 +94,7 @@ pub async fn record_purchase_payment(
     Path(purchase_id): Path<Uuid>,
     Json(req): Json<RecordSupplierPaymentRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<SupplierPaymentDto>>)> {
-    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN])?;
+    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_ADMIN, ROLE_FINANCE_ADMIN])?;
     let idem_key = require_idempotency_key(&headers)?;
     let tenant_id = ctx.tenant_id;
     let user_id = ctx.user.user_id;

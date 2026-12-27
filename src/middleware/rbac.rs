@@ -6,12 +6,16 @@ pub const ROLE_ADMIN: &str = ROLE_ADMIN_OUTLET;
 pub const ROLE_CASHIER: &str = "CASHIER";
 pub const ROLE_KITCHEN_WAREHOUSE: &str = "KITCHEN_WAREHOUSE";
 pub const ROLE_KITCHEN: &str = ROLE_KITCHEN_WAREHOUSE;
+pub const ROLE_HR_ADMIN: &str = "HR_ADMIN";
+pub const ROLE_FINANCE_ADMIN: &str = "FINANCE_ADMIN";
 
 pub const ALL_TENANT_ROLES: &[&str] = &[
     ROLE_OWNER,
     ROLE_ADMIN_OUTLET,
     ROLE_CASHIER,
     ROLE_KITCHEN_WAREHOUSE,
+    ROLE_HR_ADMIN,
+    ROLE_FINANCE_ADMIN,
 ];
 
 pub fn is_valid_tenant_role(role: &str) -> bool {

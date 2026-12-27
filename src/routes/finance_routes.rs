@@ -61,7 +61,7 @@ pub async fn list_cash_ledger(
     ctx: TenantContext,
     Query(q): Query<CashLedgerQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<CashLedgerEntryDto>>>> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
 
@@ -131,7 +131,7 @@ pub async fn create_cash_ledger_entry(
     headers: HeaderMap,
     Json(req): Json<CreateCashLedgerRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<CashLedgerEntryDto>>)> {
-    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET"])?;
+    require_roles(&ctx.role, &["OWNER", "ADMIN_OUTLET", "FINANCE_ADMIN"])?;
     let idem_key = require_idem_key(&headers)?;
     let norm_alloc = validate_allocation(&req.allocation)?;
 

@@ -276,6 +276,122 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TenantSubscriptionEnvelope' }
+  /tenant/entitlements:
+    get:
+      tags: [Entitlements]
+      summary: Resolve effective feature module entitlements for active tenant (ADR-022)
+      operationId: getTenantEntitlements
+      parameters:
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Resolved tenant entitlements
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResolvedTenantEntitlementListEnvelope' }
+  /platform/feature-modules:
+    get:
+      tags: [Platform Entitlements]
+      summary: List global configurable feature modules catalog (SUPERADMIN)
+      operationId: listFeatureModules
+      responses:
+        '200':
+          description: Feature modules catalog
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FeatureModuleListEnvelope' }
+  /platform/plans/{plan_id}/entitlements:
+    get:
+      tags: [Platform Entitlements]
+      summary: Get plan entitlement matrix (SUPERADMIN)
+      operationId: getPlanEntitlements
+      parameters:
+        - name: plan_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Plan entitlement matrix
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanEntitlementListEnvelope' }
+    put:
+      tags: [Platform Entitlements]
+      summary: Upsert plan entitlement matrix and bump Redis plan_ver (SUPERADMIN)
+      operationId: updatePlanEntitlements
+      parameters:
+        - name: plan_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdatePlanEntitlementsRequest' }
+      responses:
+        '200':
+          description: Updated plan entitlement matrix
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanEntitlementListEnvelope' }
+  /platform/tenants/{tenant_id}/entitlements:
+    get:
+      tags: [Platform Entitlements]
+      summary: Get tenant resolved entitlements and dependency flags (SUPERADMIN)
+      operationId: getTenantEntitlementsAdmin
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+      responses:
+        '200':
+          description: Tenant entitlements overview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantEntitlementsOverviewEnvelope' }
+  /platform/tenants/{tenant_id}/entitlements/{module_code}:
+    put:
+      tags: [Platform Entitlements]
+      summary: Set or update per-tenant module entitlement override (SUPERADMIN)
+      operationId: upsertTenantEntitlementOverride
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+        - name: module_code
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertTenantOverrideRequest' }
+      responses:
+        '200':
+          description: Override applied
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantEntitlementsOverviewEnvelope' }
+        '409':
+          description: Dependency guard blocked disabling finance while TEMPO POs exist
+    delete:
+      tags: [Platform Entitlements]
+      summary: Remove per-tenant entitlement override and revert to plan default (SUPERADMIN)
+      operationId: deleteTenantEntitlementOverride
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+        - name: module_code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Override removed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantEntitlementsOverviewEnvelope' }
   /billing/subscription:
     get:
       tags: [Superadmin & Billing]
@@ -4864,3 +4980,106 @@ components:
         success: { type: boolean, const: true }
         message: { type: string }
         data: { $ref: '#/components/schemas/OrderNotificationResultDto' }
+    ModuleTier:
+      type: string
+      enum: [OFF, LITE, FULL]
+    FeatureModuleDto:
+      type: object
+      required: [id, code, name, description, allowed_tiers, is_active, sort_order]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        allowed_tiers: { type: array, items: { $ref: '#/components/schemas/ModuleTier' } }
+        is_active: { type: boolean }
+        sort_order: { type: integer }
+    PlanEntitlementDto:
+      type: object
+      required: [module_code, module_name, description, allowed_tiers, tier, config_json]
+      properties:
+        module_code: { type: string }
+        module_name: { type: string }
+        description: { type: string }
+        allowed_tiers: { type: array, items: { $ref: '#/components/schemas/ModuleTier' } }
+        tier: { $ref: '#/components/schemas/ModuleTier' }
+        config_json: { type: object, additionalProperties: true }
+    UpsertPlanEntitlementItem:
+      type: object
+      required: [module_code, tier]
+      properties:
+        module_code: { type: string }
+        tier: { $ref: '#/components/schemas/ModuleTier' }
+        config_json: { type: object, additionalProperties: true, nullable: true }
+    UpdatePlanEntitlementsRequest:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/UpsertPlanEntitlementItem' } }
+    ResolvedTenantEntitlementDto:
+      type: object
+      required: [module_code, module_name, description, allowed_tiers, plan_tier, active_tier, archived_tiers, config, override_active]
+      properties:
+        module_code: { type: string }
+        module_name: { type: string }
+        description: { type: string }
+        allowed_tiers: { type: array, items: { $ref: '#/components/schemas/ModuleTier' } }
+        plan_tier: { $ref: '#/components/schemas/ModuleTier' }
+        active_tier: { $ref: '#/components/schemas/ModuleTier' }
+        archived_tiers: { type: array, items: { type: string, enum: [LITE, FULL] } }
+        config: { type: object, additionalProperties: true }
+        override_active: { type: boolean }
+        override_reason: { type: string, nullable: true }
+        override_expires_at: { type: string, format: date-time, nullable: true }
+    TenantDependencyFlagsDto:
+      type: object
+      required: [active_tempo_po_count, has_supplier_payment_history]
+      properties:
+        active_tempo_po_count: { type: integer, format: int64 }
+        has_supplier_payment_history: { type: boolean }
+    TenantEntitlementsOverviewDto:
+      type: object
+      required: [tenant_id, plan_id, plan_code, plan_name, entitlements, dependency_flags]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        plan_code: { type: string }
+        plan_name: { type: string }
+        entitlements: { type: array, items: { $ref: '#/components/schemas/ResolvedTenantEntitlementDto' } }
+        dependency_flags: { $ref: '#/components/schemas/TenantDependencyFlagsDto' }
+    UpsertTenantOverrideRequest:
+      type: object
+      required: [tier, reason]
+      properties:
+        tier: { $ref: '#/components/schemas/ModuleTier' }
+        config_json: { type: object, additionalProperties: true, nullable: true }
+        reason: { type: string, minLength: 5 }
+        expires_at: { type: string, format: date-time, nullable: true }
+    FeatureModuleListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/FeatureModuleDto' } }
+    PlanEntitlementListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/PlanEntitlementDto' } }
+    ResolvedTenantEntitlementListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/ResolvedTenantEntitlementDto' } }
+    TenantEntitlementsOverviewEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/TenantEntitlementsOverviewDto' }

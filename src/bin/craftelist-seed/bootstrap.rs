@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use craftelist_api::db::rls_tx::{with_auth_tx, with_superadmin_tx};
-use craftelist_api::error::AppResult;
+use craftelist_api::error::{AppError, AppResult};
 use craftelist_api::security::password::hash_password;
 
 use crate::seed_config::SeedConfig;
@@ -103,14 +103,12 @@ pub async fn run_bootstrap(pool: &PgPool, cfg: &SeedConfig) -> AppResult<Uuid> {
 
     with_superadmin_tx(pool, superadmin_id, move |mut tx| async move {
         for plan in SAAS_PLANS {
-            let monthly = plan
-                .monthly_price
-                .parse::<Decimal>()
-                .unwrap_or(Decimal::ZERO);
-            let annual = plan
-                .annual_price
-                .parse::<Decimal>()
-                .unwrap_or(Decimal::ZERO);
+            let monthly = plan.monthly_price.parse::<Decimal>().map_err(|e| {
+                AppError::Internal(format!("Invalid monthly_price for {}: {e}", plan.code))
+            })?;
+            let annual = plan.annual_price.parse::<Decimal>().map_err(|e| {
+                AppError::Internal(format!("Invalid annual_price for {}: {e}", plan.code))
+            })?;
             sqlx::query(
                 "INSERT INTO subscription_plans \
                  (id, code, name, max_outlets, max_users, max_monthly_transactions, \
@@ -139,6 +137,7 @@ pub async fn run_bootstrap(pool: &PgPool, cfg: &SeedConfig) -> AppResult<Uuid> {
             .execute(&mut *tx)
             .await?;
         }
+        crate::entitlements::seed_default_plan_entitlements(&mut tx).await?;
         Ok(((), tx))
     })
     .await?;
