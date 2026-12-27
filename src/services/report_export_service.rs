@@ -345,7 +345,8 @@ async fn fetch_sales_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f
 
 async fn fetch_batch_hpp_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f: &ReportExportFilter) -> AppResult<Vec<Vec<String>>> {
     let lim = (MAX_REPORT_ROWS + 1) as i64;
-    let rows: Vec<(String, String, String, String, Decimal, Decimal, Option<Decimal>, Decimal, Option<Decimal>, Decimal, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type BatchHppExportRow = (String, String, String, String, Decimal, Decimal, Option<Decimal>, Decimal, Option<Decimal>, Decimal, Option<DateTime<Utc>>);
+    let rows: Vec<BatchHppExportRow> = sqlx::query_as(
         "SELECT pb.batch_code, ot.code, r.name, pb.status::text, pb.multiplier, pb.expected_yield_qty, \
                 pb.actual_yield_qty, pb.total_actual_material_cost, pb.unit_direct_cogs, pb.waste_spoilage_expense, pb.completed_at \
          FROM production_batches pb JOIN outlets ot ON ot.id = pb.outlet_id AND ot.tenant_id = pb.tenant_id \
@@ -366,7 +367,8 @@ async fn fetch_batch_hpp_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uui
 
 async fn fetch_fefo_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f: &ReportExportFilter) -> AppResult<Vec<Vec<String>>> {
     let lim = (MAX_REPORT_ROWS + 1) as i64;
-    let rows: Vec<(DateTime<Utc>, String, String, String, String, Option<NaiveDate>, String, Decimal, Decimal, Option<String>)> = sqlx::query_as(
+    type FefoExportRow = (DateTime<Utc>, String, String, String, String, Option<NaiveDate>, String, Decimal, Decimal, Option<String>);
+    let rows: Vec<FefoExportRow> = sqlx::query_as(
         "SELECT sm.created_at, ot.code, ii.sku_code, ii.name, l.lot_code, l.expiry_date, \
                 sm.movement_type::text, sm.qty_delta, sm.value_delta, sm.ref_table \
          FROM stock_movements sm JOIN outlets ot ON ot.id = sm.outlet_id AND ot.tenant_id = sm.tenant_id \
@@ -387,7 +389,8 @@ async fn fetch_fefo_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f:
 
 async fn fetch_shift_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f: &ReportExportFilter) -> AppResult<Vec<Vec<String>>> {
     let lim = (MAX_REPORT_ROWS + 1) as i64;
-    let rows: Vec<(String, Uuid, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Decimal, Option<Decimal>, Option<Decimal>, Option<Decimal>, Option<String>)> = sqlx::query_as(
+    type ShiftExportRow = (String, Uuid, Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>, Decimal, Option<Decimal>, Option<Decimal>, Option<Decimal>, Option<String>);
+    let rows: Vec<ShiftExportRow> = sqlx::query_as(
         "SELECT ot.code, cs.cashier_user_id, cs.device_id, cs.status::text, cs.opened_at, cs.closed_at, \
                 cs.opening_cash, cs.expected_cash, cs.actual_counted_cash, cs.cash_variance, cs.variance_reason \
          FROM cashier_shifts cs JOIN outlets ot ON ot.id = cs.outlet_id AND ot.tenant_id = cs.tenant_id \

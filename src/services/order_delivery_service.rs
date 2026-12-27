@@ -26,19 +26,32 @@ pub struct ResolvedDelivery {
     pub status: &'static str,
 }
 
+pub struct DeliveryResolveInput<'a> {
+    pub outlet_id: Uuid,
+    pub fulfillment: &'a str,
+    pub zone_id: Option<Uuid>,
+    pub courier_id: Option<Uuid>,
+    pub driver_name: Option<&'a str>,
+    pub driver_phone: Option<&'a str>,
+    pub tracking_ref: Option<&'a str>,
+}
+
 /// Validates optional `courier_id` scoped to tenant + outlet and resolves authoritative delivery fee:
 /// zone flat_fee takes precedence; courier default_fee is used when no delivery zone is chosen.
 pub async fn resolve_delivery_with_courier_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    outlet_id: Uuid,
-    fulfillment: &str,
-    zone_id: Option<Uuid>,
-    courier_id: Option<Uuid>,
-    driver_name: Option<&str>,
-    driver_phone: Option<&str>,
-    tracking_ref: Option<&str>,
+    input: DeliveryResolveInput<'_>,
 ) -> AppResult<ResolvedDelivery> {
+    let DeliveryResolveInput {
+        outlet_id,
+        fulfillment,
+        zone_id,
+        courier_id,
+        driver_name,
+        driver_phone,
+        tracking_ref,
+    } = input;
     if fulfillment != "DELIVERY" {
         return Ok(ResolvedDelivery {
             fee: Decimal::ZERO,

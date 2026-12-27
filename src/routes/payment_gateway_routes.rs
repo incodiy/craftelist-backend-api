@@ -204,7 +204,8 @@ pub async fn toggle_gateway_provider(
     ctx.require_roles(&[ROLE_OWNER])?;
     let provider = validate_gateway_provider(&raw_provider)?;
     let row: GwMetaRow = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        let u: Option<(Uuid, String, String, bool, bool, String, i32, bool, bool, DateTime<Utc>)> = sqlx::query_as(
+        type GwUpsertRow = (Uuid, String, String, bool, bool, String, i32, bool, bool, DateTime<Utc>);
+        let u: Option<GwUpsertRow> = sqlx::query_as(
             "UPDATE tenant_payment_gateway_configs SET is_enabled = $3, updated_at = NOW()
              WHERE id = (SELECT id FROM tenant_payment_gateway_configs WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider AND deleted_at IS NULL ORDER BY is_active_primary DESC, updated_at DESC LIMIT 1)
              RETURNING id, provider::text, environment::text, is_enabled, is_active_primary, kyc_status::text, key_version,

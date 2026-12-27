@@ -125,7 +125,8 @@ pub async fn load_gateway_overview_in_tx(
     .await
     .map_err(map_gateway_db_err)?;
 
-    let manual_rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, bool)> =
+    type ManualPmRow = (Uuid, String, String, String, Option<String>, Option<String>, bool);
+    let manual_rows: Vec<ManualPmRow> =
         sqlx::query_as(
             "SELECT id, code, name, channel_type::text, account_number, account_holder, is_active
              FROM payment_methods
@@ -331,7 +332,7 @@ pub async fn list_gateway_logs_in_tx(
     .await
     .map_err(map_gateway_db_err)?;
 
-    let rows: Vec<(
+    type GwLogRow = (
         Uuid,
         String,
         String,
@@ -345,7 +346,8 @@ pub async fn list_gateway_logs_in_tx(
         serde_json::Value,
         Option<String>,
         DateTime<Utc>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<GwLogRow> = sqlx::query_as(
         "SELECT id, provider::text, environment::text, direction, event_type, order_no,
                 http_status, latency_ms, signature_valid, idempotency_key,
                 payload_masked_json, error_summary, created_at

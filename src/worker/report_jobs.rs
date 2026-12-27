@@ -106,7 +106,8 @@ async fn mark_export_failed(pool: &PgPool, job_id: Uuid, tenant_id: Uuid, summar
 /// Enqueues safe-link-only scheduled reports (zero sensitive attachments in email/WA!).
 pub async fn enqueue_due_report_schedules(pool: &PgPool) -> AppResult<u64> {
     with_worker_tx(pool, None, |mut tx| async move {
-        let rows: Vec<(Uuid, Uuid, Uuid, String, String, String, String, String)> = sqlx::query_as(
+        type DueScheduleRow = (Uuid, Uuid, Uuid, String, String, String, String, String);
+        let rows: Vec<DueScheduleRow> = sqlx::query_as(
             "SELECT id, tenant_id, created_by_user_id, report_type, export_format::text, cadence::text, channel::text, recipient_target \
              FROM report_schedules \
              WHERE deleted_at IS NULL AND is_active = TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW() \
@@ -134,13 +135,13 @@ pub async fn enqueue_due_report_schedules(pool: &PgPool) -> AppResult<u64> {
 
             let dedup = format!("REPORT_SCHEDULE:{sid}:{}", today);
             let masked = if target.len() > 6 { format!("{}***", &target[..3]) } else { "***".to_owned() };
-            let _ = sqlx::query(
+            sqlx::query(
                 "INSERT INTO notification_logs (id, tenant_id, channel, event_type, dedup_key, recipient_masked, status) \
                  SELECT $1,$2,$3::notification_channel,'REPORT_SCHEDULE_LINK',$4,$5,'QUEUED'::notification_status \
                  WHERE NOT EXISTS (SELECT 1 FROM notification_logs WHERE tenant_id = $2 AND dedup_key = $4)",
             )
             .bind(Uuid::now_v7()).bind(tid).bind(&channel).bind(&dedup).bind(&masked)
-            .execute(&mut *tx).await;
+            .execute(&mut *tx).await.map_err(map_db_err)?;
 
             let next_run = match cadence.as_str() {
                 "DAILY" => Utc::now() + chrono::Duration::days(1),

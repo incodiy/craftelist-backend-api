@@ -401,7 +401,7 @@ fn strip_dangerous_attrs(input: &str) -> String {
 fn filter_tag_attributes(tag: &str) -> String {
     let trimmed = tag.trim_start_matches('<').trim_end_matches('>');
     let self_close = trimmed.ends_with('/');
-    let mut parts = trimmed.trim_end_matches('/').trim().split_whitespace();
+    let mut parts = trimmed.trim_end_matches('/').split_whitespace();
     let Some(name) = parts.next() else {
         return String::new();
     };

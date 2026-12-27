@@ -21,7 +21,7 @@ use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_i
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::notification_service::enqueue_with_24h_dedup_in_tx;
 use crate::services::order_delivery_service::{
-    resolve_delivery_with_courier_in_tx, validate_po_schedule,
+    resolve_delivery_with_courier_in_tx, DeliveryResolveInput, validate_po_schedule,
 };
 use crate::services::order_lines_service::{
     fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
@@ -241,9 +241,17 @@ pub async fn create_order(
             }
 
             let deliv = resolve_delivery_with_courier_in_tx(
-                &mut tx, t.tenant_id, req.outlet_id, &fulfillment, req.delivery_zone_id,
-                req.courier_id, req.delivery_driver_name.as_deref(),
-                req.delivery_driver_phone.as_deref(), req.delivery_tracking_ref.as_deref(),
+                &mut tx,
+                t.tenant_id,
+                DeliveryResolveInput {
+                    outlet_id: req.outlet_id,
+                    fulfillment: &fulfillment,
+                    zone_id: req.delivery_zone_id,
+                    courier_id: req.courier_id,
+                    driver_name: req.delivery_driver_name.as_deref(),
+                    driver_phone: req.delivery_driver_phone.as_deref(),
+                    tracking_ref: req.delivery_tracking_ref.as_deref(),
+                },
             ).await?;
             let delivery_fee = deliv.fee;
 

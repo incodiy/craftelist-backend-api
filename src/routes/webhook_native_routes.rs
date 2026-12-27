@@ -37,7 +37,8 @@ pub async fn load_webhook_creds(
     let token_hash = hash_webhook_token(webhook_token);
     let th_q = token_hash.clone();
     let prov_q = provider.to_owned();
-    let found: Option<(Uuid, Uuid, String, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>)> =
+    type GwCredRow = (Uuid, Uuid, String, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
+    let found: Option<GwCredRow> =
         with_webhook_token_tx(&state.pg, &token_hash, move |mut tx| async move {
             let r = sqlx::query_as(
                 "SELECT id, tenant_id, environment::text, encrypted_webhook_secret,
@@ -86,18 +87,32 @@ fn map_channel_to_type(channel_code: &str) -> &'static str {
     }
 }
 
+pub struct WebhookSettleInput<'a> {
+    pub provider: &'a str,
+    pub event_type: &'a str,
+    pub order_no: Option<&'a str>,
+    pub order_id_opt: Option<Uuid>,
+    pub channel_code: Option<&'a str>,
+    pub supplied_amount: Option<Decimal>,
+    pub idem_key: &'a str,
+    pub masked_payload: serde_json::Value,
+}
+
 pub async fn settle_order_from_webhook(
     state: &AppState,
     creds: &WebhookSlotCreds,
-    provider: &str,
-    event_type: &str,
-    order_no: Option<&str>,
-    order_id_opt: Option<Uuid>,
-    channel_code: Option<&str>,
-    supplied_amount: Option<Decimal>,
-    idem_key: &str,
-    masked_payload: serde_json::Value,
+    input: WebhookSettleInput<'_>,
 ) -> AppResult<()> {
+    let WebhookSettleInput {
+        provider,
+        event_type,
+        order_no,
+        order_id_opt,
+        channel_code,
+        supplied_amount,
+        idem_key,
+        masked_payload,
+    } = input;
     let tenant_id = creds.tenant_id;
     let cfg_id = creds.config_id;
     let env = creds.environment.clone();
@@ -295,9 +310,18 @@ pub async fn handle_native_or_hmac_midtrans(
         let amt = parse_pos_dec("gross_amount", gross_amount)?;
         let idem = format!("webhook:MIDTRANS:{}", p.transaction_id.as_deref().unwrap_or(order_no));
         settle_order_from_webhook(
-            state, creds, "MIDTRANS", &tx_status, Some(order_no), None,
-            p.payment_type.as_deref(), Some(amt), &idem,
-            serde_json::json!({ "order_id": order_no, "status": tx_status, "payment_type": p.payment_type, "gross_amount": gross_amount }),
+            state,
+            creds,
+            WebhookSettleInput {
+                provider: "MIDTRANS",
+                event_type: &tx_status,
+                order_no: Some(order_no),
+                order_id_opt: None,
+                channel_code: p.payment_type.as_deref(),
+                supplied_amount: Some(amt),
+                idem_key: &idem,
+                masked_payload: serde_json::json!({ "order_id": order_no, "status": tx_status, "payment_type": p.payment_type, "gross_amount": gross_amount }),
+            },
         )
         .await?;
     }
@@ -349,8 +373,18 @@ pub async fn handle_native_or_hmac_xendit(
         let ch = p.payment_channel.as_deref().or(p.payment_method.as_deref());
         let idem = format!("webhook:XENDIT:{}", p.id.as_deref().or(p.external_id.as_deref()).unwrap_or("evt"));
         settle_order_from_webhook(
-            state, creds, "XENDIT", &status, p.external_id.as_deref(), None, ch, amt, &idem,
-            serde_json::json!({ "external_id": p.external_id, "status": status, "channel": ch, "amount": amt_str }),
+            state,
+            creds,
+            WebhookSettleInput {
+                provider: "XENDIT",
+                event_type: &status,
+                order_no: p.external_id.as_deref(),
+                order_id_opt: None,
+                channel_code: ch,
+                supplied_amount: amt,
+                idem_key: &idem,
+                masked_payload: serde_json::json!({ "external_id": p.external_id, "status": status, "channel": ch, "amount": amt_str }),
+            },
         )
         .await?;
     }
@@ -403,9 +437,18 @@ pub async fn espay_webhook(
         let amt = p.amount.as_deref().map(|s| parse_pos_dec("amount", s)).transpose()?;
         let idem = format!("webhook:ESPAY:{}", p.tx_id.as_deref().unwrap_or(order_no));
         settle_order_from_webhook(
-            &state, &creds, "ESPAY", mode_tag, Some(order_no), None,
-            p.product_code.as_deref(), amt, &idem,
-            serde_json::json!({ "order_id": order_no, "event": mode_tag, "product_code": p.product_code, "amount": p.amount }),
+            &state,
+            &creds,
+            WebhookSettleInput {
+                provider: "ESPAY",
+                event_type: mode_tag,
+                order_no: Some(order_no),
+                order_id_opt: None,
+                channel_code: p.product_code.as_deref(),
+                supplied_amount: amt,
+                idem_key: &idem,
+                masked_payload: serde_json::json!({ "order_id": order_no, "event": mode_tag, "product_code": p.product_code, "amount": p.amount }),
+            },
         )
         .await?;
     }
@@ -435,9 +478,18 @@ pub async fn handle_custom_json_settlement(
             let idem_ref = p.event_id.or(p.provider_ref.clone()).unwrap_or_else(|| hash_webhook_token(&String::from_utf8_lossy(body)));
             let idem_key = format!("webhook:{provider}:{idem_ref}");
             settle_order_from_webhook(
-                state, creds, provider, &p.status, p.order_no.as_deref(), p.order_id,
-                p.channel_code.as_deref(), amt, &idem_key,
-                serde_json::json!({ "order_no": p.order_no, "status": p.status, "channel_code": p.channel_code, "amount": p.amount }),
+                state,
+                creds,
+                WebhookSettleInput {
+                    provider,
+                    event_type: &p.status,
+                    order_no: p.order_no.as_deref(),
+                    order_id_opt: p.order_id,
+                    channel_code: p.channel_code.as_deref(),
+                    supplied_amount: amt,
+                    idem_key: &idem_key,
+                    masked_payload: serde_json::json!({ "order_no": p.order_no, "status": p.status, "channel_code": p.channel_code, "amount": p.amount }),
+                },
             )
             .await?;
         }

@@ -31,6 +31,7 @@ fn test_config() -> AppConfig {
         data_encryption_key: [7u8; 32],
         cors_allowed_origins: vec!["http://localhost:3102".to_owned()],
         s3_endpoint: "http://minio:9000".to_owned(),
+        s3_public_endpoint: "http://minio:9000".to_owned(),
         s3_region: "us-east-1".to_owned(),
         s3_access_key: "minioadmin".to_owned(),
         s3_secret_key: "minioadmin".to_owned(),

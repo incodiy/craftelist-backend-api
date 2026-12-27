@@ -137,11 +137,8 @@ fn t08_sigv4_presigned_url_and_immutable_keys() {
 #[test]
 fn t09_s3_public_endpoint_and_media_validation() {
     let mut env_map = valid_env_map();
-    env_map.insert("S3_ENDPOINT".to_owned(), "http://minio:9000".to_owned());
-    env_map.insert(
-        "S3_PUBLIC_ENDPOINT".to_owned(),
-        "http://localhost:9010".to_owned(),
-    );
+    env_map.insert("S3_ENDPOINT", "http://minio:9000".to_owned());
+    env_map.insert("S3_PUBLIC_ENDPOINT", "http://localhost:9010".to_owned());
     let cfg = AppConfig::from_lookup(|k| env_map.get(k).cloned()).expect("cfg");
     let signer = S3Signer::from_config(&cfg);
     assert_eq!(signer.endpoint(), "http://minio:9000");

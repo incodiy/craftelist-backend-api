@@ -1,6 +1,6 @@
 use axum::extract::{Path, Query, State};
 use axum::Json;
-use craftelist_core::calculate_channel_fee;
+use craftelist_core::{calculate_channel_fee, ChannelFeeInput};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -133,7 +133,8 @@ pub async fn test_slot_connection(
     let p_tx = provider.clone();
     let e_tx = environment.clone();
 
-    let found: Option<(Uuid, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>)> =
+    type GwPingRow = (Uuid, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>);
+    let found: Option<GwPingRow> =
         with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
             let r = sqlx::query_as(
                 "SELECT id, merchant_id, encrypted_api_key, encrypted_signature_key
@@ -256,8 +257,17 @@ pub async fn simulate_gateway_fee(
         Some(s) if !s.trim().is_empty() => parse_nonneg_dec("split_merchant_pct", s)?,
         _ => rust_decimal::Decimal::from(50),
     };
-    let out = calculate_channel_fee(net, mode, flat, pct, req.include_ppn, tax, bearer, split)
-        .map_err(|e| AppError::validation("fee", e.to_string()))?;
+    let out = calculate_channel_fee(ChannelFeeInput {
+        net_order_amount: net,
+        fee_mode: mode,
+        flat_fee_amount: flat,
+        percent_fee_rate: pct,
+        include_ppn: req.include_ppn,
+        tax_rate_percent: tax,
+        bearer,
+        split_merchant_pct: split,
+    })
+    .map_err(|e| AppError::validation("fee", e.to_string()))?;
     Ok(Json(ApiEnvelope::ok(out, "Simulasi tarif gross-up server-authoritative")))
 }
 

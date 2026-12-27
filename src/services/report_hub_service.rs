@@ -297,7 +297,8 @@ pub async fn get_inventory_report_in_tx(
     )
     .bind(tenant_id).bind(outlet_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
-    let lots: Vec<(String, String, String, Option<NaiveDate>, Decimal, Decimal, String)> = sqlx::query_as(
+    type LotAttRow = (String, String, String, Option<NaiveDate>, Decimal, Decimal, String);
+    let lots: Vec<LotAttRow> = sqlx::query_as(
         "SELECT l.lot_code, ii.name, o.code, l.expiry_date, l.qty_remaining, l.remaining_value, \
                 CASE WHEN l.expiry_date IS NOT NULL AND l.expiry_date < CURRENT_DATE THEN 'EXPIRED' \
                      WHEN l.expiry_date IS NOT NULL AND l.expiry_date <= CURRENT_DATE + 7 THEN 'EXPIRING_SOON' \
@@ -338,7 +339,8 @@ pub async fn get_hr_report_in_tx(
     )
     .bind(tenant_id).bind(outlet_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
-    let rows_raw: Vec<(String, String, Option<String>, i64, i64, i64, i64)> = sqlx::query_as(
+    type HrSummaryRow = (String, String, Option<String>, i64, i64, i64, i64);
+    let rows_raw: Vec<HrSummaryRow> = sqlx::query_as(
         "SELECT e.employee_code, e.full_name, o.code, \
                 COUNT(al.id) FILTER (WHERE al.clock_in_at IS NOT NULL), \
                 COUNT(al.id) FILTER (WHERE al.late_minutes > 0), \
@@ -394,7 +396,8 @@ pub async fn list_report_schedules_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<ReportScheduleDto>> {
-    let rows: Vec<(Uuid, String, String, String, String, String, Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>, bool, DateTime<Utc>)> = sqlx::query_as(
+    type ScheduleDbRow = (Uuid, String, String, String, String, String, Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>, bool, DateTime<Utc>);
+    let rows: Vec<ScheduleDbRow> = sqlx::query_as(
         "SELECT id, report_type, export_format::text, cadence::text, channel::text, recipient_target, \
                 filter_params_json, last_run_at, next_run_at, is_active, created_at \
          FROM report_schedules WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 50",

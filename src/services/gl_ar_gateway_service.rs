@@ -8,7 +8,7 @@ use craftelist_core::{
 };
 
 use crate::error::{AppError, AppResult};
-use crate::services::gl_journal_service::post_mapped_event_journal_in_tx;
+use crate::services::gl_journal_service::{post_mapped_event_journal_in_tx, MappedEventJournalInput};
 use crate::services::gl_types::{
     map_gl_db_err, mark_finance_full_usage_in_tx, AssetDepreciationRunDto,
     CreateGatewaySettlementRequest, CreateReceivableRequest, CreateRecurringExpenseRequest,
@@ -20,7 +20,8 @@ pub async fn list_receivables_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<CustomerReceivableDto>> {
-    let rows: Vec<(Uuid, Uuid, String, String, NaiveDate, Decimal, Decimal, String, Option<String>)> =
+    type ReceivableRow = (Uuid, Uuid, String, String, NaiveDate, Decimal, Decimal, String, Option<String>);
+    let rows: Vec<ReceivableRow> =
         sqlx::query_as(
             "SELECT r.id, r.customer_id, c.display_name, r.invoice_no, r.due_date, \
                     r.total_amount, r.paid_amount, r.status::text, r.notes \
@@ -91,7 +92,8 @@ pub async fn list_depreciation_runs_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<AssetDepreciationRunDto>> {
-    let rows: Vec<(Uuid, Uuid, String, i32, i32, Decimal, Option<Uuid>)> = sqlx::query_as(
+    type DepRunRow = (Uuid, Uuid, String, i32, i32, Decimal, Option<Uuid>);
+    let rows: Vec<DepRunRow> = sqlx::query_as(
         "SELECT d.id, d.capex_asset_id, c.name, d.period_year, d.period_month, d.amount, d.journal_entry_id \
          FROM asset_depreciation_runs d JOIN capex_assets c ON c.id = d.capex_asset_id \
          WHERE d.tenant_id = $1 ORDER BY d.period_year DESC, d.period_month DESC LIMIT 200",
@@ -139,9 +141,16 @@ pub async fn run_monthly_depreciation_in_tx(
             continue;
         }
         let jid = post_mapped_event_journal_in_tx(
-            tx, tenant_id, actor_user_id, "capex_depreciation", entry_date, amt,
-            &format!("Penyusutan {name} {:04}-{:02}", req.period_year, req.period_month),
-            &format!("dep-{aid}-{:04}{:02}", req.period_year, req.period_month),
+            tx,
+            tenant_id,
+            MappedEventJournalInput {
+                actor_user_id,
+                event_type: "capex_depreciation",
+                entry_date,
+                amount: amt,
+                description: &format!("Penyusutan {name} {:04}-{:02}", req.period_year, req.period_month),
+                idempotency_key: &format!("dep-{aid}-{:04}{:02}", req.period_year, req.period_month),
+            },
         ).await?;
         sqlx::query(
             "INSERT INTO asset_depreciation_runs (id, tenant_id, capex_asset_id, period_year, period_month, amount, journal_entry_id) \
@@ -159,7 +168,8 @@ pub async fn list_recurring_expenses_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<RecurringExpenseDto>> {
-    let rows: Vec<(Uuid, Option<Uuid>, Uuid, String, String, Decimal, String, NaiveDate, bool)> =
+    type RecExpRow = (Uuid, Option<Uuid>, Uuid, String, String, Decimal, String, NaiveDate, bool);
+    let rows: Vec<RecExpRow> =
         sqlx::query_as(
             "SELECT r.id, r.outlet_id, r.expense_category_id, c.name, r.name, \
                     r.amount, r.cadence::text, r.next_run_date, r.is_active \
@@ -259,9 +269,16 @@ pub async fn create_gateway_settlement_in_tx(
     let totals = compute_gateway_settlement_totals(&lines, req.net_received);
 
     let jid = post_mapped_event_journal_in_tx(
-        tx, tenant_id, actor_user_id, "gateway_settlement", req.payout_date, req.net_received.max(Decimal::ZERO),
-        &format!("Settlement {provider} ref {}", req.bank_reference.trim()),
-        &format!("gw-settle-je-{idem}"),
+        tx,
+        tenant_id,
+        MappedEventJournalInput {
+            actor_user_id,
+            event_type: "gateway_settlement",
+            entry_date: req.payout_date,
+            amount: req.net_received.max(Decimal::ZERO),
+            description: &format!("Settlement {provider} ref {}", req.bank_reference.trim()),
+            idempotency_key: &format!("gw-settle-je-{idem}"),
+        },
     ).await?;
 
     let sid = Uuid::now_v7();
@@ -295,9 +312,16 @@ pub async fn create_gateway_settlement_in_tx(
     if totals.variance_amount != Decimal::ZERO {
         let abs_var = totals.variance_amount.abs();
         let _ = post_mapped_event_journal_in_tx(
-            tx, tenant_id, actor_user_id, "gateway_reconciliation_variance", req.payout_date, abs_var,
-            &format!("Selisih rekonsiliasi {provider} {}", req.bank_reference.trim()),
-            &format!("gw-var-je-{idem}"),
+            tx,
+            tenant_id,
+            MappedEventJournalInput {
+                actor_user_id,
+                event_type: "gateway_reconciliation_variance",
+                entry_date: req.payout_date,
+                amount: abs_var,
+                description: &format!("Selisih rekonsiliasi {provider} {}", req.bank_reference.trim()),
+                idempotency_key: &format!("gw-var-je-{idem}"),
+            },
         ).await?;
     }
 

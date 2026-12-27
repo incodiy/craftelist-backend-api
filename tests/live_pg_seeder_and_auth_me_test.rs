@@ -32,6 +32,7 @@ async fn setup_app() -> (axum::Router, sqlx::PgPool) {
         data_encryption_key: [31u8; 32],
         cors_allowed_origins: vec!["https://app.craftelist.test".to_owned()],
         s3_endpoint: "https://minio.local.invalid".to_owned(),
+        s3_public_endpoint: "https://minio.local.invalid".to_owned(),
         s3_region: "us-east-1".to_owned(),
         s3_access_key: "test_s3_key".to_owned(),
         s3_secret_key: "test_s3_secret".to_owned(),

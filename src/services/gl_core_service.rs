@@ -73,7 +73,8 @@ pub async fn list_coa_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<ChartOfAccountDto>> {
-    let rows: Vec<(Uuid, String, String, String, Option<Uuid>, String, bool, bool)> = sqlx::query_as(
+    type CoaRow = (Uuid, String, String, String, Option<Uuid>, String, bool, bool);
+    let rows: Vec<CoaRow> = sqlx::query_as(
         "SELECT id, code, name, account_type::text, parent_id, normal_balance::text, is_system_account, is_active \
          FROM chart_of_accounts WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY code ASC",
     )
@@ -165,7 +166,8 @@ pub async fn list_fiscal_periods_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<FiscalPeriodDto>> {
-    let rows: Vec<(Uuid, i32, i32, String, String, Option<NaiveDate>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type PeriodRow = (Uuid, i32, i32, String, String, Option<NaiveDate>, Option<DateTime<Utc>>);
+    let rows: Vec<PeriodRow> = sqlx::query_as(
         "SELECT id, period_year, period_month, status::text, gl_cutover_status::text, gl_cutover_date, closed_at \
          FROM fiscal_periods WHERE tenant_id = $1 ORDER BY period_year DESC, period_month DESC",
     )
@@ -271,6 +273,18 @@ pub async fn activate_cutover_in_tx(
         "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '1300' LIMIT 1",
     )
     .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+    let gw_acc: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '1110' LIMIT 1",
+    )
+    .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+    let kasbon_acc: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '1210' LIMIT 1",
+    )
+    .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+    let capex_acc: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '1500' LIMIT 1",
+    )
+    .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
     let ap_acc: Uuid = sqlx::query_scalar(
         "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '2100' LIMIT 1",
     )
@@ -285,6 +299,18 @@ pub async fn activate_cutover_in_tx(
     if summary.inventory_lots_value > Decimal::ZERO {
         lines.push(JournalLineInputDto { account_id: inv_acc, outlet_id: None, debit: summary.inventory_lots_value, credit: Decimal::ZERO, memo: Some("Saldo awal persediaan FEFO".to_owned()) });
         net_eq += summary.inventory_lots_value;
+    }
+    if summary.unsettled_gateway_amount > Decimal::ZERO {
+        lines.push(JournalLineInputDto { account_id: gw_acc, outlet_id: None, debit: summary.unsettled_gateway_amount, credit: Decimal::ZERO, memo: Some("Saldo awal gateway in-transit T+0".to_owned()) });
+        net_eq += summary.unsettled_gateway_amount;
+    }
+    if summary.active_cash_advances > Decimal::ZERO {
+        lines.push(JournalLineInputDto { account_id: kasbon_acc, outlet_id: None, debit: summary.active_cash_advances, credit: Decimal::ZERO, memo: Some("Saldo awal kasbon karyawan".to_owned()) });
+        net_eq += summary.active_cash_advances;
+    }
+    if summary.capex_assets_cost > Decimal::ZERO {
+        lines.push(JournalLineInputDto { account_id: capex_acc, outlet_id: None, debit: summary.capex_assets_cost, credit: Decimal::ZERO, memo: Some("Saldo awal aset tetap CapEx".to_owned()) });
+        net_eq += summary.capex_assets_cost;
     }
     if summary.unpaid_tempo_po_amount > Decimal::ZERO {
         lines.push(JournalLineInputDto { account_id: ap_acc, outlet_id: None, debit: Decimal::ZERO, credit: summary.unpaid_tempo_po_amount, memo: Some("Saldo awal utang PO TEMPO".to_owned()) });

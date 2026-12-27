@@ -265,7 +265,8 @@ pub async fn checkout_subscription(
 
     let (created, dto) = with_tenant_tx(&state.pg, tenant_id, actor_id, move |mut tx| async move {
         // Idempotent replay: return existing invoice cleanly (HTTP 200) instead of crashing 500
-        let existing: Option<(Uuid, String, Option<Uuid>, Option<String>, Option<String>, String, Decimal, String, String)> =
+        type ExistingInvRow = (Uuid, String, Option<Uuid>, Option<String>, Option<String>, String, Decimal, String, String);
+        let existing: Option<ExistingInvRow> =
             sqlx::query_as(
                 "SELECT si.id, si.invoice_no, si.plan_id, sp.code, sp.name, \
                    si.billing_cycle::text, si.amount, si.currency::text, si.status::text \

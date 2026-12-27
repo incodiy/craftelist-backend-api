@@ -232,7 +232,8 @@ pub async fn list_privacy_consents(
     user: AuthUser,
 ) -> AppResult<Json<ApiEnvelope<Vec<PrivacyConsentDto>>>> {
     let user_id = user.user_id;
-    let rows: Vec<(Uuid, Option<Uuid>, String, String, DateTime<Utc>)> =
+    type PrivReqRow = (Uuid, Option<Uuid>, String, String, DateTime<Utc>);
+    let rows: Vec<PrivReqRow> =
         with_auth_user_tx(&state.pg, user_id, move |mut tx| async move {
             let r = sqlx::query_as(
                 "SELECT id, tenant_id, controller_scope::text, policy_version, consented_at \

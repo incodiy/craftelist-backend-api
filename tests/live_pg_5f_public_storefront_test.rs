@@ -49,6 +49,7 @@ async fn setup_app() -> (axum::Router, AppState) {
         data_encryption_key: [42u8; 32],
         cors_allowed_origins: vec!["http://localhost:3103".to_owned()],
         s3_endpoint: "http://localhost:9010".to_owned(),
+        s3_public_endpoint: "http://localhost:9010".to_owned(),
         s3_region: "us-east-1".to_owned(),
         s3_access_key: "test-key".to_owned(),
         s3_secret_key: "test-secret".to_owned(),

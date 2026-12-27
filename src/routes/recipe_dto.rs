@@ -162,7 +162,7 @@ pub(crate) async fn fetch_recipe_ing_dtos_batch(
     if recipe_ids.is_empty() {
         return Ok(grouped);
     }
-    let rows: Vec<(
+    type RecipeIngDbRow = (
         Uuid,
         Uuid,
         Decimal,
@@ -173,7 +173,8 @@ pub(crate) async fn fetch_recipe_ing_dtos_batch(
         String,
         String,
         Decimal,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<RecipeIngDbRow> = sqlx::query_as(
         "SELECT ri.recipe_id, ri.inventory_item_id, ri.qty_per_base_recipe, ri.scales_with_yield, \
                 ri.is_packaging, COALESCE(ri.substitution_group, ii.substitution_group), \
                 ii.sku_code, ii.name, ii.item_type::text, ii.reference_unit_cost \

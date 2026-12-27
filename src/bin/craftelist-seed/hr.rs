@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveTime, Utc};
+use chrono::{NaiveDate, NaiveTime};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -53,9 +53,14 @@ pub async fn run_hr_lite_seed(pool: &PgPool, tctx: &SeedTenantContext) -> AppRes
     let tid = tctx.oven_tenant_id;
     let owner = tctx.owner_id;
     let outlet = tctx.out_pusat_id;
-    let today = Utc::now().date_naive();
 
     with_tenant_tx(pool, tid, owner, move |mut tx| async move {
+        let today: NaiveDate = sqlx::query_scalar(
+            "SELECT (NOW() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'Asia/Jakarta'))::date FROM tenants WHERE id = $1",
+        )
+        .bind(tid)
+        .fetch_one(&mut *tx)
+        .await?;
         let dept_prod = upsert_dept(&mut tx, tid, "PROD", "Produksi & Dapur").await?;
         let dept_foh = upsert_dept(&mut tx, tid, "FOH", "Pelayanan & Kasir").await?;
 
@@ -67,9 +72,10 @@ pub async fn run_hr_lite_seed(pool: &PgPool, tctx: &SeedTenantContext) -> AppRes
         let sh_sore = upsert_shift(&mut tx, tid, &ShiftSeed { code: "SORE", name: "Shift Sore", start: (14, 0), end: (22, 0), crosses: false, grace: 10, brk: 45 }).await?;
         let sh_malam = upsert_shift(&mut tx, tid, &ShiftSeed { code: "MALAM", name: "Shift Oven Malam", start: (22, 0), end: (6, 0), crosses: true, grace: 15, brk: 60 }).await?;
 
-        let e1 = upsert_emp(&mut tx, tid, Some(outlet), dept_prod, pos_baker, &EmpSeed { code: "EMP-001", full_name: "Budi Santoso", ptkp: "K/1", salary: "5500000", nik: "3174011203890001", cost_center_outlet: Some(outlet) }, pin_hash.as_deref(), &enc_key, today).await?;
-        let e2 = upsert_emp(&mut tx, tid, Some(outlet), dept_prod, pos_pastry, &EmpSeed { code: "EMP-002", full_name: "Sari Wijaya", ptkp: "TK/0", salary: "4500000", nik: "3174015506920002", cost_center_outlet: None }, pin_hash.as_deref(), &enc_key, today).await?;
-        let e3 = upsert_emp(&mut tx, tid, Some(outlet), dept_foh, pos_cashier, &EmpSeed { code: "EMP-003", full_name: "Rina Lestari", ptkp: "TK/0", salary: "3800000", nik: "3174014408950003", cost_center_outlet: Some(outlet) }, pin_hash.as_deref(), &enc_key, today).await?;
+        let emp_ctx = EmpUpsertCtx { tid, home_outlet: Some(outlet), pin_hash: pin_hash.as_deref(), key: &enc_key, joined: today };
+        let e1 = upsert_emp(&mut tx, &emp_ctx, dept_prod, pos_baker, &EmpSeed { code: "EMP-001", full_name: "Budi Santoso", ptkp: "K/1", salary: "5500000", nik: "3174011203890001", cost_center_outlet: Some(outlet) }).await?;
+        let e2 = upsert_emp(&mut tx, &emp_ctx, dept_prod, pos_pastry, &EmpSeed { code: "EMP-002", full_name: "Sari Wijaya", ptkp: "TK/0", salary: "4500000", nik: "3174015506920002", cost_center_outlet: None }).await?;
+        let e3 = upsert_emp(&mut tx, &emp_ctx, dept_foh, pos_cashier, &EmpSeed { code: "EMP-003", full_name: "Rina Lestari", ptkp: "TK/0", salary: "3800000", nik: "3174014408950003", cost_center_outlet: Some(outlet) }).await?;
 
         upsert_sched(&mut tx, tid, e1, outlet, sh_pagi, today).await?;
         upsert_sched(&mut tx, tid, e2, outlet, sh_malam, today).await?;
@@ -136,17 +142,22 @@ async fn upsert_shift(tx: &mut Transaction<'_, Postgres>, tid: Uuid, s: &ShiftSe
     Ok(id)
 }
 
-async fn upsert_emp(
-    tx: &mut Transaction<'_, Postgres>,
+struct EmpUpsertCtx<'a> {
     tid: Uuid,
     home_outlet: Option<Uuid>,
+    pin_hash: Option<&'a str>,
+    key: &'a [u8; 32],
+    joined: NaiveDate,
+}
+
+async fn upsert_emp(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &EmpUpsertCtx<'_>,
     dept_id: Uuid,
     pos_id: Uuid,
     emp: &EmpSeed<'_>,
-    pin_hash: Option<&str>,
-    key: &[u8; 32],
-    joined: NaiveDate,
 ) -> AppResult<Uuid> {
+    let EmpUpsertCtx { tid, home_outlet, pin_hash, key, joined } = *ctx;
     if let Some((id,)) = sqlx::query_as::<_, (Uuid,)>(
         "SELECT id FROM employees WHERE tenant_id = $1 AND employee_code = $2 AND deleted_at IS NULL",
     ).bind(tid).bind(emp.code).fetch_optional(&mut **tx).await? {

@@ -16,7 +16,7 @@ pub async fn fetch_hr_attendance_payroll_rows(
     f: &ReportExportFilter,
 ) -> AppResult<Vec<Vec<String>>> {
     let lim = (MAX_REPORT_ROWS + 1) as i64;
-    let rows: Vec<(
+    type HrAttPayrollRow = (
         NaiveDate,
         String,
         String,
@@ -26,7 +26,8 @@ pub async fn fetch_hr_attendance_payroll_rows(
         i32,
         bool,
         Option<Decimal>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<HrAttPayrollRow> = sqlx::query_as(
         "SELECT al.shift_work_date, e.employee_code, e.full_name, o.code, \
                 CASE WHEN al.late_minutes > 0 THEN 'LATE' WHEN al.clock_in_at IS NOT NULL THEN 'PRESENT' ELSE 'ABSENT' END, \
                 al.late_minutes, \

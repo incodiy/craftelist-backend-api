@@ -41,17 +41,29 @@ pub async fn assert_period_open_in_tx(
     Ok(())
 }
 
+pub struct MappedEventJournalInput<'a> {
+    pub actor_user_id: Uuid,
+    pub event_type: &'a str,
+    pub entry_date: NaiveDate,
+    pub amount: Decimal,
+    pub description: &'a str,
+    pub idempotency_key: &'a str,
+}
+
 /// Posts a journal via configured `account_mapping_rules` (zero hardcoded account codes).
 pub async fn post_mapped_event_journal_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    actor_user_id: Uuid,
-    event_type: &str,
-    entry_date: NaiveDate,
-    amount: Decimal,
-    description: &str,
-    idempotency_key: &str,
+    input: MappedEventJournalInput<'_>,
 ) -> AppResult<Option<Uuid>> {
+    let MappedEventJournalInput {
+        actor_user_id,
+        event_type,
+        entry_date,
+        amount,
+        description,
+        idempotency_key,
+    } = input;
     if amount <= Decimal::ZERO || !is_gl_cutover_active_in_tx(tx, tenant_id).await? {
         return Ok(None);
     }
@@ -156,7 +168,8 @@ pub async fn list_journal_entries_in_tx(
 
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
-        let lines_raw: Vec<(Uuid, Uuid, String, String, Option<Uuid>, Decimal, Decimal, Option<String>)> = sqlx::query_as(
+        type JLineRow = (Uuid, Uuid, String, String, Option<Uuid>, Decimal, Decimal, Option<String>);
+        let lines_raw: Vec<JLineRow> = sqlx::query_as(
             "SELECT l.id, l.account_id, a.code, a.name, l.outlet_id, l.debit, l.credit, l.memo \
              FROM journal_lines l JOIN chart_of_accounts a ON a.id = l.account_id \
              WHERE l.tenant_id = $1 AND l.journal_entry_id = $2 ORDER BY l.debit DESC, a.code ASC",

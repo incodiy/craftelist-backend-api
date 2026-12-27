@@ -69,7 +69,8 @@ pub async fn generate_draft_payroll_run_in_tx(
     .ok_or_else(|| AppError::validation("period_month", "Tanggal akhir periode tidak valid"))?;
     let period_end = next_month.pred_opt().unwrap_or(period_start);
 
-    let comp_rows: Vec<(String, String, bool, bool, Option<Decimal>, Option<Decimal>, Option<Decimal>)> =
+    type PayCompRow = (String, String, bool, bool, Option<Decimal>, Option<Decimal>, Option<Decimal>);
+    let comp_rows: Vec<PayCompRow> =
         sqlx::query_as(
             "SELECT code, component_type::text, is_taxable, is_jht_or_jp_deduction, \
                     rate_percent, fixed_amount, wage_cap_amount \
@@ -407,17 +408,15 @@ pub async fn pay_payroll_run_in_tx(
         .bind(format!("hr-payroll-pay-{idem}"))
         .execute(&mut **tx).await.map_err(map_hr_db_err)?;
     } else if posting_mode == "DOUBLE_ENTRY_GL" && total_net > Decimal::ZERO {
+        use crate::services::gl_journal_service::{post_mapped_event_journal_in_tx, MappedEventJournalInput};
         let today = Utc::now().date_naive();
-        let _ = crate::services::gl_journal_service::post_mapped_event_journal_in_tx(
-            tx, tenant_id, actor_user_id, "payroll_accrual", today, total_net,
-            &format!("Akrual payroll {yr:04}-{mo:02}"),
-            &format!("hr-payroll-gl-acc-{idem}"),
-        ).await?;
-        let _ = crate::services::gl_journal_service::post_mapped_event_journal_in_tx(
-            tx, tenant_id, actor_user_id, "payroll_payment", today, total_net,
-            &format!("Pembayaran payroll {yr:04}-{mo:02}"),
-            &format!("hr-payroll-gl-pay-{idem}"),
-        ).await?;
+        for (evt, tag) in [("payroll_accrual", "acc"), ("payroll_payment", "pay")] {
+            let desc = format!("{} payroll {yr:04}-{mo:02}", if tag == "acc" { "Akrual" } else { "Pembayaran" });
+            post_mapped_event_journal_in_tx(tx, tenant_id, MappedEventJournalInput {
+                actor_user_id, event_type: evt, entry_date: today, amount: total_net,
+                description: &desc, idempotency_key: &format!("hr-payroll-gl-{tag}-{idem}"),
+            }).await?;
+        }
     }
 
     Ok(get_payroll_run_detail_in_tx(tx, tenant_id, run_id).await?.run)

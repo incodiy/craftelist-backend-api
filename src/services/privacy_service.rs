@@ -120,7 +120,8 @@ pub async fn build_user_export_json_in_tx(
     request_id: Uuid,
     user_id: Uuid,
 ) -> AppResult<serde_json::Value> {
-    let user_row: Option<(String, Option<String>, Option<String>, bool, DateTime<Utc>)> =
+    type PrivUserRow = (String, Option<String>, Option<String>, bool, DateTime<Utc>);
+    let user_row: Option<PrivUserRow> =
         sqlx::query_as(
             "SELECT full_name, email, phone, is_anonymized, created_at \
              FROM users WHERE id = $1 LIMIT 1",

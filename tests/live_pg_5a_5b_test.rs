@@ -41,6 +41,7 @@ async fn setup_app() -> TestApp {
         webhook_signature_secret: webhook_secret.clone(),
         data_encryption_key: [17u8; 32],
         cors_allowed_origins: vec![cors_origin],
+        s3_public_endpoint: s3_endpoint.clone(),
         s3_endpoint,
         s3_region: "us-east-1".to_owned(),
         s3_access_key: "test_s3_key".to_owned(),

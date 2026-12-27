@@ -1,13 +1,12 @@
-use axum::body::Body;
+use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use craftelist_api::config::AppConfig;
-use craftelist_api::db::build_pg_pool;
-use craftelist_api::storage::ObjectStorage;
+use craftelist_api::db::create_pg_pool;
+use craftelist_api::storage::s3::S3Signer;
 use craftelist_api::{build_router, AppState};
 
 async fn send(
@@ -38,7 +37,7 @@ async fn send(
         .await
         .expect("oneshot");
     let status = res.status();
-    let bytes = res.into_body().collect().await.expect("body").to_bytes();
+    let bytes = to_bytes(res.into_body(), 1024 * 1024).await.expect("body");
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, json)
 }
@@ -52,14 +51,20 @@ async fn live_pg_outlets_audit_guards() {
         return;
     }
     let cfg = AppConfig::from_env().expect("config");
-    let pg = build_pg_pool(&cfg.database_url).await.expect("pg");
-    let storage = ObjectStorage::new(&cfg).expect("storage");
+    let pg = create_pg_pool(&cfg).await.expect("pg");
+    let redis = redis::Client::open(cfg.redis_url.as_str())
+        .expect("redis client")
+        .get_connection_manager()
+        .await
+        .expect("redis conn");
+    let s3 = S3Signer::from_config(&cfg);
     let router = build_router(AppState {
         pg,
-        cfg: cfg.clone(),
-        storage,
-        redis: None,
-    });
+        config: cfg,
+        s3,
+        redis,
+    })
+    .expect("router");
     let sfx = Uuid::new_v4().simple().to_string()[..8].to_owned();
     let email = format!("outlet-audit-{sfx}@test.local");
     let pw = format!("StrongPass!{sfx}");

@@ -262,7 +262,7 @@ async fn live_cockpit_analytics_rbac_zero_leak_and_rls() {
 
     let (st_dd, body_dd) = get_json(
         &app,
-        &format!("/api/v1/finance/owner-cockpit/drilldown?mode=cash_ledger&preset=30d&entry_kind=CAPEX_OUT"),
+        "/api/v1/finance/owner-cockpit/drilldown?mode=cash_ledger&preset=30d&entry_kind=CAPEX_OUT",
         &tok_own,
         ta,
     )

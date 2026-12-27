@@ -38,7 +38,8 @@ pub async fn resolve_kiosk_device_in_auth_tx(
     raw_token: &str,
 ) -> AppResult<ResolvedKioskDevice> {
     let token_hash = sha256_hex(raw_token.trim());
-    let row: Option<(Uuid, Uuid, Uuid, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type KioskRow = (Uuid, Uuid, Uuid, String, bool, Option<DateTime<Utc>>);
+    let row: Option<KioskRow> = sqlx::query_as(
         "SELECT device_id, tenant_id, outlet_id, device_name, is_active, revoked_at \
          FROM resolve_kiosk_device_by_token_hash($1)",
     )
@@ -173,7 +174,8 @@ pub async fn record_kiosk_clock_in_tx(
         ));
     }
 
-    let emp: Option<(Option<String>, Option<String>, i32, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type EmpPinRow = (Option<String>, Option<String>, i32, Option<DateTime<Utc>>);
+    let emp: Option<EmpPinRow> = sqlx::query_as(
         "SELECT kiosk_pin_hash, kiosk_qr_token_hash, failed_pin_attempts, pin_locked_until \
          FROM employees WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
            AND employment_status = 'ACTIVE' FOR UPDATE",

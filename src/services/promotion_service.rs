@@ -198,7 +198,8 @@ pub async fn list_public_promotions_in_tx(
     tenant_id: Uuid,
     outlet_id: Option<Uuid>,
 ) -> AppResult<Vec<PublicPromotionDto>> {
-    let rows: Vec<(Option<Uuid>, String, String, Decimal, Decimal, Option<i32>, i32, DateTime<Utc>)> = sqlx::query_as(
+    type PubPromoRow = (Option<Uuid>, String, String, Decimal, Decimal, Option<i32>, i32, DateTime<Utc>);
+    let rows: Vec<PubPromoRow> = sqlx::query_as(
         "SELECT outlet_id, code, promo_type::text, discount_value, min_order_amount, \
                 quota_total, quota_used, valid_until \
          FROM promotions \
