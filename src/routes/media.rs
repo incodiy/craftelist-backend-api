@@ -39,6 +39,8 @@ const VALID_PRIVATE_ASSET_KINDS: &[&str] = &[
     "PRIVACY_EXPORT",
     "INVOICE_PDF",
     "ATTENDANCE_SELFIE",
+    "LEAVE_ATTACHMENT",
+    "PAYSLIP_PDF",
 ];
 const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PRIVATE_ASSET_BYTES: u64 = 5 * 1024 * 1024;
@@ -94,11 +96,27 @@ fn validate_private_asset_request(
             }
             MAX_IMPORT_FILE_BYTES
         }
-        "INVOICE_PDF" => {
+        "INVOICE_PDF" | "PAYSLIP_PDF" => {
             if mime != "application/pdf" || clean_ext != "pdf" {
                 return Err(AppError::validation(
                     "mime_type",
-                    "Invoice wajib berformat PDF (.pdf)",
+                    "Dokumen wajib berformat PDF (.pdf)",
+                ));
+            }
+            MAX_PRIVATE_ASSET_BYTES
+        }
+        "LEAVE_ATTACHMENT" => {
+            let ok = matches!(
+                (mime.as_str(), clean_ext.as_str()),
+                ("image/jpeg" | "image/jpg", "jpg" | "jpeg")
+                    | ("image/png", "png")
+                    | ("image/webp", "webp")
+                    | ("application/pdf", "pdf")
+            );
+            if !ok {
+                return Err(AppError::validation(
+                    "mime_type",
+                    "Lampiran cuti wajib JPEG, PNG, WebP, atau PDF",
                 ));
             }
             MAX_PRIVATE_ASSET_BYTES

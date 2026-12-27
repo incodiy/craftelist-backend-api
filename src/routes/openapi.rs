@@ -80,6 +80,13 @@ use crate::services::entitlement_types::{
     TenantEntitlementsOverviewDto, UpdatePlanEntitlementsRequest, UpsertPlanEntitlementItem,
     UpsertTenantOverrideRequest,
 };
+use crate::services::hr_full_types::{
+    CashAdvanceDto, CreateAdjustmentRunRequest, CreateCashAdvanceRequest, CreateLeaveRequest,
+    CreateLeaveTypeRequest, CreateOvertimeRequest, CreatePayrollComponentRequest,
+    CreatePayrollRunRequest, CreateTaxTerBracketRequest, LeaveRequestDto, LeaveTypeDto,
+    OvertimeRequestDto, PayrollComponentDto, PayrollItemDto, PayrollRunDetailDto, PayrollRunDto,
+    RequestDecisionInput, TaxTerBracketDto, UpdatePayrollComponentRequest,
+};
 use crate::services::hr_types::{
     AttendanceLogDto, CreateEmployeeRequest, CreateKioskDeviceRequest, CreatePublicHolidayRequest,
     DepartmentDto, EmployeeDto, EmployeeQrTokenDto, EmployeeScheduleDto, JobPositionDto,
@@ -354,7 +361,26 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         ManualAttendanceRequest,
         KioskScheduleEntryDto,
         KioskClockRequest,
-        KioskClockResultDto
+        KioskClockResultDto,
+        LeaveTypeDto,
+        CreateLeaveTypeRequest,
+        LeaveRequestDto,
+        CreateLeaveRequest,
+        RequestDecisionInput,
+        OvertimeRequestDto,
+        CreateOvertimeRequest,
+        CashAdvanceDto,
+        CreateCashAdvanceRequest,
+        PayrollComponentDto,
+        CreatePayrollComponentRequest,
+        UpdatePayrollComponentRequest,
+        TaxTerBracketDto,
+        CreateTaxTerBracketRequest,
+        PayrollRunDto,
+        PayrollItemDto,
+        PayrollRunDetailDto,
+        CreatePayrollRunRequest,
+        CreateAdjustmentRunRequest
     ))
 )]
 pub struct ApiDoc;

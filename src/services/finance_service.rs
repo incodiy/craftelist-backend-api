@@ -146,6 +146,8 @@ pub fn validate_entry_kind(raw: &str) -> AppResult<&'static str> {
         "REFUND_OUT" => Ok("REFUND_OUT"),
         "CAPITAL_INJECTION" => Ok("CAPITAL_INJECTION"),
         "CAPEX_OUT" => Ok("CAPEX_OUT"),
+        "EMPLOYEE_CASH_ADVANCE" => Ok("EMPLOYEE_CASH_ADVANCE"),
+        "PAYROLL_EXPENSE" => Ok("PAYROLL_EXPENSE"),
         _ => Err(AppError::validation(
             "entry_kind",
             "Jenis entri kas tidak valid",

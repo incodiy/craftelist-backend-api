@@ -624,6 +624,299 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KioskClockResultEnvelope' }
+  /hr/leave-types:
+    get:
+      tags: [HR Full]
+      summary: List leave types (HR FULL)
+      operationId: listHrLeaveTypes
+      responses:
+        '200':
+          description: Leave types
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LeaveTypeListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create leave type
+      operationId: createHrLeaveType
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLeaveTypeRequest' }
+      responses:
+        '201':
+          description: Leave type created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LeaveTypeEnvelope' }
+  /hr/leave-requests:
+    get:
+      tags: [HR Full]
+      summary: List leave requests
+      operationId: listHrLeaveRequests
+      parameters: [{ name: status, in: query, required: false, schema: { type: string } }]
+      responses:
+        '200':
+          description: Leave requests
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LeaveRequestListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create leave request
+      operationId: createHrLeaveRequest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLeaveRequest' }
+      responses:
+        '201':
+          description: Leave request created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/leave-requests/{id}/decision:
+    post:
+      tags: [HR Full]
+      summary: Approve, reject, or cancel leave request (409 on illegal FSM jump)
+      operationId: decideHrLeaveRequest
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestDecisionInput' }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/overtime-requests:
+    get:
+      tags: [HR Full]
+      summary: List overtime requests
+      operationId: listHrOvertimeRequests
+      parameters: [{ name: status, in: query, required: false, schema: { type: string } }]
+      responses:
+        '200':
+          description: Overtime requests
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OvertimeRequestListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create overtime request
+      operationId: createHrOvertimeRequest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOvertimeRequest' }
+      responses:
+        '201':
+          description: Overtime request created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/overtime-requests/{id}/decision:
+    post:
+      tags: [HR Full]
+      summary: Approve or reject overtime request
+      operationId: decideHrOvertimeRequest
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestDecisionInput' }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/cash-advances:
+    get:
+      tags: [HR Full]
+      summary: List employee cash advances (Kasbon)
+      operationId: listHrCashAdvances
+      responses:
+        '200':
+          description: Cash advances
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CashAdvanceListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create cash advance request
+      operationId: createHrCashAdvance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCashAdvanceRequest' }
+      responses:
+        '201':
+          description: Cash advance created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/cash-advances/{id}/disburse:
+    post:
+      tags: [HR Full]
+      summary: Disburse cash advance as receivable (EMPLOYEE_CASH_ADVANCE)
+      operationId: disburseHrCashAdvance
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/payroll-components:
+    get:
+      tags: [HR Full]
+      summary: List configurable BPJS and salary components
+      operationId: listHrPayrollComponents
+      responses:
+        '200':
+          description: Payroll components
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollComponentListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create payroll component
+      operationId: createHrPayrollComponent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePayrollComponentRequest' }
+      responses:
+        '201':
+          description: Component created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollComponentEnvelope' }
+  /hr/payroll-components/{id}:
+    patch:
+      tags: [HR Full]
+      summary: Update payroll component (anti-silent-reset)
+      operationId: updateHrPayrollComponent
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdatePayrollComponentRequest' }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/tax-ter-brackets:
+    get:
+      tags: [HR Full]
+      summary: List PP 58/2023 TER brackets (national + tenant overrides)
+      operationId: listHrTaxTerBrackets
+      parameters: [{ name: category, in: query, required: false, schema: { type: string } }]
+      responses:
+        '200':
+          description: TER brackets
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaxTerBracketListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Create tenant custom TER bracket
+      operationId: createHrTaxTerBracket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTaxTerBracketRequest' }
+      responses:
+        '201':
+          description: TER bracket created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaxTerBracketEnvelope' }
+  /hr/payroll-runs:
+    get:
+      tags: [HR Full]
+      summary: List payroll runs
+      operationId: listHrPayrollRuns
+      responses:
+        '200':
+          description: Payroll runs
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunListEnvelope' }
+    post:
+      tags: [HR Full]
+      summary: Calculate and create DRAFT payroll run
+      operationId: createHrPayrollRun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePayrollRunRequest' }
+      responses:
+        '201':
+          description: Payroll draft calculated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunDetailEnvelope' }
+  /hr/payroll-runs/{id}:
+    get:
+      tags: [HR Full]
+      summary: Get payroll run detail and line items
+      operationId: getHrPayrollRun
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Payroll run detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunDetailEnvelope' }
+  /hr/payroll-runs/{id}/approve:
+    post:
+      tags: [HR Full]
+      summary: Approve DRAFT payroll run and freeze posting_mode_snapshot
+      operationId: approveHrPayrollRun
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Payroll run approved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunEnvelope' }
+  /hr/payroll-runs/{id}/pay:
+    post:
+      tags: [HR Full]
+      summary: Pay APPROVED payroll run (append-only, deducts cash advances)
+      operationId: payHrPayrollRun
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Payroll run paid
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunEnvelope' }
+  /hr/payroll-runs/{id}/adjustment:
+    post:
+      tags: [HR Full]
+      summary: Create ADJUSTMENT run referencing a PAID payroll run
+      operationId: createHrAdjustmentRun
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAdjustmentRunRequest' }
+      responses:
+        '201':
+          description: Adjustment run created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PayrollRunEnvelope' }
+  /hr/payroll-items/{id}/payslip:
+    get:
+      tags: [HR Full]
+      summary: Download PDF 1.4 payslip for one payroll item
+      operationId: downloadHrPayslipPdf
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: PDF payslip binary
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
   /platform/feature-modules:
     get:
       tags: [Platform Entitlements]
@@ -5806,3 +6099,280 @@ components:
           required: [id]
           properties:
             id: { type: string, format: uuid }
+    LeaveTypeDto:
+      type: object
+      required: [id, code, name, is_paid, annual_quota_days, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        is_paid: { type: boolean }
+        annual_quota_days: { type: integer }
+        is_active: { type: boolean }
+    CreateLeaveTypeRequest:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        is_paid: { type: boolean }
+        annual_quota_days: { type: integer }
+    LeaveRequestDto:
+      type: object
+      required: [id, employee_id, employee_code, employee_name, leave_type_id, leave_type_name, start_date, end_date, total_days, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        leave_type_id: { type: string, format: uuid }
+        leave_type_name: { type: string }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        total_days: { type: string }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED] }
+        reason: { type: string, nullable: true }
+        attachment_asset_id: { type: string, format: uuid, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    CreateLeaveRequest:
+      type: object
+      required: [employee_id, leave_type_id, start_date, end_date, total_days]
+      properties:
+        employee_id: { type: string, format: uuid }
+        leave_type_id: { type: string, format: uuid }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        total_days: { type: string }
+        reason: { type: string, nullable: true }
+        attachment_asset_id: { type: string, format: uuid, nullable: true }
+    RequestDecisionInput:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        notes: { type: string, nullable: true }
+    OvertimeRequestDto:
+      type: object
+      required: [id, employee_id, employee_code, employee_name, work_date, hours, multiplier, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        work_date: { type: string, format: date }
+        hours: { type: string }
+        multiplier: { type: string }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        notes: { type: string, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    CreateOvertimeRequest:
+      type: object
+      required: [employee_id, work_date, hours]
+      properties:
+        employee_id: { type: string, format: uuid }
+        work_date: { type: string, format: date }
+        hours: { type: string }
+        multiplier: { type: string, nullable: true }
+        notes: { type: string, nullable: true }
+    CashAdvanceDto:
+      type: object
+      required: [id, employee_id, employee_code, employee_name, amount, remaining_balance, installment_amount, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        amount: { type: string }
+        remaining_balance: { type: string }
+        installment_amount: { type: string }
+        disbursed_at: { type: string, format: date, nullable: true }
+        status: { type: string, enum: [PENDING, DISBURSED, REPAID, CANCELLED] }
+        notes: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    CreateCashAdvanceRequest:
+      type: object
+      required: [employee_id, amount, installment_amount, idempotency_key]
+      properties:
+        employee_id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        amount: { type: string }
+        installment_amount: { type: string }
+        notes: { type: string, nullable: true }
+        idempotency_key: { type: string }
+    PayrollComponentDto:
+      type: object
+      required: [id, code, name, component_type, is_taxable, is_jht_or_jp_deduction, effective_from, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        component_type: { type: string, enum: [EARNING, DEDUCTION, COMPANY_CONTRIBUTION] }
+        is_taxable: { type: boolean }
+        is_jht_or_jp_deduction: { type: boolean }
+        rate_percent: { type: string, nullable: true }
+        fixed_amount: { type: string, nullable: true }
+        wage_cap_amount: { type: string, nullable: true }
+        effective_from: { type: string, format: date }
+        effective_to: { type: string, format: date, nullable: true }
+        is_active: { type: boolean }
+    CreatePayrollComponentRequest:
+      type: object
+      required: [code, name, component_type, effective_from]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        component_type: { type: string }
+        is_taxable: { type: boolean }
+        is_jht_or_jp_deduction: { type: boolean }
+        rate_percent: { type: string, nullable: true }
+        fixed_amount: { type: string, nullable: true }
+        wage_cap_amount: { type: string, nullable: true }
+        effective_from: { type: string, format: date }
+        effective_to: { type: string, format: date, nullable: true }
+    UpdatePayrollComponentRequest:
+      type: object
+      properties:
+        name: { type: string, nullable: true }
+        is_taxable: { type: boolean, nullable: true }
+        is_jht_or_jp_deduction: { type: boolean, nullable: true }
+        rate_percent: { type: string, nullable: true }
+        fixed_amount: { type: string, nullable: true }
+        wage_cap_amount: { type: string, nullable: true }
+        effective_to: { type: string, format: date, nullable: true }
+        is_active: { type: boolean, nullable: true }
+    TaxTerBracketDto:
+      type: object
+      required: [id, ter_category, gross_min, rate_percent, effective_from]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid, nullable: true }
+        ter_category: { type: string, enum: [A, B, C] }
+        gross_min: { type: string }
+        gross_max: { type: string, nullable: true }
+        rate_percent: { type: string }
+        effective_from: { type: string, format: date }
+        effective_to: { type: string, format: date, nullable: true }
+    CreateTaxTerBracketRequest:
+      type: object
+      required: [ter_category, gross_min, rate_percent, effective_from]
+      properties:
+        ter_category: { type: string }
+        gross_min: { type: string }
+        gross_max: { type: string, nullable: true }
+        rate_percent: { type: string }
+        effective_from: { type: string, format: date }
+        effective_to: { type: string, format: date, nullable: true }
+    PayrollRunDto:
+      type: object
+      required: [id, period_year, period_month, run_kind, status, posting_mode_snapshot, total_gross, total_deductions, total_company_contributions, total_net_pay, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        period_year: { type: integer }
+        period_month: { type: integer }
+        run_kind: { type: string, enum: [REGULAR, ADJUSTMENT] }
+        adjustment_of_run_id: { type: string, format: uuid, nullable: true }
+        status: { type: string, enum: [DRAFT, APPROVED, PAID] }
+        posting_mode_snapshot: { type: string, enum: [NONE, CASH_LEDGER, DOUBLE_ENTRY_GL] }
+        total_gross: { type: string }
+        total_deductions: { type: string }
+        total_company_contributions: { type: string }
+        total_net_pay: { type: string }
+        notes: { type: string, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        paid_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    PayrollItemDto:
+      type: object
+      required: [id, payroll_run_id, employee_id, employee_code, employee_name, base_salary_snapshot, overtime_pay, other_earnings, gross_pay, bpjs_company, bpjs_employee, pph21_ter, cash_advance_deduction, other_deductions, net_pay, is_true_up_period, tax_method, applied_ter_rate, breakdown_json]
+      properties:
+        id: { type: string, format: uuid }
+        payroll_run_id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        cost_center_outlet_id: { type: string, format: uuid, nullable: true }
+        base_salary_snapshot: { type: string }
+        overtime_pay: { type: string }
+        other_earnings: { type: string }
+        gross_pay: { type: string }
+        bpjs_company: { type: string }
+        bpjs_employee: { type: string }
+        pph21_ter: { type: string }
+        cash_advance_deduction: { type: string }
+        other_deductions: { type: string }
+        net_pay: { type: string }
+        is_true_up_period: { type: boolean }
+        tax_method: { type: string }
+        applied_ter_rate: { type: string }
+        breakdown_json: { type: array, items: { type: object, additionalProperties: true } }
+    PayrollRunDetailDto:
+      type: object
+      required: [run, items]
+      properties:
+        run: { $ref: '#/components/schemas/PayrollRunDto' }
+        items: { type: array, items: { $ref: '#/components/schemas/PayrollItemDto' } }
+    CreatePayrollRunRequest:
+      type: object
+      required: [period_year, period_month, idempotency_key]
+      properties:
+        period_year: { type: integer }
+        period_month: { type: integer }
+        notes: { type: string, nullable: true }
+        idempotency_key: { type: string }
+    CreateAdjustmentRunRequest:
+      type: object
+      required: [notes, idempotency_key]
+      properties:
+        notes: { type: string }
+        idempotency_key: { type: string }
+    LeaveTypeEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/LeaveTypeDto' } }
+    LeaveTypeListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/LeaveTypeDto' } } }
+    LeaveRequestListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/LeaveRequestDto' } } }
+    OvertimeRequestListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OvertimeRequestDto' } } }
+    CashAdvanceListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CashAdvanceDto' } } }
+    PayrollComponentEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PayrollComponentDto' } }
+    PayrollComponentListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PayrollComponentDto' } } }
+    TaxTerBracketEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TaxTerBracketDto' } }
+    TaxTerBracketListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TaxTerBracketDto' } } }
+    PayrollRunEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PayrollRunDto' } }
+    PayrollRunListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PayrollRunDto' } } }
+    PayrollRunDetailEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PayrollRunDetailDto' } }

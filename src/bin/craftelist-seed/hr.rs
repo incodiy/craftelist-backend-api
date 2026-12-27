@@ -75,6 +75,8 @@ pub async fn run_hr_lite_seed(pool: &PgPool, tctx: &SeedTenantContext) -> AppRes
         upsert_sched(&mut tx, tid, e2, outlet, sh_malam, today).await?;
         upsert_sched(&mut tx, tid, e3, outlet, sh_sore, today).await?;
 
+        crate::hr_full::seed_hr_full_in_tx(&mut tx, tid, owner, outlet, e1, e2, today).await?;
+
         sqlx::query(
             "INSERT INTO tenant_module_usage (tenant_id, module_code, tier_level, has_historical_data) \
              VALUES ($1, 'hr', 'LITE'::module_usage_tier, TRUE) \

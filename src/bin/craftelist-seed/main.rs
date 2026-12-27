@@ -9,6 +9,7 @@ mod f5_queue_couriers;
 mod f6;
 mod f7;
 mod hr;
+mod hr_full;
 mod s3_seed_upload;
 mod seed_config;
 mod w15;
