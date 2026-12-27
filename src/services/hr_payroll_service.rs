@@ -330,7 +330,8 @@ pub async fn approve_payroll_run_in_tx(
     if current != "DRAFT" {
         return Err(AppError::Conflict(format!("Hanya payroll berstatus DRAFT yang dapat disetujui (saat ini: {current})")));
     }
-    let mode = resolve_payroll_posting_mode(finance_tier, false);
+    let gl_active = crate::services::gl_journal_service::is_gl_cutover_active_in_tx(tx, tenant_id).await?;
+    let mode = resolve_payroll_posting_mode(finance_tier, gl_active);
     sqlx::query(
         "UPDATE payroll_runs SET status = 'APPROVED'::payroll_run_status, \
          posting_mode_snapshot = $2::payroll_posting_mode, \
@@ -344,6 +345,7 @@ pub async fn approve_payroll_run_in_tx(
 pub async fn pay_payroll_run_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     run_id: Uuid,
 ) -> AppResult<PayrollRunDto> {
     let row: Option<(String, String, Decimal, i32, i32, String)> = sqlx::query_as(
@@ -404,6 +406,18 @@ pub async fn pay_payroll_run_in_tx(
         .bind(format!("Pembayaran payroll periode {yr:04}-{mo:02}"))
         .bind(format!("hr-payroll-pay-{idem}"))
         .execute(&mut **tx).await.map_err(map_hr_db_err)?;
+    } else if posting_mode == "DOUBLE_ENTRY_GL" && total_net > Decimal::ZERO {
+        let today = Utc::now().date_naive();
+        let _ = crate::services::gl_journal_service::post_mapped_event_journal_in_tx(
+            tx, tenant_id, actor_user_id, "payroll_accrual", today, total_net,
+            &format!("Akrual payroll {yr:04}-{mo:02}"),
+            &format!("hr-payroll-gl-acc-{idem}"),
+        ).await?;
+        let _ = crate::services::gl_journal_service::post_mapped_event_journal_in_tx(
+            tx, tenant_id, actor_user_id, "payroll_payment", today, total_net,
+            &format!("Pembayaran payroll {yr:04}-{mo:02}"),
+            &format!("hr-payroll-gl-pay-{idem}"),
+        ).await?;
     }
 
     Ok(get_payroll_run_detail_in_tx(tx, tenant_id, run_id).await?.run)

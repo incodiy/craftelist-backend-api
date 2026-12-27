@@ -1,0 +1,306 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use craftelist_core::{
+    compute_gateway_settlement_totals, compute_straight_line_depreciation, SettlementLineInput,
+};
+
+use crate::error::{AppError, AppResult};
+use crate::services::gl_journal_service::post_mapped_event_journal_in_tx;
+use crate::services::gl_types::{
+    map_gl_db_err, mark_finance_full_usage_in_tx, AssetDepreciationRunDto,
+    CreateGatewaySettlementRequest, CreateReceivableRequest, CreateRecurringExpenseRequest,
+    CustomerReceivableDto, GatewaySettlementDto, PayReceivableRequest, RecurringExpenseDto,
+    RunDepreciationRequest,
+};
+
+pub async fn list_receivables_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> AppResult<Vec<CustomerReceivableDto>> {
+    let rows: Vec<(Uuid, Uuid, String, String, NaiveDate, Decimal, Decimal, String, Option<String>)> =
+        sqlx::query_as(
+            "SELECT r.id, r.customer_id, c.display_name, r.invoice_no, r.due_date, \
+                    r.total_amount, r.paid_amount, r.status::text, r.notes \
+             FROM customer_receivables r JOIN tenant_customers c ON c.id = r.customer_id \
+             WHERE r.tenant_id = $1 ORDER BY r.due_date ASC LIMIT 200",
+        )
+        .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| CustomerReceivableDto {
+            id: r.0, customer_id: r.1, customer_name: r.2, invoice_no: r.3,
+            due_date: r.4, total_amount: r.5, paid_amount: r.6, status: r.7, notes: r.8,
+        })
+        .collect())
+}
+
+pub async fn create_receivable_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    req: &CreateReceivableRequest,
+) -> AppResult<Uuid> {
+    if req.total_amount <= Decimal::ZERO {
+        return Err(AppError::validation("total_amount", "Nominal piutang harus > 0"));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO customer_receivables (id, tenant_id, customer_id, order_id, invoice_no, due_date, total_amount, paid_amount, status, notes) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,0,'OPEN'::receivable_status,$8)",
+    )
+    .bind(id).bind(tenant_id).bind(req.customer_id).bind(req.order_id)
+    .bind(req.invoice_no.trim()).bind(req.due_date).bind(req.total_amount)
+    .bind(req.notes.as_deref().map(str::trim))
+    .execute(&mut **tx).await.map_err(map_gl_db_err)?;
+    mark_finance_full_usage_in_tx(tx, tenant_id).await?;
+    Ok(id)
+}
+
+pub async fn pay_receivable_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    id: Uuid,
+    req: &PayReceivableRequest,
+) -> AppResult<()> {
+    if req.amount <= Decimal::ZERO {
+        return Err(AppError::validation("amount", "Pembayaran harus > 0"));
+    }
+    let row: Option<(Decimal, Decimal, String)> = sqlx::query_as(
+        "SELECT total_amount, paid_amount, status::text FROM customer_receivables \
+         WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?;
+    let (total, paid, status) = row.ok_or_else(|| AppError::NotFound("Piutang tidak ditemukan".to_owned()))?;
+    if status == "PAID" || status == "WRITTEN_OFF" {
+        return Err(AppError::Conflict(format!("Piutang berstatus {status} tidak dapat dibayar")));
+    }
+    let next_paid = paid + req.amount;
+    if next_paid > total {
+        return Err(AppError::validation("amount", "Pembayaran melebihi sisa tagihan piutang"));
+    }
+    let next_status = if next_paid == total { "PAID" } else { "PARTIAL" };
+    sqlx::query("UPDATE customer_receivables SET paid_amount = $2, status = $3::receivable_status WHERE id = $1")
+        .bind(id).bind(next_paid).bind(next_status)
+        .execute(&mut **tx).await.map_err(map_gl_db_err)?;
+    Ok(())
+}
+
+pub async fn list_depreciation_runs_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> AppResult<Vec<AssetDepreciationRunDto>> {
+    let rows: Vec<(Uuid, Uuid, String, i32, i32, Decimal, Option<Uuid>)> = sqlx::query_as(
+        "SELECT d.id, d.capex_asset_id, c.name, d.period_year, d.period_month, d.amount, d.journal_entry_id \
+         FROM asset_depreciation_runs d JOIN capex_assets c ON c.id = d.capex_asset_id \
+         WHERE d.tenant_id = $1 ORDER BY d.period_year DESC, d.period_month DESC LIMIT 200",
+    )
+    .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| AssetDepreciationRunDto {
+            id: r.0, capex_asset_id: r.1, asset_name: r.2,
+            period_year: r.3, period_month: r.4, amount: r.5, journal_entry_id: r.6,
+        })
+        .collect())
+}
+
+pub async fn run_monthly_depreciation_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    req: &RunDepreciationRequest,
+) -> AppResult<usize> {
+    if !(1..=12).contains(&req.period_month) {
+        return Err(AppError::validation("period_month", "Bulan periode harus 1–12"));
+    }
+    let entry_date = NaiveDate::from_ymd_opt(req.period_year, req.period_month as u32, 1)
+        .ok_or_else(|| AppError::validation("period_year", "Periode tidak valid"))?;
+    let assets: Vec<(Uuid, String, Decimal, Decimal, i32)> = sqlx::query_as(
+        "SELECT id, name, acquisition_cost, salvage_value, useful_life_months \
+         FROM capex_assets WHERE tenant_id = $1 AND deleted_at IS NULL AND useful_life_months IS NOT NULL",
+    )
+    .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
+
+    let mut count = 0usize;
+    for (aid, name, cost, salvage, life) in assets {
+        let amt = compute_straight_line_depreciation(cost, salvage, life)
+            .map_err(|e| AppError::validation("capex", e.to_string()))?;
+        if amt <= Decimal::ZERO {
+            continue;
+        }
+        let exists: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM asset_depreciation_runs WHERE tenant_id = $1 AND capex_asset_id = $2 AND period_year = $3 AND period_month = $4",
+        )
+        .bind(tenant_id).bind(aid).bind(req.period_year).bind(req.period_month)
+        .fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?;
+        if exists.is_some() {
+            continue;
+        }
+        let jid = post_mapped_event_journal_in_tx(
+            tx, tenant_id, actor_user_id, "capex_depreciation", entry_date, amt,
+            &format!("Penyusutan {name} {:04}-{:02}", req.period_year, req.period_month),
+            &format!("dep-{aid}-{:04}{:02}", req.period_year, req.period_month),
+        ).await?;
+        sqlx::query(
+            "INSERT INTO asset_depreciation_runs (id, tenant_id, capex_asset_id, period_year, period_month, amount, journal_entry_id) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(Uuid::now_v7()).bind(tenant_id).bind(aid).bind(req.period_year).bind(req.period_month)
+        .bind(amt).bind(jid).execute(&mut **tx).await.map_err(map_gl_db_err)?;
+        count += 1;
+    }
+    mark_finance_full_usage_in_tx(tx, tenant_id).await?;
+    Ok(count)
+}
+
+pub async fn list_recurring_expenses_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> AppResult<Vec<RecurringExpenseDto>> {
+    let rows: Vec<(Uuid, Option<Uuid>, Uuid, String, String, Decimal, String, NaiveDate, bool)> =
+        sqlx::query_as(
+            "SELECT r.id, r.outlet_id, r.expense_category_id, c.name, r.name, \
+                    r.amount, r.cadence::text, r.next_run_date, r.is_active \
+             FROM recurring_expenses r JOIN expense_categories c ON c.id = r.expense_category_id \
+             WHERE r.tenant_id = $1 AND r.deleted_at IS NULL ORDER BY r.next_run_date ASC",
+        )
+        .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| RecurringExpenseDto {
+            id: r.0, outlet_id: r.1, expense_category_id: r.2, category_name: r.3,
+            name: r.4, amount: r.5, cadence: r.6, next_run_date: r.7, is_active: r.8,
+        })
+        .collect())
+}
+
+pub async fn create_recurring_expense_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    req: &CreateRecurringExpenseRequest,
+) -> AppResult<Uuid> {
+    let cad = req.cadence.trim().to_ascii_uppercase();
+    if !matches!(cad.as_str(), "MONTHLY" | "QUARTERLY" | "YEARLY") {
+        return Err(AppError::validation("cadence", "Cadence harus MONTHLY, QUARTERLY, atau YEARLY"));
+    }
+    if req.amount <= Decimal::ZERO {
+        return Err(AppError::validation("amount", "Nominal beban rutin harus > 0"));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO recurring_expenses (id, tenant_id, outlet_id, expense_category_id, name, amount, cadence, next_run_date, is_active) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7::recurring_cadence,$8,TRUE)",
+    )
+    .bind(id).bind(tenant_id).bind(req.outlet_id).bind(req.expense_category_id)
+    .bind(req.name.trim()).bind(req.amount).bind(&cad).bind(req.next_run_date)
+    .execute(&mut **tx).await.map_err(map_gl_db_err)?;
+    mark_finance_full_usage_in_tx(tx, tenant_id).await?;
+    Ok(id)
+}
+
+pub async fn list_gateway_settlements_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> AppResult<Vec<GatewaySettlementDto>> {
+    type SRow = (Uuid, String, NaiveDate, String, Decimal, Decimal, Decimal, Decimal, Decimal, Option<Uuid>, i64, DateTime<Utc>);
+    let rows: Vec<SRow> = sqlx::query_as(
+        "SELECT s.id, s.provider::text, s.payout_date, s.bank_reference, s.gross_amount, \
+                s.total_mdr_fee, s.total_ppn_fee, s.variance_amount, s.net_received, \
+                s.journal_entry_id, COUNT(i.id), s.created_at \
+         FROM gateway_settlements s \
+         LEFT JOIN gateway_settlement_items i ON i.settlement_id = s.id \
+         WHERE s.tenant_id = $1 GROUP BY s.id ORDER BY s.payout_date DESC, s.created_at DESC LIMIT 100",
+    )
+    .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| GatewaySettlementDto {
+            id: r.0, provider: r.1, payout_date: r.2, bank_reference: r.3,
+            gross_amount: r.4, total_mdr_fee: r.5, total_ppn_fee: r.6,
+            variance_amount: r.7, net_received: r.8, journal_entry_id: r.9,
+            items_count: r.10, created_at: r.11,
+        })
+        .collect())
+}
+
+pub async fn create_gateway_settlement_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    req: &CreateGatewaySettlementRequest,
+) -> AppResult<Uuid> {
+    let provider = req.provider.trim().to_ascii_uppercase();
+    if !matches!(provider.as_str(), "XENDIT" | "MIDTRANS" | "ESPAY") {
+        return Err(AppError::validation("provider", "Provider harus XENDIT, MIDTRANS, atau ESPAY"));
+    }
+    if req.items.is_empty() {
+        return Err(AppError::validation("items", "Minimal 1 item settlement wajib disertakan"));
+    }
+    let idem = req.idempotency_key.trim();
+    if let Some((existing,)) = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT id FROM gateway_settlements WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(tenant_id).bind(idem).fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?
+    {
+        return Ok(existing);
+    }
+
+    let lines: Vec<SettlementLineInput> = req
+        .items
+        .iter()
+        .map(|i| SettlementLineInput {
+            gross_amount: i.gross_amount,
+            fee_amount: i.fee_amount,
+            ppn_fee_amount: i.ppn_fee_amount,
+        })
+        .collect();
+    let totals = compute_gateway_settlement_totals(&lines, req.net_received);
+
+    let jid = post_mapped_event_journal_in_tx(
+        tx, tenant_id, actor_user_id, "gateway_settlement", req.payout_date, req.net_received.max(Decimal::ZERO),
+        &format!("Settlement {provider} ref {}", req.bank_reference.trim()),
+        &format!("gw-settle-je-{idem}"),
+    ).await?;
+
+    let sid = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO gateway_settlements \
+         (id, tenant_id, provider, payout_date, bank_reference, gross_amount, total_mdr_fee, \
+          total_ppn_fee, variance_amount, net_received, journal_entry_id, idempotency_key) \
+         VALUES ($1,$2,$3::payment_gateway_provider,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+    )
+    .bind(sid).bind(tenant_id).bind(&provider).bind(req.payout_date)
+    .bind(req.bank_reference.trim()).bind(totals.gross_total).bind(totals.fee_total)
+    .bind(totals.ppn_total).bind(totals.variance_amount).bind(req.net_received)
+    .bind(jid).bind(idem).execute(&mut **tx).await.map_err(map_gl_db_err)?;
+
+    for item in &req.items {
+        let kind = item.item_kind.trim().to_ascii_uppercase();
+        if !matches!(kind.as_str(), "PAYMENT" | "REFUND" | "CHARGEBACK" | "FEE_ADJUSTMENT") {
+            return Err(AppError::validation("item_kind", "item_kind tidak valid"));
+        }
+        sqlx::query(
+            "INSERT INTO gateway_settlement_items \
+             (id, tenant_id, settlement_id, order_payment_id, item_kind, gross_amount, fee_amount, ppn_fee_amount, memo) \
+             VALUES ($1,$2,$3,$4,$5::settlement_item_kind,$6,$7,$8,$9)",
+        )
+        .bind(Uuid::now_v7()).bind(tenant_id).bind(sid).bind(item.order_payment_id)
+        .bind(&kind).bind(item.gross_amount).bind(item.fee_amount).bind(item.ppn_fee_amount)
+        .bind(item.memo.as_deref().map(str::trim))
+        .execute(&mut **tx).await.map_err(map_gl_db_err)?;
+    }
+
+    if totals.variance_amount != Decimal::ZERO {
+        let abs_var = totals.variance_amount.abs();
+        let _ = post_mapped_event_journal_in_tx(
+            tx, tenant_id, actor_user_id, "gateway_reconciliation_variance", req.payout_date, abs_var,
+            &format!("Selisih rekonsiliasi {provider} {}", req.bank_reference.trim()),
+            &format!("gw-var-je-{idem}"),
+        ).await?;
+    }
+
+    mark_finance_full_usage_in_tx(tx, tenant_id).await?;
+    Ok(sid)
+}

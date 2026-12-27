@@ -386,7 +386,7 @@ pub async fn pay_payroll_run(
     require_roles(&ctx.role, &[ROLE_OWNER, ROLE_HR_ADMIN])?;
     guard_hr_full(&state, &ctx, true).await?;
     let dto = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((pay_payroll_run_in_tx(&mut tx, ctx.tenant_id, id).await?, tx))
+        Ok((pay_payroll_run_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, id).await?, tx))
     })
     .await?;
     Ok(Json(ApiEnvelope::ok(dto, "Payroll dibayar (append-only)")))

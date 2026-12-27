@@ -11,6 +11,7 @@ pub mod customer_hybrid_routes;
 pub mod device_token_routes;
 pub mod entitlement_routes;
 pub mod export_routes;
+pub mod finance_gl_routes;
 pub mod finance_routes;
 pub mod health;
 pub mod hr_full_routes;

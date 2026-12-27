@@ -917,6 +917,269 @@ paths:
           content:
             application/pdf:
               schema: { type: string, format: binary }
+  /finance/gl/provision:
+    post:
+      tags: [Finance GL]
+      summary: Provision default bakery CoA and 16 canonical mapping rules
+      operationId: provisionFinanceGlCoa
+      responses: { '200': { description: Provisioned } }
+  /finance/gl/coa:
+    get:
+      tags: [Finance GL]
+      summary: List Chart of Accounts
+      operationId: listFinanceGlCoa
+      responses:
+        '200':
+          description: Chart of accounts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChartOfAccountListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Create account
+      operationId: createFinanceGlAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAccountRequest' }
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChartOfAccountEnvelope' }
+  /finance/gl/mappings:
+    get:
+      tags: [Finance GL]
+      summary: List 16 event mapping rules
+      operationId: listFinanceGlMappings
+      responses:
+        '200':
+          description: Mapping rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountMappingRuleListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Upsert event mapping rule
+      operationId: upsertFinanceGlMapping
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertMappingRuleRequest' }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/gl/periods:
+    get:
+      tags: [Finance GL]
+      summary: List fiscal periods
+      operationId: listFinanceGlPeriods
+      responses:
+        '200':
+          description: Fiscal periods
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FiscalPeriodListEnvelope' }
+  /finance/gl/periods/{id}/close:
+    post:
+      tags: [Finance GL]
+      summary: Close fiscal period (blocks future postings with 409 PERIOD_CLOSED)
+      operationId: closeFinanceGlPeriod
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/gl/cutover:
+    get:
+      tags: [Finance GL]
+      summary: Get LITE to FULL opening balance cutover summary
+      operationId: getFinanceGlCutover
+      responses:
+        '200':
+          description: Cutover summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CutoverSummaryEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Activate GL cutover with balanced opening journal
+      operationId: activateFinanceGlCutover
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivateCutoverRequest' }
+      responses: { '200': { description: Cutover activated } }
+  /finance/gl/journals:
+    get:
+      tags: [Finance GL]
+      summary: List journal entries with lines
+      operationId: listFinanceGlJournals
+      responses:
+        '200':
+          description: Journal entries
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JournalEntryListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Create balanced business journal entry (PRIBADI strictly forbidden)
+      operationId: createFinanceGlJournal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateJournalRequest' }
+      responses:
+        '201':
+          description: Journal created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/journals/{id}/reverse:
+    post:
+      tags: [Finance GL]
+      summary: Create reversing journal entry (append-only)
+      operationId: reverseFinanceGlJournal
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201':
+          description: Reversal created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/trial-balance:
+    get:
+      tags: [Finance GL]
+      summary: Compute trial balance from POSTED/REVERSED journal lines
+      operationId: getFinanceGlTrialBalance
+      responses:
+        '200':
+          description: Trial balance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrialBalanceListEnvelope' }
+  /finance/gl/inventory-reconciliation:
+    get:
+      tags: [Finance GL]
+      summary: Reconcile inventory_lots value vs GL account 1300
+      operationId: getFinanceGlInventoryReconciliation
+      responses:
+        '200':
+          description: Inventory vs GL reconciliation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InventoryGlReconciliationEnvelope' }
+  /finance/gl/depreciations:
+    get:
+      tags: [Finance GL]
+      summary: List asset depreciation runs
+      operationId: listFinanceGlDepreciations
+      responses:
+        '200':
+          description: Depreciation runs
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssetDepreciationRunListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Run monthly straight-line depreciation for CapEx assets
+      operationId: runFinanceGlDepreciation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RunDepreciationRequest' }
+      responses: { '200': { description: Depreciation executed } }
+  /finance/gl/recurring-expenses:
+    get:
+      tags: [Finance GL]
+      summary: List recurring expenses
+      operationId: listFinanceGlRecurringExpenses
+      responses:
+        '200':
+          description: Recurring expenses
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecurringExpenseListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Create recurring expense
+      operationId: createFinanceGlRecurringExpense
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRecurringExpenseRequest' }
+      responses:
+        '201':
+          description: Recurring expense created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/receivables:
+    get:
+      tags: [Finance GL]
+      summary: List B2B customer receivables
+      operationId: listFinanceGlReceivables
+      responses:
+        '200':
+          description: Receivables
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerReceivableListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Create B2B customer receivable
+      operationId: createFinanceGlReceivable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateReceivableRequest' }
+      responses:
+        '201':
+          description: Receivable created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/receivables/{id}/pay:
+    post:
+      tags: [Finance GL]
+      summary: Record payment on B2B receivable
+      operationId: payFinanceGlReceivable
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PayReceivableRequest' }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/reconciliation/settlements:
+    get:
+      tags: [Finance Reconciliation]
+      summary: List gateway clearing settlements
+      operationId: listFinanceGatewaySettlements
+      responses:
+        '200':
+          description: Gateway settlements
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewaySettlementListEnvelope' }
+    post:
+      tags: [Finance Reconciliation]
+      summary: Record gateway settlement with payments, refunds, fees, and variance
+      operationId: createFinanceGatewaySettlement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateGatewaySettlementRequest' }
+      responses:
+        '201':
+          description: Settlement recorded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
   /platform/feature-modules:
     get:
       tags: [Platform Entitlements]
@@ -6376,3 +6639,287 @@ components:
       type: object
       required: [success, message, data]
       properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PayrollRunDetailDto' } }
+    ChartOfAccountDto:
+      type: object
+      required: [id, code, name, account_type, normal_balance, is_system_account, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        account_type: { type: string }
+        parent_id: { type: string, format: uuid, nullable: true }
+        normal_balance: { type: string }
+        is_system_account: { type: boolean }
+        is_active: { type: boolean }
+    CreateAccountRequest:
+      type: object
+      required: [code, name, account_type, normal_balance]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        account_type: { type: string }
+        parent_id: { type: string, format: uuid, nullable: true }
+        normal_balance: { type: string }
+    AccountMappingRuleDto:
+      type: object
+      required: [id, event_type, debit_account_id, debit_account_code, debit_account_name, credit_account_id, credit_account_code, credit_account_name]
+      properties:
+        id: { type: string, format: uuid }
+        event_type: { type: string }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        debit_account_id: { type: string, format: uuid }
+        debit_account_code: { type: string }
+        debit_account_name: { type: string }
+        credit_account_id: { type: string, format: uuid }
+        credit_account_code: { type: string }
+        credit_account_name: { type: string }
+    UpsertMappingRuleRequest:
+      type: object
+      required: [event_type, debit_account_id, credit_account_id]
+      properties:
+        event_type: { type: string }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        debit_account_id: { type: string, format: uuid }
+        credit_account_id: { type: string, format: uuid }
+    FiscalPeriodDto:
+      type: object
+      required: [id, period_year, period_month, status, gl_cutover_status]
+      properties:
+        id: { type: string, format: uuid }
+        period_year: { type: integer }
+        period_month: { type: integer }
+        status: { type: string }
+        gl_cutover_status: { type: string }
+        gl_cutover_date: { type: string, format: date, nullable: true }
+        closed_at: { type: string, format: date-time, nullable: true }
+    CutoverSummaryDto:
+      type: object
+      required: [gl_cutover_status, inventory_lots_value, capex_assets_cost, unpaid_tempo_po_amount, active_cash_advances, unsettled_gateway_amount]
+      properties:
+        gl_cutover_status: { type: string }
+        inventory_lots_value: { type: string }
+        capex_assets_cost: { type: string }
+        unpaid_tempo_po_amount: { type: string }
+        active_cash_advances: { type: string }
+        unsettled_gateway_amount: { type: string }
+    ActivateCutoverRequest:
+      type: object
+      required: [period_year, period_month, cutover_date, opening_cash_balance, idempotency_key]
+      properties:
+        period_year: { type: integer }
+        period_month: { type: integer }
+        cutover_date: { type: string, format: date }
+        opening_cash_balance: { type: string }
+        idempotency_key: { type: string }
+    JournalLineInputDto:
+      type: object
+      required: [account_id, debit, credit]
+      properties:
+        account_id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        debit: { type: string }
+        credit: { type: string }
+        memo: { type: string, nullable: true }
+    CreateJournalRequest:
+      type: object
+      required: [entry_date, entry_source, description, idempotency_key, lines]
+      properties:
+        entry_date: { type: string, format: date }
+        entry_source: { type: string }
+        description: { type: string }
+        post_immediately: { type: boolean }
+        idempotency_key: { type: string }
+        lines: { type: array, items: { $ref: '#/components/schemas/JournalLineInputDto' } }
+    JournalLineDto:
+      type: object
+      required: [id, account_id, account_code, account_name, debit, credit]
+      properties:
+        id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        account_code: { type: string }
+        account_name: { type: string }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        debit: { type: string }
+        credit: { type: string }
+        memo: { type: string, nullable: true }
+    JournalEntryDto:
+      type: object
+      required: [id, entry_no, entry_date, entry_source, status, description, created_at, lines]
+      properties:
+        id: { type: string, format: uuid }
+        entry_no: { type: string }
+        entry_date: { type: string, format: date }
+        entry_source: { type: string }
+        status: { type: string }
+        reversal_of_entry_id: { type: string, format: uuid, nullable: true }
+        description: { type: string }
+        posted_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        lines: { type: array, items: { $ref: '#/components/schemas/JournalLineDto' } }
+    TrialBalanceRowDto:
+      type: object
+      required: [account_id, code, name, account_type, total_debit, total_credit, ending_balance]
+      properties:
+        account_id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        account_type: { type: string }
+        total_debit: { type: string }
+        total_credit: { type: string }
+        ending_balance: { type: string }
+    InventoryGlReconciliationDto:
+      type: object
+      required: [inventory_lots_value, gl_inventory_balance, variance]
+      properties:
+        inventory_lots_value: { type: string }
+        gl_inventory_balance: { type: string }
+        variance: { type: string }
+    CustomerReceivableDto:
+      type: object
+      required: [id, customer_id, customer_name, invoice_no, due_date, total_amount, paid_amount, status]
+      properties:
+        id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        customer_name: { type: string }
+        invoice_no: { type: string }
+        due_date: { type: string, format: date }
+        total_amount: { type: string }
+        paid_amount: { type: string }
+        status: { type: string }
+        notes: { type: string, nullable: true }
+    CreateReceivableRequest:
+      type: object
+      required: [customer_id, invoice_no, due_date, total_amount]
+      properties:
+        customer_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid, nullable: true }
+        invoice_no: { type: string }
+        due_date: { type: string, format: date }
+        total_amount: { type: string }
+        notes: { type: string, nullable: true }
+    PayReceivableRequest:
+      type: object
+      required: [amount]
+      properties: { amount: { type: string } }
+    AssetDepreciationRunDto:
+      type: object
+      required: [id, capex_asset_id, asset_name, period_year, period_month, amount]
+      properties:
+        id: { type: string, format: uuid }
+        capex_asset_id: { type: string, format: uuid }
+        asset_name: { type: string }
+        period_year: { type: integer }
+        period_month: { type: integer }
+        amount: { type: string }
+        journal_entry_id: { type: string, format: uuid, nullable: true }
+    RunDepreciationRequest:
+      type: object
+      required: [period_year, period_month]
+      properties: { period_year: { type: integer }, period_month: { type: integer } }
+    RecurringExpenseDto:
+      type: object
+      required: [id, expense_category_id, category_name, name, amount, cadence, next_run_date, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        expense_category_id: { type: string, format: uuid }
+        category_name: { type: string }
+        name: { type: string }
+        amount: { type: string }
+        cadence: { type: string }
+        next_run_date: { type: string, format: date }
+        is_active: { type: boolean }
+    CreateRecurringExpenseRequest:
+      type: object
+      required: [expense_category_id, name, amount, cadence, next_run_date]
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        expense_category_id: { type: string, format: uuid }
+        name: { type: string }
+        amount: { type: string }
+        cadence: { type: string }
+        next_run_date: { type: string, format: date }
+    SettlementItemInputDto:
+      type: object
+      required: [item_kind, gross_amount, fee_amount, ppn_fee_amount]
+      properties:
+        order_payment_id: { type: string, format: uuid, nullable: true }
+        item_kind: { type: string }
+        gross_amount: { type: string }
+        fee_amount: { type: string }
+        ppn_fee_amount: { type: string }
+        memo: { type: string, nullable: true }
+    CreateGatewaySettlementRequest:
+      type: object
+      required: [provider, payout_date, bank_reference, net_received, idempotency_key, items]
+      properties:
+        provider: { type: string }
+        payout_date: { type: string, format: date }
+        bank_reference: { type: string }
+        net_received: { type: string }
+        idempotency_key: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/SettlementItemInputDto' } }
+    GatewaySettlementDto:
+      type: object
+      required: [id, provider, payout_date, bank_reference, gross_amount, total_mdr_fee, total_ppn_fee, variance_amount, net_received, items_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string }
+        payout_date: { type: string, format: date }
+        bank_reference: { type: string }
+        gross_amount: { type: string }
+        total_mdr_fee: { type: string }
+        total_ppn_fee: { type: string }
+        variance_amount: { type: string }
+        net_received: { type: string }
+        journal_entry_id: { type: string, format: uuid, nullable: true }
+        items_count: { type: integer }
+        created_at: { type: string, format: date-time }
+    ChartOfAccountEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ChartOfAccountDto' } }
+    ChartOfAccountListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ChartOfAccountDto' } } }
+    AccountMappingRuleListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/AccountMappingRuleDto' } } }
+    FiscalPeriodListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/FiscalPeriodDto' } } }
+    CutoverSummaryEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CutoverSummaryDto' } }
+    JournalEntryListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/JournalEntryDto' } } }
+    TrialBalanceListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TrialBalanceRowDto' } } }
+    InventoryGlReconciliationEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InventoryGlReconciliationDto' } }
+    AssetDepreciationRunListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/AssetDepreciationRunDto' } } }
+    RecurringExpenseListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/RecurringExpenseDto' } } }
+    CustomerReceivableListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CustomerReceivableDto' } } }
+    GatewaySettlementListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/GatewaySettlementDto' } } }

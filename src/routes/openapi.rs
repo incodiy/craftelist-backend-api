@@ -80,6 +80,15 @@ use crate::services::entitlement_types::{
     TenantEntitlementsOverviewDto, UpdatePlanEntitlementsRequest, UpsertPlanEntitlementItem,
     UpsertTenantOverrideRequest,
 };
+use crate::services::gl_types::{
+    AccountMappingRuleDto, ActivateCutoverRequest, AssetDepreciationRunDto, ChartOfAccountDto,
+    CreateAccountRequest, CreateGatewaySettlementRequest, CreateJournalRequest,
+    CreateReceivableRequest, CreateRecurringExpenseRequest, CustomerReceivableDto,
+    CutoverSummaryDto, FiscalPeriodDto, GatewaySettlementDto, InventoryGlReconciliationDto,
+    JournalEntryDto, JournalLineDto, JournalLineInputDto, PayReceivableRequest,
+    RecurringExpenseDto, RunDepreciationRequest, SettlementItemInputDto, TrialBalanceRowDto,
+    UpsertMappingRuleRequest,
+};
 use crate::services::hr_full_types::{
     CashAdvanceDto, CreateAdjustmentRunRequest, CreateCashAdvanceRequest, CreateLeaveRequest,
     CreateLeaveTypeRequest, CreateOvertimeRequest, CreatePayrollComponentRequest,
@@ -380,7 +389,30 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         PayrollItemDto,
         PayrollRunDetailDto,
         CreatePayrollRunRequest,
-        CreateAdjustmentRunRequest
+        CreateAdjustmentRunRequest,
+        ChartOfAccountDto,
+        CreateAccountRequest,
+        AccountMappingRuleDto,
+        UpsertMappingRuleRequest,
+        FiscalPeriodDto,
+        CutoverSummaryDto,
+        ActivateCutoverRequest,
+        JournalLineInputDto,
+        CreateJournalRequest,
+        JournalLineDto,
+        JournalEntryDto,
+        TrialBalanceRowDto,
+        InventoryGlReconciliationDto,
+        CustomerReceivableDto,
+        CreateReceivableRequest,
+        PayReceivableRequest,
+        AssetDepreciationRunDto,
+        RunDepreciationRequest,
+        RecurringExpenseDto,
+        CreateRecurringExpenseRequest,
+        SettlementItemInputDto,
+        CreateGatewaySettlementRequest,
+        GatewaySettlementDto
     ))
 )]
 pub struct ApiDoc;
