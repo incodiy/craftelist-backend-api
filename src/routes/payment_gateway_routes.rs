@@ -1,6 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::Json;
+use axum::routing::{get, patch, post, put};
+use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -10,13 +11,33 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::ROLE_OWNER;
 use crate::response::ApiEnvelope;
-use crate::security::crypto::encrypt_secret;
-use crate::services::payment_gateway_service::{
-    build_webhook_path, generate_webhook_token_pair, insert_gateway_audit, map_gateway_db_err,
-    validate_gateway_provider, validate_gateway_secret, PaymentGatewayMetadataDto,
-    WebhookTokenRotationDto,
+use crate::routes::payment_gateway_v2_routes::{
+    build_rotation_dto, get_gateway_overview, list_gateway_logs, reset_slot_fees,
+    rotate_slot_webhook_token, save_gateway_slot, simulate_gateway_fee, test_slot_connection,
+    toggle_manual_transfer,
 };
+use crate::services::payment_gateway_service::{
+    generate_webhook_token_pair, insert_gateway_audit, map_gateway_db_err, validate_gateway_env,
+    validate_gateway_provider, PaymentGatewayMetadataDto, WebhookTokenRotationDto,
+};
+use crate::services::payment_gateway_slot_ops::{save_gateway_slot_in_tx, SaveGatewaySlotRequest};
 use crate::AppState;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/settings/payment-gateway", get(get_gateway_config).put(upsert_gateway_config))
+        .route("/api/v1/settings/payment-gateway/overview", get(get_gateway_overview))
+        .route("/api/v1/settings/payment-gateway/providers", get(list_gateway_configs))
+        .route("/api/v1/settings/payment-gateway/manual-transfer", patch(toggle_manual_transfer))
+        .route("/api/v1/settings/payment-gateway/simulate-fee", post(simulate_gateway_fee))
+        .route("/api/v1/settings/payment-gateway/logs", get(list_gateway_logs))
+        .route("/api/v1/settings/payment-gateway/rotate-webhook-token", post(rotate_webhook_token))
+        .route("/api/v1/settings/payment-gateway/slots/{provider}/{environment}", put(save_gateway_slot))
+        .route("/api/v1/settings/payment-gateway/slots/{provider}/{environment}/test-connection", post(test_slot_connection))
+        .route("/api/v1/settings/payment-gateway/slots/{provider}/{environment}/reset-fees", post(reset_slot_fees))
+        .route("/api/v1/settings/payment-gateway/slots/{provider}/{environment}/rotate-webhook-token", post(rotate_slot_webhook_token))
+        .route("/api/v1/settings/payment-gateway/{provider}", patch(toggle_gateway_provider).delete(delete_gateway_provider))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertGatewayRequest {
@@ -24,11 +45,15 @@ pub struct UpsertGatewayRequest {
     pub is_enabled: bool,
     pub api_key: String,
     pub webhook_secret: String,
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct RotateWebhookRequest {
     pub provider: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,17 +61,19 @@ pub struct ToggleGatewayRequest {
     pub is_enabled: bool,
 }
 
-type GwMetaRow = (String, bool, String, i32, bool, bool, DateTime<Utc>);
+type GwMetaRow = (String, String, bool, bool, String, i32, bool, bool, DateTime<Utc>);
 
 fn map_gw(r: GwMetaRow) -> PaymentGatewayMetadataDto {
     PaymentGatewayMetadataDto {
         provider: r.0,
-        is_enabled: r.1,
-        kyc_status: r.2,
-        key_version: r.3,
-        has_api_key: r.4,
-        has_webhook_secret: r.5,
-        updated_at: r.6,
+        environment: r.1,
+        is_enabled: r.2,
+        is_active_primary: r.3,
+        kyc_status: r.4,
+        key_version: r.5,
+        has_api_key: r.6,
+        has_webhook_secret: r.7,
+        updated_at: r.8,
     }
 }
 
@@ -55,30 +82,19 @@ pub async fn get_gateway_config(
     ctx: TenantContext,
 ) -> AppResult<Json<ApiEnvelope<Option<PaymentGatewayMetadataDto>>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
-    let row: Option<GwMetaRow> = with_tenant_tx(
-        &state.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
-        move |mut tx| async move {
-            let r = sqlx::query_as(
-                "SELECT provider::text, is_enabled, kyc_status::text, key_version, \
-                   (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL), updated_at \
-                 FROM tenant_payment_gateway_configs \
-                 WHERE tenant_id = $1 AND deleted_at IS NULL \
-                 ORDER BY updated_at DESC LIMIT 1",
-            )
-            .bind(ctx.tenant_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_gateway_db_err)?;
-            Ok((r, tx))
-        },
-    )
+    let row: Option<GwMetaRow> = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let r = sqlx::query_as(
+            "SELECT provider::text, environment::text, is_enabled, is_active_primary, kyc_status::text, key_version,
+                    (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL), updated_at
+             FROM tenant_payment_gateway_configs
+             WHERE tenant_id = $1 AND deleted_at IS NULL
+             ORDER BY is_active_primary DESC, updated_at DESC LIMIT 1",
+        )
+        .bind(ctx.tenant_id).fetch_optional(&mut *tx).await.map_err(map_gateway_db_err)?;
+        Ok((r, tx))
+    })
     .await?;
-    Ok(Json(ApiEnvelope::ok(
-        row.map(map_gw),
-        "Metadata payment gateway",
-    )))
+    Ok(Json(ApiEnvelope::ok(row.map(map_gw), "Metadata payment gateway")))
 }
 
 pub async fn list_gateway_configs(
@@ -86,30 +102,19 @@ pub async fn list_gateway_configs(
     ctx: TenantContext,
 ) -> AppResult<Json<ApiEnvelope<Vec<PaymentGatewayMetadataDto>>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
-    let rows: Vec<GwMetaRow> = with_tenant_tx(
-        &state.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
-        move |mut tx| async move {
-            let r = sqlx::query_as(
-                "SELECT provider::text, is_enabled, kyc_status::text, key_version, \
-                   (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL), updated_at \
-                 FROM tenant_payment_gateway_configs \
-                 WHERE tenant_id = $1 AND deleted_at IS NULL \
-                 ORDER BY provider ASC",
-            )
-            .bind(ctx.tenant_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_gateway_db_err)?;
-            Ok((r, tx))
-        },
-    )
+    let rows: Vec<GwMetaRow> = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let r = sqlx::query_as(
+            "SELECT provider::text, environment::text, is_enabled, is_active_primary, kyc_status::text, key_version,
+                    (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL), updated_at
+             FROM tenant_payment_gateway_configs
+             WHERE tenant_id = $1 AND deleted_at IS NULL
+             ORDER BY provider ASC, environment ASC",
+        )
+        .bind(ctx.tenant_id).fetch_all(&mut *tx).await.map_err(map_gateway_db_err)?;
+        Ok((r, tx))
+    })
     .await?;
-    Ok(Json(ApiEnvelope::ok(
-        rows.into_iter().map(map_gw).collect(),
-        "Daftar konfigurasi payment gateway",
-    )))
+    Ok(Json(ApiEnvelope::ok(rows.into_iter().map(map_gw).collect(), "Daftar konfigurasi payment gateway")))
 }
 
 pub async fn upsert_gateway_config(
@@ -119,73 +124,36 @@ pub async fn upsert_gateway_config(
 ) -> AppResult<Json<ApiEnvelope<WebhookTokenRotationDto>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let provider = validate_gateway_provider(&req.provider)?;
-    let api_key = validate_gateway_secret("api_key", &req.api_key)?;
-    let webhook_secret = validate_gateway_secret("webhook_secret", &req.webhook_secret)?;
-
-    let key_bytes = &state.config.data_encryption_key;
-    let enc_api = encrypt_secret(key_bytes, &api_key)?;
-    let enc_wh = encrypt_secret(key_bytes, &webhook_secret)?;
-    let (plain_token, token_hash) = generate_webhook_token_pair();
-    let cfg_id = Uuid::now_v7();
-    let tenant_id = ctx.tenant_id;
-    let actor_id = ctx.user.user_id;
-    let prov_tx = provider.clone();
-
-    let key_version: i32 = with_tenant_tx(&state.pg, tenant_id, actor_id, move |mut tx| async move {
-        let (saved_id, kv): (Uuid, i32) = sqlx::query_as(
-            "INSERT INTO tenant_payment_gateway_configs \
-               (id, tenant_id, provider, is_enabled, webhook_token_hash, encrypted_api_key, encrypted_webhook_secret, key_nonce, key_version, deleted_at) \
-             VALUES ($1, $2, $3::payment_gateway_provider, $4, $5, $6, $7, $8, 1, NULL) \
-             ON CONFLICT (tenant_id, provider) DO UPDATE SET \
-               is_enabled = EXCLUDED.is_enabled, \
-               webhook_token_hash = EXCLUDED.webhook_token_hash, \
-               encrypted_api_key = EXCLUDED.encrypted_api_key, \
-               encrypted_webhook_secret = EXCLUDED.encrypted_webhook_secret, \
-               key_nonce = EXCLUDED.key_nonce, \
-               key_version = tenant_payment_gateway_configs.key_version + 1, \
-               deleted_at = NULL, \
-               updated_at = NOW() \
-             RETURNING id, key_version",
-        )
-        .bind(cfg_id)
-        .bind(tenant_id)
-        .bind(&prov_tx)
-        .bind(req.is_enabled)
-        .bind(&token_hash)
-        .bind(enc_api.as_bytes())
-        .bind(enc_wh.as_bytes())
-        .bind(b"embedded_v1".as_slice())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(map_gateway_db_err)?;
-
-        insert_gateway_audit(
-            &mut tx,
-            tenant_id,
-            actor_id,
-            "GATEWAY_CONFIG_UPSERT",
-            saved_id,
-            serde_json::json!({
-                "provider": prov_tx,
-                "is_enabled": req.is_enabled,
-                "key_version": kv,
-            }),
-        )
-        .await?;
+    let environment = validate_gateway_env(req.environment.as_deref().unwrap_or("SANDBOX"))?;
+    let enc_key = state.config.data_encryption_key;
+    let slot_req = SaveGatewaySlotRequest {
+        is_enabled: req.is_enabled,
+        set_as_primary: Some(req.is_enabled),
+        checkout_mode: None,
+        merchant_id: None,
+        public_client_key: None,
+        api_key: Some(req.api_key),
+        webhook_secret: Some(req.webhook_secret),
+        signature_key: None,
+        callback_password: None,
+        fee_bearer: None,
+        fee_split_merchant_pct: None,
+        fee_tax_rate_percent: None,
+        expiry_minutes: None,
+        auto_confirm_order: None,
+        channels: None,
+    };
+    let (plain, hash) = generate_webhook_token_pair();
+    let p_tx = provider.clone();
+    let e_tx = environment.clone();
+    let kv: i32 = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let (cid, _, kv) = save_gateway_slot_in_tx(&mut tx, &enc_key, ctx.tenant_id, ctx.user.user_id, &p_tx, &e_tx, &slot_req).await?;
+        sqlx::query("UPDATE tenant_payment_gateway_configs SET webhook_token_hash = $2 WHERE id = $1 AND tenant_id = $3")
+            .bind(cid).bind(&hash).bind(ctx.tenant_id).execute(&mut *tx).await.map_err(map_gateway_db_err)?;
         Ok((kv, tx))
     })
     .await?;
-
-    let webhook_url_once = build_webhook_path(&plain_token, &provider);
-    Ok(Json(ApiEnvelope::ok(
-        WebhookTokenRotationDto {
-            provider,
-            webhook_token: plain_token,
-            webhook_url_once,
-            key_version,
-        },
-        "Konfigurasi gateway disimpan; simpan token & URL webhook ini karena hanya ditampilkan sekali",
-    )))
+    Ok(Json(ApiEnvelope::ok(build_rotation_dto(provider, environment, plain, kv), "Konfigurasi gateway disimpan")))
 }
 
 pub async fn rotate_webhook_token(
@@ -194,98 +162,37 @@ pub async fn rotate_webhook_token(
     body: Bytes,
 ) -> AppResult<Json<ApiEnvelope<WebhookTokenRotationDto>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
-    let requested_provider: Option<String> = if body.iter().all(|b| b.is_ascii_whitespace()) {
-        None
+    let parsed: RotateWebhookRequest = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        RotateWebhookRequest { provider: None, environment: None }
     } else {
-        let parsed: RotateWebhookRequest = serde_json::from_slice(&body)
-            .map_err(|_| AppError::BadRequest("Body JSON rotasi webhook tidak valid".to_owned()))?;
-        match parsed.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => Some(validate_gateway_provider(raw)?),
-            None => None,
-        }
+        serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("Body JSON tidak valid".to_owned()))?
     };
-
-    let (plain_token, token_hash) = generate_webhook_token_pair();
-    let tenant_id = ctx.tenant_id;
-    let actor_id = ctx.user.user_id;
-
-    let (provider, key_version): (String, i32) =
-        with_tenant_tx(&state.pg, tenant_id, actor_id, move |mut tx| async move {
-            let target_row: Option<(Uuid, String)> = match requested_provider {
-                Some(ref prov) => sqlx::query_as(
-                    "SELECT id, provider::text FROM tenant_payment_gateway_configs \
-                     WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider \
-                       AND deleted_at IS NULL FOR UPDATE",
-                )
-                .bind(tenant_id)
-                .bind(prov)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_gateway_db_err)?,
-                None => {
-                    let active: Vec<(Uuid, String)> = sqlx::query_as(
-                        "SELECT id, provider::text FROM tenant_payment_gateway_configs \
-                         WHERE tenant_id = $1 AND deleted_at IS NULL \
-                         ORDER BY provider ASC FOR UPDATE",
-                    )
-                    .bind(tenant_id)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(map_gateway_db_err)?;
-                    if active.len() > 1 {
-                        return Err(AppError::validation(
-                            "provider",
-                            "Lebih dari satu provider aktif. Tentukan provider (XENDIT atau MIDTRANS) yang ingin dirotasi.",
-                        ));
-                    }
-                    active.into_iter().next()
-                }
-            };
-
-            let (cfg_id, prov_name) = target_row.ok_or_else(|| {
-                AppError::NotFound("Konfigurasi gateway tidak ditemukan".to_owned())
-            })?;
-
-            let (kv,): (i32,) = sqlx::query_as(
-                "UPDATE tenant_payment_gateway_configs SET \
-                   webhook_token_hash = $2, key_version = key_version + 1, updated_at = NOW() \
-                 WHERE id = $1 AND tenant_id = $3 AND deleted_at IS NULL \
-                 RETURNING key_version",
-            )
-            .bind(cfg_id)
-            .bind(&token_hash)
-            .bind(tenant_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_gateway_db_err)?;
-
-            insert_gateway_audit(
-                &mut tx,
-                tenant_id,
-                actor_id,
-                "GATEWAY_WEBHOOK_ROTATE",
-                cfg_id,
-                serde_json::json!({
-                    "provider": prov_name,
-                    "key_version": kv,
-                }),
-            )
-            .await?;
-
-            Ok(((prov_name, kv), tx))
-        })
-        .await?;
-
-    let webhook_url_once = build_webhook_path(&plain_token, &provider);
-    Ok(Json(ApiEnvelope::ok(
-        WebhookTokenRotationDto {
-            provider,
-            webhook_token: plain_token,
-            webhook_url_once,
-            key_version,
-        },
-        "Webhook token berhasil dirotasi",
-    )))
+    let req_prov = parsed.provider.as_deref().map(validate_gateway_provider).transpose()?;
+    let req_env = parsed.environment.as_deref().map(validate_gateway_env).transpose()?;
+    let (plain, hash) = generate_webhook_token_pair();
+    let (prov, env, kv) = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT id, provider::text, environment::text FROM tenant_payment_gateway_configs
+             WHERE tenant_id = $1 AND deleted_at IS NULL
+               AND ($2::text IS NULL OR provider::text = $2)
+               AND ($3::text IS NULL OR environment::text = $3)
+             ORDER BY is_active_primary DESC, provider ASC FOR UPDATE",
+        )
+        .bind(ctx.tenant_id).bind(&req_prov).bind(&req_env)
+        .fetch_all(&mut *tx).await.map_err(map_gateway_db_err)?;
+        let Some((cid, pn, en)) = rows.into_iter().next() else {
+            return Err(AppError::NotFound("Konfigurasi gateway tidak ditemukan".to_owned()));
+        };
+        let (nkv,): (i32,) = sqlx::query_as(
+            "UPDATE tenant_payment_gateway_configs SET webhook_token_hash = $2, key_version = key_version + 1, updated_at = NOW()
+             WHERE id = $1 AND tenant_id = $3 RETURNING key_version",
+        )
+        .bind(cid).bind(&hash).bind(ctx.tenant_id).fetch_one(&mut *tx).await.map_err(map_gateway_db_err)?;
+        insert_gateway_audit(&mut tx, ctx.tenant_id, ctx.user.user_id, "GATEWAY_WEBHOOK_ROTATE", cid, serde_json::json!({ "provider": pn, "environment": en, "key_version": nkv })).await?;
+        Ok(((pn, en, nkv), tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(build_rotation_dto(prov, env, plain, kv), "Webhook token berhasil dirotasi")))
 }
 
 pub async fn toggle_gateway_provider(
@@ -296,48 +203,21 @@ pub async fn toggle_gateway_provider(
 ) -> AppResult<Json<ApiEnvelope<PaymentGatewayMetadataDto>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let provider = validate_gateway_provider(&raw_provider)?;
-    let tenant_id = ctx.tenant_id;
-    let actor_id = ctx.user.user_id;
-
-    let row: (Uuid, GwMetaRow) =
-        with_tenant_tx(&state.pg, tenant_id, actor_id, move |mut tx| async move {
-            let updated: Option<(Uuid, String, bool, String, i32, bool, bool, DateTime<Utc>)> =
-                sqlx::query_as(
-                    "UPDATE tenant_payment_gateway_configs SET is_enabled = $3, updated_at = NOW() \
-                     WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider \
-                       AND deleted_at IS NULL \
-                     RETURNING id, provider::text, is_enabled, kyc_status::text, key_version, \
+    let row: GwMetaRow = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let u: Option<(Uuid, String, String, bool, bool, String, i32, bool, bool, DateTime<Utc>)> = sqlx::query_as(
+            "UPDATE tenant_payment_gateway_configs SET is_enabled = $3, updated_at = NOW()
+             WHERE id = (SELECT id FROM tenant_payment_gateway_configs WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider AND deleted_at IS NULL ORDER BY is_active_primary DESC, updated_at DESC LIMIT 1)
+             RETURNING id, provider::text, environment::text, is_enabled, is_active_primary, kyc_status::text, key_version,
                        (encrypted_api_key IS NOT NULL), (encrypted_webhook_secret IS NOT NULL), updated_at",
-                )
-                .bind(tenant_id)
-                .bind(&provider)
-                .bind(req.is_enabled)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_gateway_db_err)?;
-            let u = updated.ok_or_else(|| {
-                AppError::NotFound("Konfigurasi provider tidak ditemukan".to_owned())
-            })?;
-            insert_gateway_audit(
-                &mut tx,
-                tenant_id,
-                actor_id,
-                "GATEWAY_CONFIG_TOGGLE",
-                u.0,
-                serde_json::json!({
-                    "provider": u.1,
-                    "is_enabled": u.2,
-                }),
-            )
-            .await?;
-            Ok(((u.0, (u.1, u.2, u.3, u.4, u.5, u.6, u.7)), tx))
-        })
-        .await?;
-
-    Ok(Json(ApiEnvelope::ok(
-        map_gw(row.1),
-        "Status provider payment gateway diperbarui",
-    )))
+        )
+        .bind(ctx.tenant_id).bind(&provider).bind(req.is_enabled)
+        .fetch_optional(&mut *tx).await.map_err(map_gateway_db_err)?;
+        let r = u.ok_or_else(|| AppError::NotFound("Konfigurasi provider tidak ditemukan".to_owned()))?;
+        insert_gateway_audit(&mut tx, ctx.tenant_id, ctx.user.user_id, "GATEWAY_CONFIG_TOGGLE", r.0, serde_json::json!({ "provider": r.1, "is_enabled": r.3 })).await?;
+        Ok(((r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9), tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(map_gw(row), "Status provider payment gateway diperbarui")))
 }
 
 pub async fn delete_gateway_provider(
@@ -347,37 +227,21 @@ pub async fn delete_gateway_provider(
 ) -> AppResult<Json<ApiEnvelope<()>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let provider = validate_gateway_provider(&raw_provider)?;
-    let tenant_id = ctx.tenant_id;
-    let actor_id = ctx.user.user_id;
-
-    with_tenant_tx(&state.pg, tenant_id, actor_id, move |mut tx| async move {
-        let deleted: Option<(Uuid,)> = sqlx::query_as(
-            "UPDATE tenant_payment_gateway_configs \
-             SET is_enabled = FALSE, deleted_at = NOW(), updated_at = NOW() \
-             WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider \
-               AND deleted_at IS NULL \
+    with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        let deleted: Vec<(Uuid,)> = sqlx::query_as(
+            "UPDATE tenant_payment_gateway_configs SET is_enabled = FALSE, is_active_primary = FALSE, deleted_at = NOW(), updated_at = NOW()
+             WHERE tenant_id = $1 AND provider = $2::payment_gateway_provider AND deleted_at IS NULL
              RETURNING id",
         )
-        .bind(tenant_id)
-        .bind(&provider)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(map_gateway_db_err)?;
-        let (cfg_id,) = deleted.ok_or_else(|| {
-            AppError::NotFound("Konfigurasi provider tidak ditemukan".to_owned())
-        })?;
-        insert_gateway_audit(
-            &mut tx,
-            tenant_id,
-            actor_id,
-            "GATEWAY_CONFIG_DELETE",
-            cfg_id,
-            serde_json::json!({ "provider": provider }),
-        )
-        .await?;
+        .bind(ctx.tenant_id).bind(&provider).fetch_all(&mut *tx).await.map_err(map_gateway_db_err)?;
+        if deleted.is_empty() {
+            return Err(AppError::NotFound("Konfigurasi provider tidak ditemukan".to_owned()));
+        }
+        for (cid,) in deleted {
+            insert_gateway_audit(&mut tx, ctx.tenant_id, ctx.user.user_id, "GATEWAY_CONFIG_DELETE", cid, serde_json::json!({ "provider": provider })).await?;
+        }
         Ok(((), tx))
     })
     .await?;
-
     Ok(Json(ApiEnvelope::ok((), "Provider payment gateway diputuskan")))
 }

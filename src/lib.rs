@@ -294,33 +294,9 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             "/api/v1/billing/checkout",
             post(billing_routes::checkout_subscription),
         )
-        // PRD-F-12: BYO Payment Gateway & Webhook Split
-        .route(
-            "/api/v1/settings/payment-gateway",
-            get(payment_gateway_routes::get_gateway_config)
-                .put(payment_gateway_routes::upsert_gateway_config),
-        )
-        .route(
-            "/api/v1/settings/payment-gateway/providers",
-            get(payment_gateway_routes::list_gateway_configs),
-        )
-        .route(
-            "/api/v1/settings/payment-gateway/rotate-webhook-token",
-            post(payment_gateway_routes::rotate_webhook_token),
-        )
-        .route(
-            "/api/v1/settings/payment-gateway/{provider}",
-            patch(payment_gateway_routes::toggle_gateway_provider)
-                .delete(payment_gateway_routes::delete_gateway_provider),
-        )
-        .route(
-            "/api/v1/webhooks/platform/payments/{provider}",
-            post(webhook_routes::platform_payment_webhook),
-        )
-        .route(
-            "/api/v1/webhooks/tenants/{webhook_token}/{provider}",
-            post(webhook_routes::tenant_payment_webhook),
-        )
+        // PRD-F-12: BYO Payment Gateway & Webhook Split (modular sub-routers)
+        .merge(payment_gateway_routes::router())
+        .merge(webhook_routes::router())
         // PRD-F-04 & PRD-F-05: Inventory Items, Products, Variants, Modifiers, Recipes & HPP
         .route(
             "/api/v1/inventory-items",

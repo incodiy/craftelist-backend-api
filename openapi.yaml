@@ -1107,6 +1107,79 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpsertPaymentGatewayRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentGatewayRotateEnvelope' } } } }
+  /settings/payment-gateway/overview:
+    get:
+      tags: [Dynamic Masters]
+      summary: Ringkasan 6 slot payment gateway (Midtrans/Xendit/Espay x Sandbox/Production) dan status Transfer Manual
+      operationId: getPaymentGatewayOverview
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/slots/{provider}/{environment}:
+    put:
+      tags: [Dynamic Masters]
+      summary: Simpan konfigurasi per slot provider & environment (anti-silent-reset & validasi prefix key)
+      operationId: savePaymentGatewaySlot
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [MIDTRANS, XENDIT, ESPAY] } }
+        - { name: environment, in: path, required: true, schema: { type: string, enum: [SANDBOX, PRODUCTION] } }
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/slots/{provider}/{environment}/test-connection:
+    post:
+      tags: [Dynamic Masters]
+      summary: Probe koneksi outbound ke endpoint resmi ter-allowlist (anti-SSRF)
+      operationId: testPaymentGatewaySlotConnection
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [MIDTRANS, XENDIT, ESPAY] } }
+        - { name: environment, in: path, required: true, schema: { type: string, enum: [SANDBOX, PRODUCTION] } }
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/slots/{provider}/{environment}/reset-fees:
+    post:
+      tags: [Dynamic Masters]
+      summary: Reset tarif kanal pada slot ke jadwal default provider
+      operationId: resetPaymentGatewaySlotFees
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [MIDTRANS, XENDIT, ESPAY] } }
+        - { name: environment, in: path, required: true, schema: { type: string, enum: [SANDBOX, PRODUCTION] } }
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/slots/{provider}/{environment}/rotate-webhook-token:
+    post:
+      tags: [Dynamic Masters]
+      summary: Rotasi webhook token khusus slot provider & environment
+      operationId: rotatePaymentGatewaySlotWebhookToken
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [MIDTRANS, XENDIT, ESPAY] } }
+        - { name: environment, in: path, required: true, schema: { type: string, enum: [SANDBOX, PRODUCTION] } }
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/manual-transfer:
+    patch:
+      tags: [Dynamic Masters]
+      summary: Toggle status metode Transfer Manual & QRIS Statis pada tabel payment_methods
+      operationId: toggleManualTransferMethods
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/simulate-fee:
+    post:
+      tags: [Dynamic Masters]
+      summary: Simulasi tarif gross-up server-authoritative via craftelist-core (rust_decimal)
+      operationId: simulatePaymentGatewayFee
+      responses:
+        '200': { description: OK }
+  /settings/payment-gateway/logs:
+    get:
+      tags: [Dynamic Masters]
+      summary: Riwayat append-only masked log webhook & tes koneksi gateway
+      operationId: listPaymentGatewayWebhookLogs
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: per_page, in: query, schema: { type: integer } }
+        - { name: provider, in: query, schema: { type: string, enum: [MIDTRANS, XENDIT, ESPAY] } }
+        - { name: direction, in: query, schema: { type: string, enum: [INBOUND, OUTBOUND, TEST_PING] } }
+      responses:
+        '200': { description: OK }
   /settings/payment-gateway/providers:
     get:
       tags: [Dynamic Masters]
