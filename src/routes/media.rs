@@ -38,6 +38,7 @@ const VALID_PRIVATE_ASSET_KINDS: &[&str] = &[
     "IMPORT_FILE",
     "PRIVACY_EXPORT",
     "INVOICE_PDF",
+    "ATTENDANCE_SELFIE",
 ];
 const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PRIVATE_ASSET_BYTES: u64 = 5 * 1024 * 1024;
@@ -98,6 +99,21 @@ fn validate_private_asset_request(
                 return Err(AppError::validation(
                     "mime_type",
                     "Invoice wajib berformat PDF (.pdf)",
+                ));
+            }
+            MAX_PRIVATE_ASSET_BYTES
+        }
+        "ATTENDANCE_SELFIE" => {
+            let ok = matches!(
+                (mime.as_str(), clean_ext.as_str()),
+                ("image/jpeg" | "image/jpg", "jpg" | "jpeg")
+                    | ("image/png", "png")
+                    | ("image/webp", "webp")
+            );
+            if !ok {
+                return Err(AppError::validation(
+                    "mime_type",
+                    "Foto selfie absensi wajib JPEG, PNG, atau WebP",
                 ));
             }
             MAX_PRIVATE_ASSET_BYTES

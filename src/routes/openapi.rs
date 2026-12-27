@@ -80,6 +80,14 @@ use crate::services::entitlement_types::{
     TenantEntitlementsOverviewDto, UpdatePlanEntitlementsRequest, UpsertPlanEntitlementItem,
     UpsertTenantOverrideRequest,
 };
+use crate::services::hr_types::{
+    AttendanceLogDto, CreateEmployeeRequest, CreateKioskDeviceRequest, CreatePublicHolidayRequest,
+    DepartmentDto, EmployeeDto, EmployeeQrTokenDto, EmployeeScheduleDto, JobPositionDto,
+    KioskClockRequest, KioskClockResultDto, KioskDeviceCreatedDto, KioskDeviceDto,
+    KioskScheduleEntryDto, ManualAttendanceRequest, PublicHolidayDto, UpdateEmployeeRequest,
+    UpsertDepartmentRequest, UpsertEmployeeScheduleRequest, UpsertJobPositionRequest,
+    UpsertWorkShiftTemplateRequest, WorkShiftTemplateDto,
+};
 use crate::services::finance_service::{
     CashLedgerEntryDto, CreateCashLedgerRequest, ProfitAndLossDto,
 };
@@ -324,7 +332,29 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         ResolvedTenantEntitlementDto,
         TenantDependencyFlagsDto,
         TenantEntitlementsOverviewDto,
-        UpsertTenantOverrideRequest
+        UpsertTenantOverrideRequest,
+        DepartmentDto,
+        UpsertDepartmentRequest,
+        JobPositionDto,
+        UpsertJobPositionRequest,
+        WorkShiftTemplateDto,
+        UpsertWorkShiftTemplateRequest,
+        PublicHolidayDto,
+        CreatePublicHolidayRequest,
+        EmployeeDto,
+        CreateEmployeeRequest,
+        UpdateEmployeeRequest,
+        EmployeeQrTokenDto,
+        KioskDeviceDto,
+        KioskDeviceCreatedDto,
+        CreateKioskDeviceRequest,
+        EmployeeScheduleDto,
+        UpsertEmployeeScheduleRequest,
+        AttendanceLogDto,
+        ManualAttendanceRequest,
+        KioskScheduleEntryDto,
+        KioskClockRequest,
+        KioskClockResultDto
     ))
 )]
 pub struct ApiDoc;

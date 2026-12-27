@@ -292,6 +292,338 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ResolvedTenantEntitlementListEnvelope' }
+  /hr/departments:
+    get:
+      tags: [HR]
+      summary: List departments
+      operationId: listHrDepartments
+      responses:
+        '200':
+          description: Departments list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepartmentListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Create department
+      operationId: createHrDepartment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertDepartmentRequest' }
+      responses:
+        '201':
+          description: Department created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepartmentEnvelope' }
+  /hr/departments/{id}:
+    delete:
+      tags: [HR]
+      summary: Soft-delete department
+      operationId: deleteHrDepartment
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/positions:
+    get:
+      tags: [HR]
+      summary: List job positions
+      operationId: listHrPositions
+      responses:
+        '200':
+          description: Positions list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobPositionListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Create job position
+      operationId: createHrPosition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertJobPositionRequest' }
+      responses:
+        '201':
+          description: Position created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobPositionEnvelope' }
+  /hr/shifts:
+    get:
+      tags: [HR]
+      summary: List work shift templates
+      operationId: listHrShifts
+      responses:
+        '200':
+          description: Shifts list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkShiftTemplateListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Create work shift template
+      operationId: createHrShift
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertWorkShiftTemplateRequest' }
+      responses:
+        '201':
+          description: Shift created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkShiftTemplateEnvelope' }
+  /hr/holidays:
+    get:
+      tags: [HR]
+      summary: List national and tenant holidays
+      operationId: listHrHolidays
+      parameters:
+        - { name: year, in: query, required: false, schema: { type: integer } }
+      responses:
+        '200':
+          description: Holidays list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicHolidayListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Create tenant custom holiday
+      operationId: createHrHoliday
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePublicHolidayRequest' }
+      responses:
+        '201':
+          description: Holiday created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicHolidayEnvelope' }
+  /hr/employees:
+    get:
+      tags: [HR]
+      summary: List employees (OWNER / HR_ADMIN only)
+      operationId: listHrEmployees
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: department_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: Employees list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Create employee with AES-256-GCM encrypted PII
+      operationId: createHrEmployee
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEmployeeRequest' }
+      responses:
+        '201':
+          description: Employee created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeEnvelope' }
+  /hr/employees/{id}:
+    get:
+      tags: [HR]
+      summary: Get employee detail
+      operationId: getHrEmployee
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Employee detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeEnvelope' }
+    patch:
+      tags: [HR]
+      summary: Update employee (anti-silent-reset)
+      operationId: updateHrEmployee
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateEmployeeRequest' }
+      responses:
+        '200':
+          description: Employee updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeEnvelope' }
+  /hr/employees/{id}/rotate-qr:
+    post:
+      tags: [HR]
+      summary: Issue one-time employee kiosk QR token
+      operationId: rotateHrEmployeeQr
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: QR token issued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeQrTokenEnvelope' }
+  /hr/kiosk-devices:
+    get:
+      tags: [HR]
+      summary: List outlet kiosk devices
+      operationId: listHrKioskDevices
+      parameters:
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Kiosk devices list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KioskDeviceListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Register scoped outlet kiosk device (returns raw token once)
+      operationId: createHrKioskDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateKioskDeviceRequest' }
+      responses:
+        '201':
+          description: Kiosk device created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KioskDeviceCreatedEnvelope' }
+  /hr/kiosk-devices/{id}/revoke:
+    post:
+      tags: [HR]
+      summary: Revoke outlet kiosk device token immediately
+      operationId: revokeHrKioskDevice
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /hr/schedules:
+    get:
+      tags: [HR]
+      summary: List employee schedules
+      operationId: listHrSchedules
+      parameters:
+        - { name: date_from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Schedules list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeScheduleListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Upsert employee shift schedule
+      operationId: upsertHrSchedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertEmployeeScheduleRequest' }
+      responses:
+        '200':
+          description: Schedule saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/attendance:
+    get:
+      tags: [HR]
+      summary: List attendance logs
+      operationId: listHrAttendance
+      parameters:
+        - { name: date_from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Attendance logs list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceLogListEnvelope' }
+    post:
+      tags: [HR]
+      summary: Record supervisor manual attendance adjustment
+      operationId: recordHrManualAttendance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ManualAttendanceRequest' }
+      responses:
+        '201':
+          description: Manual attendance saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/kiosk/schedule:
+    get:
+      tags: [HR Kiosk]
+      summary: Scoped zero-PII daily schedule for kiosk device token
+      operationId: getHrKioskSchedule
+      security: []
+      parameters:
+        - { name: X-Kiosk-Token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Kiosk daily schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KioskScheduleEntryListEnvelope' }
+  /hr/kiosk/selfie-upload-url:
+    post:
+      tags: [HR Kiosk]
+      summary: Presigned private MinIO upload URL for attendance selfie
+      operationId: createHrKioskSelfieUploadUrl
+      security: []
+      parameters:
+        - { name: X-Kiosk-Token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KioskSelfieUploadRequest' }
+      responses:
+        '200':
+          description: Presigned selfie upload URL
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadUrlEnvelope' }
+  /hr/kiosk/clock:
+    post:
+      tags: [HR Kiosk]
+      summary: PIN/QR verified kiosk clock-in or clock-out with mandatory selfie
+      operationId: postHrKioskClock
+      security: []
+      parameters:
+        - { name: X-Kiosk-Token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KioskClockRequest' }
+      responses:
+        '200':
+          description: Attendance recorded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KioskClockResultEnvelope' }
   /platform/feature-modules:
     get:
       tags: [Platform Entitlements]
@@ -5083,3 +5415,394 @@ components:
         success: { type: boolean, const: true }
         message: { type: string }
         data: { $ref: '#/components/schemas/TenantEntitlementsOverviewDto' }
+    DepartmentDto:
+      type: object
+      required: [id, code, name, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        is_active: { type: boolean }
+    UpsertDepartmentRequest:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        is_active: { type: boolean, nullable: true }
+    JobPositionDto:
+      type: object
+      required: [id, department_id, code, name, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        department_id: { type: string, format: uuid }
+        department_name: { type: string, nullable: true }
+        code: { type: string }
+        name: { type: string }
+        is_active: { type: boolean }
+    UpsertJobPositionRequest:
+      type: object
+      required: [department_id, code, name]
+      properties:
+        department_id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        is_active: { type: boolean, nullable: true }
+    WorkShiftTemplateDto:
+      type: object
+      required: [id, code, name, start_time, end_time, crosses_midnight, grace_minutes_late, break_minutes, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        crosses_midnight: { type: boolean }
+        grace_minutes_late: { type: integer }
+        break_minutes: { type: integer }
+        is_active: { type: boolean }
+    UpsertWorkShiftTemplateRequest:
+      type: object
+      required: [code, name, start_time, end_time]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        crosses_midnight: { type: boolean }
+        grace_minutes_late: { type: integer }
+        break_minutes: { type: integer }
+        is_active: { type: boolean, nullable: true }
+    PublicHolidayDto:
+      type: object
+      required: [id, holiday_date, name, is_national]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid, nullable: true }
+        holiday_date: { type: string, format: date }
+        name: { type: string }
+        is_national: { type: boolean }
+    CreatePublicHolidayRequest:
+      type: object
+      required: [holiday_date, name]
+      properties:
+        holiday_date: { type: string, format: date }
+        name: { type: string }
+    EmployeeDto:
+      type: object
+      required: [id, department_id, job_position_id, employee_code, full_name, employment_status, joined_date, ptkp_status, base_salary, has_kiosk_pin, has_kiosk_qr, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid, nullable: true }
+        home_outlet_id: { type: string, format: uuid, nullable: true }
+        cost_center_outlet_id: { type: string, format: uuid, nullable: true }
+        department_id: { type: string, format: uuid }
+        department_name: { type: string, nullable: true }
+        job_position_id: { type: string, format: uuid }
+        job_position_name: { type: string, nullable: true }
+        employee_code: { type: string }
+        full_name: { type: string }
+        employment_status: { type: string, enum: [ACTIVE, RESIGNED, INACTIVE] }
+        joined_date: { type: string, format: date }
+        resigned_date: { type: string, format: date, nullable: true }
+        ptkp_status: { type: string }
+        base_salary: { type: string }
+        nik_hint: { type: string, nullable: true }
+        npwp_hint: { type: string, nullable: true }
+        bank_account_hint: { type: string, nullable: true }
+        has_kiosk_pin: { type: boolean }
+        has_kiosk_qr: { type: boolean }
+        pin_locked_until: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    CreateEmployeeRequest:
+      type: object
+      required: [department_id, job_position_id, employee_code, full_name, joined_date]
+      properties:
+        user_id: { type: string, format: uuid, nullable: true }
+        home_outlet_id: { type: string, format: uuid, nullable: true }
+        cost_center_outlet_id: { type: string, format: uuid, nullable: true }
+        department_id: { type: string, format: uuid }
+        job_position_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        full_name: { type: string }
+        employment_status: { type: string, nullable: true }
+        joined_date: { type: string, format: date }
+        ptkp_status: { type: string, nullable: true }
+        base_salary: { type: string, nullable: true }
+        nik: { type: string, nullable: true }
+        npwp: { type: string, nullable: true }
+        bank_account: { type: string, nullable: true }
+        kiosk_pin: { type: string, nullable: true }
+    UpdateEmployeeRequest:
+      type: object
+      properties:
+        home_outlet_id: { type: string, format: uuid, nullable: true }
+        clear_home_outlet: { type: boolean, nullable: true }
+        cost_center_outlet_id: { type: string, format: uuid, nullable: true }
+        clear_cost_center_outlet: { type: boolean, nullable: true }
+        department_id: { type: string, format: uuid, nullable: true }
+        job_position_id: { type: string, format: uuid, nullable: true }
+        full_name: { type: string, nullable: true }
+        employment_status: { type: string, nullable: true }
+        resigned_date: { type: string, format: date, nullable: true }
+        ptkp_status: { type: string, nullable: true }
+        base_salary: { type: string, nullable: true }
+        nik: { type: string, nullable: true }
+        npwp: { type: string, nullable: true }
+        bank_account: { type: string, nullable: true }
+        kiosk_pin: { type: string, nullable: true }
+    EmployeeQrTokenDto:
+      type: object
+      required: [employee_id, qr_token_once]
+      properties:
+        employee_id: { type: string, format: uuid }
+        qr_token_once: { type: string }
+    KioskDeviceDto:
+      type: object
+      required: [id, outlet_id, device_name, is_active, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string, nullable: true }
+        device_name: { type: string }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        is_active: { type: boolean }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    KioskDeviceCreatedDto:
+      type: object
+      required: [device, kiosk_token_once]
+      properties:
+        device: { $ref: '#/components/schemas/KioskDeviceDto' }
+        kiosk_token_once: { type: string }
+    CreateKioskDeviceRequest:
+      type: object
+      required: [outlet_id, device_name]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        device_name: { type: string }
+    EmployeeScheduleDto:
+      type: object
+      required: [id, employee_id, employee_code, employee_name, outlet_id, shift_template_id, shift_name, start_time, end_time, crosses_midnight, work_date]
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        outlet_id: { type: string, format: uuid }
+        shift_template_id: { type: string, format: uuid }
+        shift_name: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        crosses_midnight: { type: boolean }
+        work_date: { type: string, format: date }
+        notes: { type: string, nullable: true }
+    UpsertEmployeeScheduleRequest:
+      type: object
+      required: [employee_id, outlet_id, shift_template_id, work_date]
+      properties:
+        employee_id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        shift_template_id: { type: string, format: uuid }
+        work_date: { type: string, format: date }
+        notes: { type: string, nullable: true }
+    AttendanceLogDto:
+      type: object
+      required: [id, employee_id, employee_code, employee_name, shift_work_date, source, missing_clockout, late_minutes]
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        employee_name: { type: string }
+        scheduled_outlet_id: { type: string, format: uuid, nullable: true }
+        actual_clock_in_outlet_id: { type: string, format: uuid, nullable: true }
+        shift_work_date: { type: string, format: date }
+        clock_in_at: { type: string, format: date-time, nullable: true }
+        clock_out_at: { type: string, format: date-time, nullable: true }
+        source: { type: string }
+        selfie_asset_id: { type: string, format: uuid, nullable: true }
+        missing_clockout: { type: boolean }
+        late_minutes: { type: integer }
+        notes: { type: string, nullable: true }
+    ManualAttendanceRequest:
+      type: object
+      required: [employee_id, outlet_id, shift_work_date]
+      properties:
+        employee_id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        shift_work_date: { type: string, format: date }
+        clock_in_at: { type: string, format: date-time, nullable: true }
+        clock_out_at: { type: string, format: date-time, nullable: true }
+        missing_clockout: { type: boolean, nullable: true }
+        late_minutes: { type: integer, nullable: true }
+        notes: { type: string, nullable: true }
+    KioskScheduleEntryDto:
+      type: object
+      required: [employee_id, employee_code, full_name, shift_name, start_time, end_time, crosses_midnight, work_date, already_clocked_in, already_clocked_out]
+      properties:
+        employee_id: { type: string, format: uuid }
+        employee_code: { type: string }
+        full_name: { type: string }
+        shift_name: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        crosses_midnight: { type: boolean }
+        work_date: { type: string, format: date }
+        already_clocked_in: { type: boolean }
+        already_clocked_out: { type: boolean }
+    KioskSelfieUploadRequest:
+      type: object
+      required: [ext, mime_type]
+      properties:
+        ext: { type: string }
+        mime_type: { type: string }
+    KioskClockRequest:
+      type: object
+      required: [employee_id, action, auth_method, pin_or_qr, selfie_asset_id]
+      properties:
+        employee_id: { type: string, format: uuid }
+        action: { type: string, enum: [CLOCK_IN, CLOCK_OUT] }
+        auth_method: { type: string, enum: [KIOSK_PIN, KIOSK_QR] }
+        pin_or_qr: { type: string }
+        selfie_asset_id: { type: string, format: uuid }
+        notes: { type: string, nullable: true }
+    KioskClockResultDto:
+      type: object
+      required: [attendance_log_id, action, shift_work_date, late_minutes, recorded_at]
+      properties:
+        attendance_log_id: { type: string, format: uuid }
+        action: { type: string }
+        shift_work_date: { type: string, format: date }
+        late_minutes: { type: integer }
+        recorded_at: { type: string, format: date-time }
+    DepartmentEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/DepartmentDto' }
+    DepartmentListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/DepartmentDto' } }
+    JobPositionEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/JobPositionDto' }
+    JobPositionListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/JobPositionDto' } }
+    WorkShiftTemplateEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/WorkShiftTemplateDto' }
+    WorkShiftTemplateListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/WorkShiftTemplateDto' } }
+    PublicHolidayEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/PublicHolidayDto' }
+    PublicHolidayListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/PublicHolidayDto' } }
+    EmployeeEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/EmployeeDto' }
+    EmployeeListEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/EmployeeDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    EmployeeQrTokenEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/EmployeeQrTokenDto' }
+    KioskDeviceListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/KioskDeviceDto' } }
+    KioskDeviceCreatedEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/KioskDeviceCreatedDto' }
+    EmployeeScheduleListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/EmployeeScheduleDto' } }
+    AttendanceLogListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/AttendanceLogDto' } }
+    KioskScheduleEntryListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/KioskScheduleEntryDto' } }
+    KioskClockResultEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/KioskClockResultDto' }
+    HrIdEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
