@@ -23,9 +23,10 @@ use crate::routes::{
     admin_routes, auth, billing_routes, catalog_links_routes, catalog_routes,
     catalog_variant_routes, export_routes, finance_routes, health, import_routes,
     inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
-    master_misc_routes, master_payment_routes, master_routes, media, media_library_routes, member_routes,
-    modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
-    payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
+    master_misc_routes, master_payment_routes, master_routes, media, media_library_routes,
+    media_version_routes, member_routes, modifier_routes, openapi, order_payment_routes,
+    order_routes, order_void_routes, payment_gateway_routes, po_quota_routes, privacy_routes,
+    product_image_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
     purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, shift_routes,
     tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
@@ -487,6 +488,8 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .merge(w2_router::build_w2_router())
         // Phase 8 (Wave 3 Customer Hybrid App): Task 8a-api sub-router
         .merge(w3_router::build_w3_router())
+        .merge(product_image_routes::router())
+        .merge(media_version_routes::router())
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state);

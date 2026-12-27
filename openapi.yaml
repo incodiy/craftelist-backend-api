@@ -2378,6 +2378,48 @@ paths:
       parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AssetUsageListEnvelope' } } } }
+  /products/{product_id}/images:
+    get:
+      tags: [Catalog & BOM]
+      summary: Daftar galeri multi-foto produk (terurut primary lalu sort_order)
+      operationId: listProductImages
+      parameters: [{ name: product_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductImageListEnvelope' } } } }
+    put:
+      tags: [Catalog & BOM]
+      summary: Simpan urutan & foto utama galeri produk (sync products.image_asset_id)
+      operationId: replaceProductImages
+      parameters: [{ name: product_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReplaceProductImagesRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductImageListEnvelope' } } } }
+  /media/{asset_id}/versions:
+    get:
+      tags: [Media & Private Assets]
+      summary: Riwayat versi aset media publik
+      operationId: listMediaVersions
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MediaVersionListEnvelope' } } } }
+    post:
+      tags: [Media & Private Assets]
+      summary: Tambah versi baru aset media publik (snapshot v1 otomatis bila kosong)
+      operationId: createMediaVersion
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateMediaVersionRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MediaVersionEnvelope' } } } }
+  /media/{asset_id}/versions/{version_id}/rollback:
+    post:
+      tags: [Media & Private Assets]
+      summary: Pulihkan aset media publik ke versi historis tertentu
+      operationId: rollbackMediaVersion
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: version_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MediaVersionEnvelope' } } } }
   /media/{asset_id}/restore:
     post:
       tags: [Media & Private Assets]
@@ -4616,6 +4658,60 @@ components:
     PublicMediaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicMediaAssetDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     DuplicateCheckEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [duplicate, matches], properties: { duplicate: { type: boolean }, matches: { type: array, items: { $ref: '#/components/schemas/PublicMediaAssetDto' } } } } } }
     AssetUsageListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/AssetUsageDto' } } } }
+    ProductImageDto:
+      type: object
+      required: [id, product_id, media_asset_id, public_url, sort_order, is_primary, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        media_asset_id: { type: string, format: uuid }
+        public_url: { type: string }
+        title: { type: string, nullable: true }
+        sort_order: { type: integer }
+        is_primary: { type: boolean }
+        created_at: { type: string, format: date-time }
+    ReplaceProductImagesRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            required: [media_asset_id]
+            properties:
+              media_asset_id: { type: string, format: uuid }
+              sort_order: { type: integer }
+              is_primary: { type: boolean }
+    ProductImageListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ProductImageDto' } } } }
+    MediaVersionDto:
+      type: object
+      required: [id, media_asset_id, version_no, object_key, public_url, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        media_asset_id: { type: string, format: uuid }
+        version_no: { type: integer }
+        object_key: { type: string }
+        public_url: { type: string }
+        mime_type: { type: string, nullable: true }
+        size_bytes: { type: integer, nullable: true }
+        sha256_hex: { type: string, nullable: true }
+        changelog: { type: string, nullable: true }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+    CreateMediaVersionRequest:
+      type: object
+      properties:
+        source_asset_id: { type: string, format: uuid }
+        object_key: { type: string }
+        public_url: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer }
+        sha256_hex: { type: string }
+        changelog: { type: string }
+    MediaVersionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MediaVersionDto' } } }
+    MediaVersionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/MediaVersionDto' } } } }
     PrivateAssetUploadRequest: { type: object, required: [asset_kind, ext, mime_type], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF] }, ext: { type: string }, mime_type: { type: string } } }
     UploadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, bucket, upload_url, object_key, expires_in_seconds], properties: { asset_id: { type: string, format: uuid }, bucket: { type: string }, upload_url: { type: string }, public_url: { type: string, nullable: true }, object_key: { type: string }, expires_in_seconds: { type: integer } } } } }
     SignedDownloadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [signed_url, expires_in_seconds], properties: { signed_url: { type: string }, expires_in_seconds: { type: integer, maximum: 300 } } } } }

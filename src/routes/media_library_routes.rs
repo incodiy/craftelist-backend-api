@@ -124,6 +124,7 @@ pub fn sanitize_meta_text(raw: Option<&str>, max_len: usize) -> Option<String> {
 const USAGE_COUNT_SQL: &str = "(
     (SELECT COUNT(*) FROM tenants t WHERE t.id = m.tenant_id AND t.logo_asset_id = m.id) +
     (SELECT COUNT(*) FROM products p WHERE p.tenant_id = m.tenant_id AND p.image_asset_id = m.id AND p.deleted_at IS NULL) +
+    (SELECT COUNT(*) FROM product_images pi JOIN products p2 ON p2.id = pi.product_id AND p2.tenant_id = pi.tenant_id AND p2.deleted_at IS NULL WHERE pi.tenant_id = m.tenant_id AND pi.media_asset_id = m.id) +
     (SELECT COUNT(*) FROM inventory_items ii WHERE ii.tenant_id = m.tenant_id AND ii.image_asset_id = m.id AND ii.deleted_at IS NULL) +
     (SELECT COUNT(*) FROM payment_methods pm WHERE pm.tenant_id = m.tenant_id AND pm.static_qris_asset_id = m.id AND pm.deleted_at IS NULL)
 )";
@@ -343,6 +344,11 @@ pub async fn get_public_media_usage(
                  UNION ALL
                  SELECT 'PRODUCT', id, name, '/catalog/products/' || id::text || '/edit', 'image_asset_id'
                  FROM products WHERE tenant_id = $1 AND image_asset_id = $2 AND deleted_at IS NULL
+                 UNION ALL
+                 SELECT 'PRODUCT_GALLERY', p.id, p.name, '/catalog/products/' || p.id::text || '/edit', 'product_images'
+                 FROM product_images pi
+                 JOIN products p ON p.id = pi.product_id AND p.tenant_id = pi.tenant_id AND p.deleted_at IS NULL
+                 WHERE pi.tenant_id = $1 AND pi.media_asset_id = $2
                  UNION ALL
                  SELECT 'INVENTORY_ITEM', id, name, '/catalog/items/' || id::text || '/edit', 'image_asset_id'
                  FROM inventory_items WHERE tenant_id = $1 AND image_asset_id = $2 AND deleted_at IS NULL

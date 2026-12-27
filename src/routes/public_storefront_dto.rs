@@ -95,6 +95,7 @@ pub struct PublicProductDto {
     pub slug: String,
     pub description: Option<String>,
     pub image_public_url: Option<String>,
+    pub gallery_images: Vec<String>,
     pub is_preorder_enabled: bool,
     pub is_ready_stock_enabled: bool,
     pub remaining_po_quota: Option<i32>,

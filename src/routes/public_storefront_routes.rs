@@ -291,12 +291,31 @@ pub async fn list_public_products(
                 });
             }
 
+            let gallery_rows: Vec<(String,)> = sqlx::query_as(
+                "SELECT m.public_url FROM product_images pi \
+                 JOIN public_media_assets m ON m.id = pi.media_asset_id AND m.tenant_id = pi.tenant_id \
+                 WHERE pi.tenant_id=$1 AND pi.product_id=$2 \
+                 ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.created_at ASC",
+            )
+            .bind(tid)
+            .bind(p.0)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+            let mut gallery_images: Vec<String> = gallery_rows.into_iter().map(|r| r.0).collect();
+            if gallery_images.is_empty() {
+                if let Some(ref primary) = p.4 {
+                    gallery_images.push(primary.clone());
+                }
+            }
+
             out.push(PublicProductDto {
                 id: p.0,
                 name: p.1,
                 slug: p.2,
                 description: p.3,
                 image_public_url: p.4,
+                gallery_images,
                 is_preorder_enabled: p.5,
                 is_ready_stock_enabled: p.6,
                 remaining_po_quota: if p.5 { remaining_po_quota } else { None },
