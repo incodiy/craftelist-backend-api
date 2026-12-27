@@ -15,7 +15,7 @@ use crate::response::ApiEnvelope;
 use crate::routes::master_routes::page_meta;
 use crate::routes::purchase_detail_routes::{fetch_po_previews_batch, PurchaseItemPreviewDto};
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
-use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
+use crate::services::master_validation::MasterListQuery;
 use crate::services::purchase_service::{create_purchase_in_tx, parse_and_validate_purchase};
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
@@ -110,19 +110,24 @@ pub fn map_po(
 pub async fn list_purchases(
     State(st): State<AppState>,
     ctx: TenantContext,
-    Query(q): Query<MasterPaginationQuery>,
+    Query(q): Query<MasterListQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<PurchaseOrderDto>>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
-    let (p, pp, off) = normalize_pagination(&q);
+    let p = q.page.unwrap_or(1).max(1);
+    let pp = q.per_page.unwrap_or(20).clamp(1, 100);
+    let off = (p - 1) * pp;
+    let oid = q.outlet_id;
     let (items, tot): (Vec<PurchaseOrderDto>, i64) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             let tot: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM purchase_orders WHERE tenant_id=$1 AND deleted_at IS NULL",
+                "SELECT COUNT(*) FROM purchase_orders \
+                 WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR outlet_id=$2)",
             )
             .bind(ctx.tenant_id)
+            .bind(oid)
             .fetch_one(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -134,9 +139,11 @@ pub async fn list_purchases(
                  JOIN outlets o ON o.id = po.outlet_id \
                  JOIN suppliers s ON s.id = po.supplier_id \
                  WHERE po.tenant_id=$1 AND po.deleted_at IS NULL \
-                 ORDER BY po.purchase_date DESC, po.created_at DESC LIMIT $2 OFFSET $3",
+                   AND ($2::uuid IS NULL OR po.outlet_id=$2) \
+                 ORDER BY po.purchase_date DESC, po.created_at DESC LIMIT $3 OFFSET $4",
             )
             .bind(ctx.tenant_id)
+            .bind(oid)
             .bind(i64::from(pp))
             .bind(i64::from(off))
             .fetch_all(&mut *tx)

@@ -15,6 +15,8 @@ use crate::services::recipe_hpp_types::map_db_err;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PromotionDto {
     pub id: Uuid,
+    pub outlet_id: Option<Uuid>,
+    pub outlet_name: Option<String>,
     pub code: String,
     pub promo_type: String,
     #[serde(with = "rust_decimal::serde::str")]
@@ -32,6 +34,7 @@ pub struct PromotionDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PublicPromotionDto {
+    pub outlet_id: Option<Uuid>,
     pub code: String,
     pub promo_type: String,
     #[serde(with = "rust_decimal::serde::str")]
@@ -46,6 +49,7 @@ pub struct PublicPromotionDto {
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CreatePromotionRequest {
+    pub outlet_id: Option<Uuid>,
     pub code: String,
     pub promo_type: String,
     #[serde(with = "rust_decimal::serde::str")]
@@ -62,6 +66,8 @@ pub struct CreatePromotionRequest {
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct UpdatePromotionRequest {
+    pub outlet_id: Option<Uuid>,
+    pub apply_all_outlets: Option<bool>,
     pub is_active: Option<bool>,
     pub quota_total: Option<i32>,
     #[serde(default, with = "rust_decimal::serde::str_option")]
@@ -76,6 +82,8 @@ pub struct UpdatePromotionRequest {
 
 type PromoRow = (
     Uuid,
+    Option<Uuid>,
+    Option<String>,
     String,
     String,
     Decimal,
@@ -90,15 +98,39 @@ type PromoRow = (
 fn map_promo(r: PromoRow) -> PromotionDto {
     PromotionDto {
         id: r.0,
-        code: r.1,
-        promo_type: r.2,
-        discount_value: round_scale4(r.3),
-        min_order_amount: round_scale4(r.4),
-        quota_total: r.5,
-        quota_used: r.6,
-        valid_from: r.7,
-        valid_until: r.8,
-        is_active: r.9,
+        outlet_id: r.1,
+        outlet_name: r.2,
+        code: r.3,
+        promo_type: r.4,
+        discount_value: round_scale4(r.5),
+        min_order_amount: round_scale4(r.6),
+        quota_total: r.7,
+        quota_used: r.8,
+        valid_from: r.9,
+        valid_until: r.10,
+        is_active: r.11,
+    }
+}
+
+async fn ensure_outlet_in_tenant(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+) -> AppResult<Option<String>> {
+    let found: Option<(String,)> = sqlx::query_as(
+        "SELECT name FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(outlet_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    match found {
+        Some((name,)) => Ok(Some(name)),
+        None => Err(AppError::validation(
+            "outlet_id",
+            "Outlet tidak ditemukan pada tenant aktif",
+        )),
     }
 }
 
@@ -118,6 +150,7 @@ pub async fn list_promotions_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     is_active: Option<bool>,
+    outlet_id: Option<Uuid>,
     page: i64,
     per_page: i64,
 ) -> AppResult<(Vec<PromotionDto>, i64)> {
@@ -125,27 +158,32 @@ pub async fn list_promotions_in_tx(
     let offset = (page.max(1) - 1) * limit;
 
     let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM promotions \
-         WHERE tenant_id=$1 AND deleted_at IS NULL \
-           AND ($2::boolean IS NULL OR is_active=$2)",
+        "SELECT COUNT(*) FROM promotions p \
+         WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
+           AND ($2::boolean IS NULL OR p.is_active=$2) \
+           AND ($3::uuid IS NULL OR p.outlet_id IS NULL OR p.outlet_id=$3)",
     )
     .bind(tenant_id)
     .bind(is_active)
+    .bind(outlet_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(map_db_err)?;
 
     let rows: Vec<PromoRow> = sqlx::query_as(
-        "SELECT id, code, promo_type::text, discount_value, min_order_amount, \
-                quota_total, quota_used, valid_from, valid_until, is_active \
-         FROM promotions \
-         WHERE tenant_id=$1 AND deleted_at IS NULL \
-           AND ($2::boolean IS NULL OR is_active=$2) \
-         ORDER BY created_at DESC \
-         LIMIT $3 OFFSET $4",
+        "SELECT p.id, p.outlet_id, o.name, p.code, p.promo_type::text, p.discount_value, \
+                p.min_order_amount, p.quota_total, p.quota_used, p.valid_from, p.valid_until, p.is_active \
+         FROM promotions p \
+         LEFT JOIN outlets o ON o.id = p.outlet_id AND o.deleted_at IS NULL \
+         WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
+           AND ($2::boolean IS NULL OR p.is_active=$2) \
+           AND ($3::uuid IS NULL OR p.outlet_id IS NULL OR p.outlet_id=$3) \
+         ORDER BY p.created_at DESC \
+         LIMIT $4 OFFSET $5",
     )
     .bind(tenant_id)
     .bind(is_active)
+    .bind(outlet_id)
     .bind(limit)
     .bind(offset)
     .fetch_all(&mut **tx)
@@ -158,18 +196,21 @@ pub async fn list_promotions_in_tx(
 pub async fn list_public_promotions_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    outlet_id: Option<Uuid>,
 ) -> AppResult<Vec<PublicPromotionDto>> {
-    let rows: Vec<PromoRow> = sqlx::query_as(
-        "SELECT id, code, promo_type::text, discount_value, min_order_amount, \
-                quota_total, quota_used, valid_from, valid_until, is_active \
+    let rows: Vec<(Option<Uuid>, String, String, Decimal, Decimal, Option<i32>, i32, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT outlet_id, code, promo_type::text, discount_value, min_order_amount, \
+                quota_total, quota_used, valid_until \
          FROM promotions \
          WHERE tenant_id=$1 AND deleted_at IS NULL AND is_active=TRUE \
+           AND ($2::uuid IS NULL OR outlet_id IS NULL OR outlet_id=$2) \
            AND valid_from <= NOW() AND valid_until >= NOW() \
            AND (quota_total IS NULL OR quota_used < quota_total) \
          ORDER BY valid_until ASC \
          LIMIT 50",
     )
     .bind(tenant_id)
+    .bind(outlet_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(map_db_err)?;
@@ -177,12 +218,13 @@ pub async fn list_public_promotions_in_tx(
     Ok(rows
         .into_iter()
         .map(|r| PublicPromotionDto {
+            outlet_id: r.0,
             code: r.1,
             promo_type: r.2,
             discount_value: round_scale4(r.3),
             min_order_amount: round_scale4(r.4),
             remaining_quota: r.5.map(|qt| (qt - r.6).max(0)),
-            valid_until: r.8,
+            valid_until: r.7,
         })
         .collect())
 }
@@ -234,17 +276,23 @@ pub async fn create_promotion_in_tx(
         }
     }
 
+    let outlet_name = match req.outlet_id {
+        Some(oid) => ensure_outlet_in_tenant(tx, tenant_id, oid).await?,
+        None => None,
+    };
+
     let id = Uuid::now_v7();
     let row: PromoRow = sqlx::query_as(
         "INSERT INTO promotions \
-            (id, tenant_id, code, promo_type, discount_value, min_order_amount, \
+            (id, tenant_id, outlet_id, code, promo_type, discount_value, min_order_amount, \
              quota_total, quota_used, valid_from, valid_until, is_active) \
-         VALUES ($1,$2,$3,$4::promo_type,$5,$6,$7,0,$8,$9,$10) \
-         RETURNING id, code, promo_type::text, discount_value, min_order_amount, \
-                   quota_total, quota_used, valid_from, valid_until, is_active",
+         VALUES ($1,$2,$3,$4,$5::promo_type,$6,$7,$8,0,$9,$10,$11) \
+         RETURNING id, outlet_id, NULL::text, code, promo_type::text, discount_value, \
+                   min_order_amount, quota_total, quota_used, valid_from, valid_until, is_active",
     )
     .bind(id)
     .bind(tenant_id)
+    .bind(req.outlet_id)
     .bind(&code)
     .bind(ptype)
     .bind(round_scale4(req.discount_value))
@@ -262,7 +310,9 @@ pub async fn create_promotion_in_tx(
         _ => map_db_err(e),
     })?;
 
-    Ok(map_promo(row))
+    let mut dto = map_promo(row);
+    dto.outlet_name = outlet_name;
+    Ok(dto)
 }
 
 pub async fn update_promotion_in_tx(
@@ -279,18 +329,27 @@ pub async fn update_promotion_in_tx(
             ));
         }
     }
+    let apply_all = req.apply_all_outlets.unwrap_or(false);
+    if !apply_all {
+        if let Some(oid) = req.outlet_id {
+            ensure_outlet_in_tenant(tx, tenant_id, oid).await?;
+        }
+    }
     let row: Option<PromoRow> = sqlx::query_as(
-        "UPDATE promotions SET \
-            is_active = COALESCE($3, is_active), \
-            quota_total = COALESCE($4, quota_total), \
-            discount_value = COALESCE($5, discount_value), \
-            min_order_amount = COALESCE($6, min_order_amount), \
-            valid_from = COALESCE($7, valid_from), \
-            valid_until = COALESCE($8, valid_until), \
+        "UPDATE promotions p SET \
+            outlet_id = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, p.outlet_id) END, \
+            is_active = COALESCE($3, p.is_active), \
+            quota_total = COALESCE($4, p.quota_total), \
+            discount_value = COALESCE($5, p.discount_value), \
+            min_order_amount = COALESCE($6, p.min_order_amount), \
+            valid_from = COALESCE($7, p.valid_from), \
+            valid_until = COALESCE($8, p.valid_until), \
             updated_at = NOW() \
-         WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL \
-         RETURNING id, code, promo_type::text, discount_value, min_order_amount, \
-                   quota_total, quota_used, valid_from, valid_until, is_active",
+         WHERE p.id=$1 AND p.tenant_id=$2 AND p.deleted_at IS NULL \
+         RETURNING p.id, p.outlet_id, \
+                   (SELECT o.name FROM outlets o WHERE o.id = p.outlet_id AND o.deleted_at IS NULL), \
+                   p.code, p.promo_type::text, p.discount_value, p.min_order_amount, \
+                   p.quota_total, p.quota_used, p.valid_from, p.valid_until, p.is_active",
     )
     .bind(promo_id)
     .bind(tenant_id)
@@ -300,6 +359,8 @@ pub async fn update_promotion_in_tx(
     .bind(req.min_order_amount.map(round_scale4))
     .bind(req.valid_from)
     .bind(req.valid_until)
+    .bind(apply_all)
+    .bind(req.outlet_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(map_db_err)?;
@@ -328,11 +389,12 @@ pub async fn delete_promotion_in_tx(
     Ok(())
 }
 
-/// Atomically locks a promotion row (`FOR UPDATE`), validates window/quota/min-order/bundle qty,
+/// Atomically locks a promotion row (`FOR UPDATE`), validates outlet/window/quota/min-order/bundle qty,
 /// increments `quota_used`, and computes server-authoritative order totals via `craftelist-core`.
 pub async fn redeem_promo_and_price_order_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    order_outlet_id: Uuid,
     promo_code: Option<&str>,
     total_item_qty: Decimal,
     pricing_input: OrderPricingInput,
@@ -347,7 +409,7 @@ pub async fn redeem_promo_and_price_order_in_tx(
     let code = code_raw.to_ascii_uppercase();
 
     let row: Option<PromoRow> = sqlx::query_as(
-        "SELECT id, code, promo_type::text, discount_value, min_order_amount, \
+        "SELECT id, outlet_id, NULL::text, code, promo_type::text, discount_value, min_order_amount, \
                 quota_total, quota_used, valid_from, valid_until, is_active \
          FROM promotions \
          WHERE tenant_id=$1 AND UPPER(code)=$2 AND deleted_at IS NULL \
@@ -364,26 +426,33 @@ pub async fn redeem_promo_and_price_order_in_tx(
             "Kode promo '{code}' tidak ditemukan atau tidak aktif"
         )));
     };
+    if let Some(promo_outlet) = p.1 {
+        if promo_outlet != order_outlet_id {
+            return Err(AppError::Conflict(format!(
+                "Kode promo '{code}' tidak berlaku untuk outlet ini"
+            )));
+        }
+    }
     let now = Utc::now();
-    if !p.9 || now < p.7 || now > p.8 {
+    if !p.11 || now < p.9 || now > p.10 {
         return Err(AppError::Conflict(format!(
             "Kode promo '{code}' sudah tidak berlaku atau di luar periode aktif"
         )));
     }
-    if let Some(qt) = p.5 {
-        if p.6 >= qt {
+    if let Some(qt) = p.7 {
+        if p.8 >= qt {
             return Err(AppError::Conflict(format!(
                 "Kuota kode promo '{code}' sudah habis"
             )));
         }
     }
-    if pricing_input.subtotal < p.4 {
+    if pricing_input.subtotal < p.6 {
         return Err(AppError::Conflict(format!(
             "Minimum belanja untuk promo '{code}' adalah Rp {}",
-            round_scale4(p.4)
+            round_scale4(p.6)
         )));
     }
-    let (_, kind) = parse_promo_kind(&p.2)?;
+    let (_, kind) = parse_promo_kind(&p.4)?;
     if kind == PromoKind::Bundle && total_item_qty < Decimal::from(2) {
         return Err(AppError::Conflict(format!(
             "Promo bundling '{code}' membutuhkan minimal 2 unit produk"
@@ -394,8 +463,8 @@ pub async fn redeem_promo_and_price_order_in_tx(
         pricing_input.subtotal,
         PromoRuleInput {
             kind,
-            discount_value: p.3,
-            min_order_amount: p.4,
+            discount_value: p.5,
+            min_order_amount: p.6,
             total_item_qty,
         },
     );

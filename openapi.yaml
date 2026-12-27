@@ -417,6 +417,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
+        - name: outlet_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Filter staf yang ditugaskan ke outlet tertentu (staf lintas outlet tetap ditampilkan)
       responses:
         '200':
           description: Daftar staf tenant
@@ -1746,7 +1752,7 @@ paths:
       summary: Proyeksi kekurangan bahan baku BOM dari PO CONFIRMED (expiry_date >= pickup_date — ADR-017)
       operationId: getProductionMaterialShortages
       parameters:
-        - { name: outlet_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
         - { name: date_from, in: query, required: true, schema: { type: string, format: date } }
         - { name: date_to, in: query, required: true, schema: { type: string, format: date } }
       responses:
@@ -2139,6 +2145,7 @@ paths:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
         - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionListEnvelope' } } } }
     post:
@@ -2171,7 +2178,9 @@ paths:
       summary: Daftar promo/voucher publik aktif milik tenant (Public DTO Projection steril)
       operationId: listPublicPromotions
       security: []
-      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicPromotionListEnvelope' } } } }
 
@@ -2181,7 +2190,9 @@ paths:
       summary: Profil publik Ruang A steril milik 1 tenant (nol kompetitor, nol PII/HPP)
       operationId: getPublicStorefront
       security: []
-      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStorefrontEnvelope' } } } }
   /public/tenants/{slug}/products:
@@ -3727,10 +3738,12 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [source_warehouse_id, source_warehouse_name, expiry_cutoff_date, in_production_order_count, items]
+          required: [source_warehouse_name, is_all_outlets, outlet_count, expiry_cutoff_date, in_production_order_count, items]
           properties:
-            source_warehouse_id: { type: string, format: uuid }
+            source_warehouse_id: { type: string, format: uuid, nullable: true }
             source_warehouse_name: { type: string }
+            is_all_outlets: { type: boolean }
+            outlet_count: { type: integer }
             expiry_cutoff_date: { type: string, format: date }
             in_production_order_count: { type: integer }
             items:
@@ -4370,12 +4383,12 @@ components:
     CapexDto: { allOf: [{ $ref: '#/components/schemas/CapexRequest' }, { type: object, required: [id, accumulated_net_profit, remaining_to_payback, payback_progress_pct, is_paid_back], properties: { id: { type: string, format: uuid }, accumulated_net_profit: { $ref: '#/components/schemas/DecimalString' }, remaining_to_payback: { $ref: '#/components/schemas/DecimalString' }, payback_progress_pct: { $ref: '#/components/schemas/DecimalString' }, estimated_months_to_payback: { $ref: '#/components/schemas/DecimalString', nullable: true }, is_paid_back: { type: boolean } } }] }
     CapexEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CapexDto' } } }
     CapexListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CapexDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    PromotionRequest: { type: object, required: [code, promo_type, discount_value, valid_from, valid_until], properties: { code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, quota_total: { type: integer }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time }, is_active: { type: boolean } } }
-    UpdatePromotionRequest: { type: object, properties: { is_active: { type: boolean }, quota_total: { type: integer }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time } } }
-    PromotionDto: { allOf: [{ $ref: '#/components/schemas/PromotionRequest' }, { type: object, required: [id, quota_used, is_active], properties: { id: { type: string, format: uuid }, quota_used: { type: integer }, is_active: { type: boolean } } }] }
+    PromotionRequest: { type: object, required: [code, promo_type, discount_value, valid_from, valid_until], properties: { outlet_id: { type: string, format: uuid, nullable: true }, code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, quota_total: { type: integer }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time }, is_active: { type: boolean } } }
+    UpdatePromotionRequest: { type: object, properties: { outlet_id: { type: string, format: uuid, nullable: true }, apply_all_outlets: { type: boolean }, is_active: { type: boolean }, quota_total: { type: integer }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time } } }
+    PromotionDto: { allOf: [{ $ref: '#/components/schemas/PromotionRequest' }, { type: object, required: [id, quota_used, is_active], properties: { id: { type: string, format: uuid }, outlet_name: { type: string, nullable: true }, quota_used: { type: integer }, is_active: { type: boolean } } }] }
     PromotionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PromotionDto' } } }
     PromotionListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PromotionDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    PublicPromotionDto: { type: object, required: [code, promo_type, discount_value, min_order_amount, valid_until], properties: { code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, remaining_quota: { type: integer, nullable: true }, valid_until: { type: string, format: date-time } } }
+    PublicPromotionDto: { type: object, required: [code, promo_type, discount_value, min_order_amount, valid_until], properties: { outlet_id: { type: string, format: uuid, nullable: true }, code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, remaining_quota: { type: integer, nullable: true }, valid_until: { type: string, format: date-time } } }
     PublicPromotionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } } } }
 
     PublicModifierDto:

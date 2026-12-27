@@ -22,7 +22,7 @@ type PoStatusRecipeRow = (Uuid, String, Decimal, i64);
 
 #[derive(Debug, Deserialize)]
 pub struct MaterialShortageQuery {
-    pub outlet_id: Uuid,
+    pub outlet_id: Option<Uuid>,
     pub date_from: NaiveDate,
     pub date_to: NaiveDate,
 }
@@ -45,8 +45,10 @@ pub struct MaterialShortageItemDto {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MaterialShortageDto {
-    pub source_warehouse_id: Uuid,
+    pub source_warehouse_id: Option<Uuid>,
     pub source_warehouse_name: String,
+    pub is_all_outlets: bool,
+    pub outlet_count: i64,
     pub expiry_cutoff_date: NaiveDate,
     pub in_production_order_count: i64,
     pub items: Vec<MaterialShortageItemDto>,
@@ -71,47 +73,64 @@ pub async fn get_material_shortages(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let outlet_wh: Option<(Option<Uuid>,)> = sqlx::query_as(
-                "SELECT production_source_warehouse_id FROM outlets
-                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
-            )
-            .bind(q.outlet_id)
-            .bind(ctx.tenant_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
+            let is_all_outlets = q.outlet_id.is_none();
+            let (source_wh_id, source_wh_name, outlet_count): (Option<Uuid>, String, i64) =
+                match q.outlet_id {
+                    Some(oid) => {
+                        let outlet_wh: Option<(Option<Uuid>,)> = sqlx::query_as(
+                            "SELECT production_source_warehouse_id FROM outlets
+                             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+                        )
+                        .bind(oid)
+                        .bind(ctx.tenant_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_db_err)?;
 
-            let Some((opt_wh,)) = outlet_wh else {
-                return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
-            };
+                        let Some((opt_wh,)) = outlet_wh else {
+                            return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
+                        };
 
-            let (source_wh_id, source_wh_name): (Uuid, String) = match opt_wh {
-                Some(id) => sqlx::query_as(
-                    "SELECT id, name FROM warehouses WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
-                )
-                .bind(id)
-                .bind(ctx.tenant_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?
-                .ok_or_else(|| {
-                    AppError::validation("outlet_id", "Gudang sumber produksi tidak ditemukan")
-                })?,
-                None => sqlx::query_as(
-                    "SELECT id, name FROM warehouses
-                     WHERE tenant_id = $1 AND deleted_at IS NULL
-                     ORDER BY (outlet_id = $2) DESC NULLS LAST, is_central_kitchen DESC, created_at ASC
-                     LIMIT 1",
-                )
-                .bind(ctx.tenant_id)
-                .bind(q.outlet_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(map_db_err)?
-                .ok_or_else(|| {
-                    AppError::validation("outlet_id", "Gudang sumber produksi belum tersedia")
-                })?,
-            };
+                        let (wh_id, wh_name): (Uuid, String) = match opt_wh {
+                            Some(id) => sqlx::query_as(
+                                "SELECT id, name FROM warehouses WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+                            )
+                            .bind(id)
+                            .bind(ctx.tenant_id)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(map_db_err)?
+                            .ok_or_else(|| {
+                                AppError::validation("outlet_id", "Gudang sumber produksi tidak ditemukan")
+                            })?,
+                            None => sqlx::query_as(
+                                "SELECT id, name FROM warehouses
+                                 WHERE tenant_id = $1 AND deleted_at IS NULL
+                                 ORDER BY (outlet_id = $2) DESC NULLS LAST, is_central_kitchen DESC, created_at ASC
+                                 LIMIT 1",
+                            )
+                            .bind(ctx.tenant_id)
+                            .bind(oid)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(map_db_err)?
+                            .ok_or_else(|| {
+                                AppError::validation("outlet_id", "Gudang sumber produksi belum tersedia")
+                            })?,
+                        };
+                        (Some(wh_id), wh_name, 1)
+                    }
+                    None => {
+                        let (cnt,): (i64,) = sqlx::query_as(
+                            "SELECT COUNT(*) FROM outlets WHERE tenant_id = $1 AND deleted_at IS NULL",
+                        )
+                        .bind(ctx.tenant_id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(map_db_err)?;
+                        (None, "Semua Gudang & Outlet".to_owned(), cnt)
+                    }
+                };
 
             let po_rows: Vec<PoStatusRecipeRow> = sqlx::query_as(
                 "SELECT r.id, o.status::text,
@@ -122,7 +141,7 @@ pub async fn get_material_shortages(
                  JOIN product_variants pv ON pv.id = oi.product_variant_id
                  JOIN recipes r ON r.output_inventory_item_id = pv.linked_inventory_item_id
                     AND r.is_active = true AND r.deleted_at IS NULL AND r.expected_yield_qty > 0
-                 WHERE o.tenant_id = $1 AND o.outlet_id = $2
+                 WHERE o.tenant_id = $1 AND ($2::uuid IS NULL OR o.outlet_id = $2)
                    AND o.order_type = 'PRE_ORDER'
                    AND o.pickup_date BETWEEN $3 AND $4
                    AND (
@@ -202,7 +221,7 @@ pub async fn get_material_shortages(
                      LEFT JOIN storage_locations sl ON sl.id = l.storage_location_id
                      WHERE l.tenant_id = $1 AND l.inventory_item_id = $2
                        AND l.deleted_at IS NULL AND l.qty_remaining > 0
-                       AND (sl.warehouse_id = $3 OR l.outlet_id = $4)",
+                       AND ($4::uuid IS NULL OR sl.warehouse_id = $3 OR l.outlet_id = $4)",
                 )
                 .bind(ctx.tenant_id)
                 .bind(iid)
@@ -246,6 +265,8 @@ pub async fn get_material_shortages(
                 MaterialShortageDto {
                     source_warehouse_id: source_wh_id,
                     source_warehouse_name: source_wh_name,
+                    is_all_outlets,
+                    outlet_count,
                     expiry_cutoff_date: q.date_to,
                     in_production_order_count: in_prod_order_count,
                     items,

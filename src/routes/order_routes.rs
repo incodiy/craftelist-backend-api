@@ -293,6 +293,7 @@ pub async fn create_order(
             let pricing = redeem_promo_and_price_order_in_tx(
                 &mut tx,
                 t.tenant_id,
+                req.outlet_id,
                 req.promo_code.as_deref(),
                 sum.total_item_qty,
                 OrderPricingInput {

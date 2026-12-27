@@ -154,6 +154,7 @@ pub async fn handle_order_sale(
     let pricing = redeem_promo_and_price_order_in_tx(
         tx,
         tenant_id,
+        outlet_id,
         p.promo_code.as_deref(),
         total_item_qty,
         OrderPricingInput {

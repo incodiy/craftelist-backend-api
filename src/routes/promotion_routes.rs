@@ -22,6 +22,12 @@ pub struct ListPromotionsQuery {
     pub page: Option<i64>,
     pub per_page: Option<i64>,
     pub is_active: Option<bool>,
+    pub outlet_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListPublicPromotionsQuery {
+    pub outlet_id: Option<Uuid>,
 }
 
 /// `GET /api/v1/promotions` — List tenant promotions, vouchers & bundles (`PRD-F-22`).
@@ -34,14 +40,22 @@ pub async fn list_promotions(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let is_active = q.is_active;
+    let outlet_id = q.outlet_id;
 
     let (items, total) = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
-            let res =
-                list_promotions_in_tx(&mut tx, ctx.tenant_id, is_active, page, per_page).await?;
+            let res = list_promotions_in_tx(
+                &mut tx,
+                ctx.tenant_id,
+                is_active,
+                outlet_id,
+                page,
+                per_page,
+            )
+            .await?;
             Ok((res, tx))
         },
     )
@@ -130,11 +144,13 @@ pub async fn delete_promotion(
 pub async fn list_public_promotions(
     State(state): State<AppState>,
     Path(slug): Path<String>,
+    Query(q): Query<ListPublicPromotionsQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<PublicPromotionDto>>>> {
     let tenant = resolve_public_tenant(&state, &slug).await?;
     let tid = tenant.id;
+    let outlet_id = q.outlet_id;
     let items = with_public_tx(&state.pg, Some(tid), move |mut tx| async move {
-        let rows = list_public_promotions_in_tx(&mut tx, tid).await?;
+        let rows = list_public_promotions_in_tx(&mut tx, tid, outlet_id).await?;
         Ok((rows, tx))
     })
     .await?;

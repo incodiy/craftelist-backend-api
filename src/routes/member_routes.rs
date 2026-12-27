@@ -11,7 +11,7 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{guard_owner_role_mutation, ROLE_ADMIN, ROLE_OWNER};
 use crate::response::{ApiEnvelope, PaginationMeta};
-use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
+use crate::services::master_validation::MasterListQuery;
 use crate::services::member_service::{
     check_member_quota_in_tx, insert_member_audit, load_outlet_map, lock_active_owners,
     map_member_db_err, replace_outlets_in_tx, resolve_or_create_staff_user, resolve_users_map,
@@ -47,26 +47,53 @@ fn map_member(
 pub async fn list_members(
     State(state): State<AppState>,
     ctx: TenantContext,
-    Query(q): Query<MasterPaginationQuery>,
+    Query(q): Query<MasterListQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<MemberDto>>>> {
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
-    let (page, per_page, offset) = normalize_pagination(&q);
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let oid = q.outlet_id;
     let tenant_id = ctx.tenant_id;
     let (rows, total, outlets): (Vec<MemberRow>, i64, HashMap<Uuid, Vec<Uuid>>) =
         with_tenant_tx(&state.pg, tenant_id, ctx.user.user_id, move |mut tx| async move {
             let total: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id = $1 AND deleted_at IS NULL",
+                "SELECT COUNT(*) FROM tenant_memberships tm \
+                 WHERE tm.tenant_id = $1 AND tm.deleted_at IS NULL \
+                   AND ($2::uuid IS NULL \
+                        OR NOT EXISTS ( \
+                          SELECT 1 FROM outlet_member_assignments oma \
+                          JOIN outlets o ON o.id = oma.outlet_id AND o.tenant_id = oma.tenant_id AND o.deleted_at IS NULL \
+                          WHERE oma.tenant_id = tm.tenant_id AND oma.membership_id = tm.id \
+                        ) \
+                        OR EXISTS ( \
+                          SELECT 1 FROM outlet_member_assignments oma \
+                          WHERE oma.tenant_id = tm.tenant_id AND oma.membership_id = tm.id AND oma.outlet_id = $2 \
+                        ))",
             )
             .bind(tenant_id)
+            .bind(oid)
             .fetch_one(&mut *tx)
             .await
             .map_err(map_member_db_err)?;
             let rows: Vec<MemberRow> = sqlx::query_as(
-                "SELECT id, tenant_id, user_id, role::text, is_active, created_at \
-                 FROM tenant_memberships WHERE tenant_id = $1 AND deleted_at IS NULL \
-                 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+                "SELECT tm.id, tm.tenant_id, tm.user_id, tm.role::text, tm.is_active, tm.created_at \
+                 FROM tenant_memberships tm \
+                 WHERE tm.tenant_id = $1 AND tm.deleted_at IS NULL \
+                   AND ($2::uuid IS NULL \
+                        OR NOT EXISTS ( \
+                          SELECT 1 FROM outlet_member_assignments oma \
+                          JOIN outlets o ON o.id = oma.outlet_id AND o.tenant_id = oma.tenant_id AND o.deleted_at IS NULL \
+                          WHERE oma.tenant_id = tm.tenant_id AND oma.membership_id = tm.id \
+                        ) \
+                        OR EXISTS ( \
+                          SELECT 1 FROM outlet_member_assignments oma \
+                          WHERE oma.tenant_id = tm.tenant_id AND oma.membership_id = tm.id AND oma.outlet_id = $2 \
+                        )) \
+                 ORDER BY tm.created_at DESC LIMIT $3 OFFSET $4",
             )
             .bind(tenant_id)
+            .bind(oid)
             .bind(i64::from(per_page))
             .bind(i64::from(offset))
             .fetch_all(&mut *tx)

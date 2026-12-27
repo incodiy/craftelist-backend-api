@@ -60,12 +60,12 @@ fn map_wh(r: WhRow) -> WarehouseDto {
 
 pub async fn list_warehouses(State(st): State<AppState>, ctx: TenantContext, Query(q): Query<MasterListQuery>) -> AppResult<Json<ApiEnvelope<Vec<WarehouseDto>>>> {
     let (p, pp, off, srch) = pg(&q);
-    let tid = ctx.tenant_id;
+    let (tid, oid) = (ctx.tenant_id, q.outlet_id);
     let (rows, tot): (Vec<WhRow>, i64) = with_tenant_tx(&st.pg, tid, ctx.user.user_id, move |mut tx| async move {
-        let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM warehouses w WHERE w.tenant_id=$1 AND w.deleted_at IS NULL AND ($2::text IS NULL OR w.code ILIKE $2 ESCAPE '\\' OR w.name ILIKE $2 ESCAPE '\\')")
-            .bind(tid).bind(&srch).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
-        let rows = sqlx::query_as(&format!("{WH_SEL} WHERE w.tenant_id=$1 AND w.deleted_at IS NULL AND ($2::text IS NULL OR w.code ILIKE $2 ESCAPE '\\' OR w.name ILIKE $2 ESCAPE '\\') ORDER BY w.created_at DESC LIMIT $3 OFFSET $4"))
-            .bind(tid).bind(&srch).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
+        let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM warehouses w WHERE w.tenant_id=$1 AND w.deleted_at IS NULL AND ($2::text IS NULL OR w.code ILIKE $2 ESCAPE '\\' OR w.name ILIKE $2 ESCAPE '\\') AND ($3::uuid IS NULL OR w.outlet_id IS NULL OR w.outlet_id=$3)")
+            .bind(tid).bind(&srch).bind(oid).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
+        let rows = sqlx::query_as(&format!("{WH_SEL} WHERE w.tenant_id=$1 AND w.deleted_at IS NULL AND ($2::text IS NULL OR w.code ILIKE $2 ESCAPE '\\' OR w.name ILIKE $2 ESCAPE '\\') AND ($3::uuid IS NULL OR w.outlet_id IS NULL OR w.outlet_id=$3) ORDER BY w.created_at DESC LIMIT $4 OFFSET $5"))
+            .bind(tid).bind(&srch).bind(oid).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(rows.into_iter().map(map_wh).collect(), page_meta(p, pp, tot), "Daftar gudang")))
@@ -134,12 +134,12 @@ fn map_sl(r: SlRow) -> StorageLocationDto {
 
 pub async fn list_storage_locations(State(st): State<AppState>, ctx: TenantContext, Query(q): Query<MasterListQuery>) -> AppResult<Json<ApiEnvelope<Vec<StorageLocationDto>>>> {
     let (p, pp, off, srch) = pg(&q);
-    let tid = ctx.tenant_id;
+    let (tid, oid) = (ctx.tenant_id, q.outlet_id);
     let (rows, tot): (Vec<SlRow>, i64) = with_tenant_tx(&st.pg, tid, ctx.user.user_id, move |mut tx| async move {
-        let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM storage_locations sl WHERE sl.tenant_id=$1 AND sl.deleted_at IS NULL AND ($2::text IS NULL OR sl.code ILIKE $2 ESCAPE '\\' OR sl.name ILIKE $2 ESCAPE '\\')")
-            .bind(tid).bind(&srch).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
-        let rows = sqlx::query_as(&format!("{SL_SEL} WHERE sl.tenant_id=$1 AND sl.deleted_at IS NULL AND ($2::text IS NULL OR sl.code ILIKE $2 ESCAPE '\\' OR sl.name ILIKE $2 ESCAPE '\\') ORDER BY sl.created_at DESC LIMIT $3 OFFSET $4"))
-            .bind(tid).bind(&srch).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
+        let tot: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM storage_locations sl JOIN warehouses w ON w.id = sl.warehouse_id AND w.tenant_id = sl.tenant_id WHERE sl.tenant_id=$1 AND sl.deleted_at IS NULL AND ($2::text IS NULL OR sl.code ILIKE $2 ESCAPE '\\' OR sl.name ILIKE $2 ESCAPE '\\') AND ($3::uuid IS NULL OR w.outlet_id IS NULL OR w.outlet_id=$3)")
+            .bind(tid).bind(&srch).bind(oid).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
+        let rows = sqlx::query_as(&format!("{SL_SEL} WHERE sl.tenant_id=$1 AND sl.deleted_at IS NULL AND ($2::text IS NULL OR sl.code ILIKE $2 ESCAPE '\\' OR sl.name ILIKE $2 ESCAPE '\\') AND ($3::uuid IS NULL OR w.outlet_id IS NULL OR w.outlet_id=$3) ORDER BY sl.created_at DESC LIMIT $4 OFFSET $5"))
+            .bind(tid).bind(&srch).bind(oid).bind(i64::from(pp)).bind(i64::from(off)).fetch_all(&mut *tx).await.map_err(map_master_db_err)?;
         Ok(((rows, tot.0), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok_paginated(rows.into_iter().map(map_sl).collect(), page_meta(p, pp, tot), "Daftar lokasi rak")))
