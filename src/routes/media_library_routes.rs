@@ -12,7 +12,7 @@ use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::{ApiEnvelope, PaginationMeta};
 use crate::AppState;
 
-const VALID_MEDIA_KINDS: &[&str] = &["PRODUCT_IMAGE", "TENANT_LOGO", "STATIC_QRIS"];
+use crate::security::ssrf_guard::VALID_PUBLIC_MEDIA_KINDS;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PublicMediaAssetDto {
@@ -143,7 +143,7 @@ pub async fn list_public_media(
     let kind = match q.media_kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(k) => {
             let up = k.to_ascii_uppercase();
-            if !VALID_MEDIA_KINDS.contains(&up.as_str()) {
+            if !VALID_PUBLIC_MEDIA_KINDS.contains(&up.as_str()) {
                 return Err(AppError::validation("media_kind", "media_kind tidak valid"));
             }
             Some(up)

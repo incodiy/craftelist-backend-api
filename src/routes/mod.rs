@@ -22,6 +22,7 @@ pub mod master_misc_routes;
 pub mod master_payment_routes;
 pub mod master_routes;
 pub mod media;
+pub mod media_ingest_routes;
 pub mod media_library_routes;
 pub mod media_version_routes;
 pub mod product_image_routes;

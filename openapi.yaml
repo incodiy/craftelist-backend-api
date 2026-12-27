@@ -2338,7 +2338,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
-        - { name: media_kind, in: query, schema: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] } }
+        - { name: media_kind, in: query, schema: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] } }
         - { name: category, in: query, schema: { type: string } }
         - { name: search, in: query, schema: { type: string } }
         - { name: trashed, in: query, schema: { type: boolean } }
@@ -2428,6 +2428,14 @@ paths:
       parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicMediaEnvelope' } } } }
+  /media/ingest-url:
+    post:
+      tags: [Media & Private Assets]
+      summary: Ingest media remote melalui backend SSRF Guard, magic-bytes verification, sanitasi SVG, dan upload MinIO
+      operationId: ingestRemoteMedia
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/IngestRemoteMediaRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IngestRemoteMediaEnvelope' } } } }
   /media/upload-url:
     post:
       tags: [Media & Private Assets]
@@ -4620,13 +4628,35 @@ components:
     CustomerSavedTenantEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CustomerSavedTenantDto' } } }
     CustomerSavedTenantListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CustomerSavedTenantDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer }, sha256_hex: { type: string, minLength: 64, maxLength: 64 }, title: { type: string }, category: { type: string } } }
+    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer }, sha256_hex: { type: string, minLength: 64, maxLength: 64 }, title: { type: string }, category: { type: string } } }
+    IngestRemoteMediaRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }
+        title: { type: string }
+        category: { type: string }
+    IngestRemoteMediaResponse:
+      type: object
+      required: [id, media_kind, public_url, mime_type, size_bytes, sha256_hex]
+      properties:
+        id: { type: string, format: uuid }
+        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }
+        public_url: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer }
+        sha256_hex: { type: string }
+        title: { type: string, nullable: true }
+        category: { type: string, nullable: true }
+        duplicate_existing_id: { type: string, format: uuid, nullable: true }
+    IngestRemoteMediaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/IngestRemoteMediaResponse' } } }
     PublicMediaAssetDto:
       type: object
       required: [id, media_kind, public_url, usage_count, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
-        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] }
+        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }
         public_url: { type: string }
         mime_type: { type: string, nullable: true }
         size_bytes: { type: integer, nullable: true }

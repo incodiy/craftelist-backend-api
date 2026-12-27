@@ -13,10 +13,10 @@ use crate::response::ApiEnvelope;
 use crate::storage::s3::S3Signer;
 use crate::AppState;
 
-const VALID_PUBLIC_MEDIA_KINDS: &[&str] = &["PRODUCT_IMAGE", "TENANT_LOGO", "STATIC_QRIS"];
 const MAX_PUBLIC_MEDIA_BYTES: u64 = 5 * 1024 * 1024;
 
 use crate::routes::media_library_routes::{normalize_sha256, sanitize_meta_text};
+use crate::security::ssrf_guard::validate_public_kind_mime_ext;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PublicMediaUploadRequest {
@@ -146,42 +146,16 @@ pub fn validate_public_media_request(
     ext: &str,
     size_bytes: Option<u64>,
 ) -> AppResult<(String, String, String)> {
-    let kind = media_kind.trim().to_ascii_uppercase();
-    if !VALID_PUBLIC_MEDIA_KINDS.contains(&kind.as_str()) {
-        return Err(AppError::validation(
-            "media_kind",
-            "media_kind harus PRODUCT_IMAGE, TENANT_LOGO, atau STATIC_QRIS",
-        ));
-    }
-    let mime = mime_type.trim().to_ascii_lowercase();
-    let expected_ext = match mime.as_str() {
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        _ => {
-            return Err(AppError::validation(
-                "mime_type",
-                "Format gambar harus JPEG, PNG, atau WebP",
-            ))
-        }
-    };
-    let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
-    let ext_matches = clean_ext == expected_ext || (expected_ext == "jpg" && clean_ext == "jpeg");
-    if !ext_matches {
-        return Err(AppError::validation(
-            "ext",
-            "Ekstensi file tidak sesuai dengan format gambar",
-        ));
-    }
+    let validated = validate_public_kind_mime_ext(media_kind, mime_type, ext)?;
     if let Some(sz) = size_bytes {
         if sz == 0 || sz > MAX_PUBLIC_MEDIA_BYTES {
             return Err(AppError::validation(
                 "size_bytes",
-                "Ukuran gambar harus antara 1 byte dan 5 MB",
+                "Ukuran file media harus antara 1 byte dan 5 MB",
             ));
         }
     }
-    Ok((kind, mime, expected_ext.to_owned()))
+    Ok(validated)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
