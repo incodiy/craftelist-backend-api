@@ -2330,6 +2330,62 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderListEnvelope' } } } }
 
+  /media:
+    get:
+      tags: [Media & Private Assets]
+      summary: Daftar galeri media publik tenant (terisolasi dari private_assets)
+      operationId: listPublicMedia
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: media_kind, in: query, schema: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: trashed, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicMediaListEnvelope' } } } }
+  /media/check-duplicate:
+    get:
+      tags: [Media & Private Assets]
+      summary: Cek duplikasi aset media publik berdasarkan hash SHA-256
+      operationId: checkDuplicateMedia
+      parameters:
+        - { name: sha256, in: query, required: true, schema: { type: string, minLength: 64, maxLength: 64 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DuplicateCheckEnvelope' } } } }
+  /media/{asset_id}:
+    patch:
+      tags: [Media & Private Assets]
+      summary: Perbarui metadata aset media publik (anti-silent-reset)
+      operationId: updatePublicMedia
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateMediaRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicMediaEnvelope' } } } }
+    delete:
+      tags: [Media & Private Assets]
+      summary: Soft-delete aset media ke Kotak Sampah (409 bila masih dipakai)
+      operationId: deletePublicMedia
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
+        '409': { description: Aset masih digunakan oleh entitas aktif }
+  /media/{asset_id}/usage:
+    get:
+      tags: [Media & Private Assets]
+      summary: Audit penggunaan aktual aset media di tenant/produk/bahan/QRIS
+      operationId: getPublicMediaUsage
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AssetUsageListEnvelope' } } } }
+  /media/{asset_id}/restore:
+    post:
+      tags: [Media & Private Assets]
+      summary: Pulihkan aset media dari Kotak Sampah
+      operationId: restorePublicMedia
+      parameters: [{ name: asset_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicMediaEnvelope' } } } }
   /media/upload-url:
     post:
       tags: [Media & Private Assets]
@@ -4522,7 +4578,44 @@ components:
     CustomerSavedTenantEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CustomerSavedTenantDto' } } }
     CustomerSavedTenantListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CustomerSavedTenantDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer } } }
+    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer }, sha256_hex: { type: string, minLength: 64, maxLength: 64 }, title: { type: string }, category: { type: string } } }
+    PublicMediaAssetDto:
+      type: object
+      required: [id, media_kind, public_url, usage_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS] }
+        public_url: { type: string }
+        mime_type: { type: string, nullable: true }
+        size_bytes: { type: integer, nullable: true }
+        sha256_hex: { type: string, nullable: true }
+        title: { type: string, nullable: true }
+        alt_text: { type: string, nullable: true }
+        category: { type: string, nullable: true }
+        usage_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deleted_at: { type: string, format: date-time, nullable: true }
+    UpdateMediaRequest:
+      type: object
+      properties:
+        title: { type: string }
+        alt_text: { type: string }
+        category: { type: string }
+        clear_category: { type: boolean }
+    AssetUsageDto:
+      type: object
+      required: [entity_type, entity_id, entity_title, entity_url, reference_field]
+      properties:
+        entity_type: { type: string }
+        entity_id: { type: string, format: uuid }
+        entity_title: { type: string }
+        entity_url: { type: string }
+        reference_field: { type: string }
+    PublicMediaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PublicMediaAssetDto' } } }
+    PublicMediaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicMediaAssetDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    DuplicateCheckEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [duplicate, matches], properties: { duplicate: { type: boolean }, matches: { type: array, items: { $ref: '#/components/schemas/PublicMediaAssetDto' } } } } } }
+    AssetUsageListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/AssetUsageDto' } } } }
     PrivateAssetUploadRequest: { type: object, required: [asset_kind, ext, mime_type], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF] }, ext: { type: string }, mime_type: { type: string } } }
     UploadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, bucket, upload_url, object_key, expires_in_seconds], properties: { asset_id: { type: string, format: uuid }, bucket: { type: string }, upload_url: { type: string }, public_url: { type: string, nullable: true }, object_key: { type: string }, expires_in_seconds: { type: integer } } } } }
     SignedDownloadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [signed_url, expires_in_seconds], properties: { signed_url: { type: string }, expires_in_seconds: { type: integer, maximum: 300 } } } } }

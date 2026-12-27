@@ -16,6 +16,8 @@ use crate::AppState;
 const VALID_PUBLIC_MEDIA_KINDS: &[&str] = &["PRODUCT_IMAGE", "TENANT_LOGO", "STATIC_QRIS"];
 const MAX_PUBLIC_MEDIA_BYTES: u64 = 5 * 1024 * 1024;
 
+use crate::routes::media_library_routes::{normalize_sha256, sanitize_meta_text};
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PublicMediaUploadRequest {
     pub media_kind: String,
@@ -23,6 +25,12 @@ pub struct PublicMediaUploadRequest {
     pub mime_type: String,
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub sha256_hex: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 const VALID_PRIVATE_ASSET_KINDS: &[&str] = &[
@@ -215,14 +223,20 @@ pub async fn public_media_upload_url(
     let bucket_clone = state.s3.public_media_bucket.clone();
     let public_url_clone = public_url.clone();
     let size_bytes_i64 = req.size_bytes.map(|s| s as i64);
+    let sha256_hex = match req.sha256_hex.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(normalize_sha256(raw)?),
+        _ => None,
+    };
+    let title = sanitize_meta_text(req.title.as_deref(), 200);
+    let category = sanitize_meta_text(req.category.as_deref(), 80);
     with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             sqlx::query(
-                "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type, size_bytes) \
-                 VALUES ($1, $2, $3::public_media_kind, $4, $5, $6, $7, $8)",
+                "INSERT INTO public_media_assets (id, tenant_id, media_kind, storage_bucket, object_key, public_url, mime_type, size_bytes, sha256_hex, title, category) \
+                 VALUES ($1, $2, $3::public_media_kind, $4, $5, $6, $7, $8, $9, $10, $11)",
             )
             .bind(asset_id)
             .bind(ctx.tenant_id)
@@ -232,6 +246,9 @@ pub async fn public_media_upload_url(
             .bind(&public_url_clone)
             .bind(&mime_type)
             .bind(size_bytes_i64)
+            .bind(&sha256_hex)
+            .bind(&title)
+            .bind(&category)
             .execute(&mut *tx)
             .await?;
             Ok(((), tx))

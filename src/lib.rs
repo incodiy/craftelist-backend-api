@@ -23,7 +23,7 @@ use crate::routes::{
     admin_routes, auth, billing_routes, catalog_links_routes, catalog_routes,
     catalog_variant_routes, export_routes, finance_routes, health, import_routes,
     inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
-    master_misc_routes, master_payment_routes, master_routes, media, member_routes,
+    master_misc_routes, master_payment_routes, master_routes, media, media_library_routes, member_routes,
     modifier_routes, openapi, order_payment_routes, order_routes, order_void_routes,
     payment_gateway_routes, po_quota_routes, privacy_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
@@ -61,6 +61,27 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route("/api/v1/auth/me/privacy-requests/{request_id}/download", get(privacy_routes::download_privacy_export))
         .route("/api/v1/auth/me/privacy-consents", get(privacy_routes::list_privacy_consents))
         // Media & Private Assets
+        .route(
+            "/api/v1/media",
+            get(media_library_routes::list_public_media),
+        )
+        .route(
+            "/api/v1/media/check-duplicate",
+            get(media_library_routes::check_duplicate_media),
+        )
+        .route(
+            "/api/v1/media/{asset_id}",
+            patch(media_library_routes::update_public_media)
+                .delete(media_library_routes::delete_public_media),
+        )
+        .route(
+            "/api/v1/media/{asset_id}/usage",
+            get(media_library_routes::get_public_media_usage),
+        )
+        .route(
+            "/api/v1/media/{asset_id}/restore",
+            post(media_library_routes::restore_public_media),
+        )
         .route(
             "/api/v1/media/upload-url",
             post(media::public_media_upload_url),
