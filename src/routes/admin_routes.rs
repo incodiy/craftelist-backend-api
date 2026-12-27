@@ -19,7 +19,7 @@ use crate::services::entitlement_service::{
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::AppState;
 
-type PlanRow = (Uuid, String, String, i32, i32, Decimal, Decimal, bool);
+type PlanRow = (Uuid, String, String, i32, i32, i32, Decimal, Decimal, bool);
 
 #[derive(Debug, Deserialize)]
 pub struct CreatePlanRequest {
@@ -30,6 +30,19 @@ pub struct CreatePlanRequest {
     pub max_monthly_transactions: Option<i32>,
     pub monthly_price: Decimal,
     pub annual_price: Decimal,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatePlanRequest {
+    pub name: Option<String>,
+    pub max_outlets: Option<i32>,
+    pub max_users: Option<i32>,
+    pub max_monthly_transactions: Option<i32>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub monthly_price: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub annual_price: Option<Decimal>,
+    pub is_active: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,9 +69,10 @@ fn map_plan(r: PlanRow) -> SubscriptionPlanDto {
         name: r.2,
         max_outlets: r.3,
         max_users: r.4,
-        monthly_price: r.5.to_string(),
-        annual_price: r.6.to_string(),
-        is_active: r.7,
+        max_monthly_transactions: r.5,
+        monthly_price: r.6.to_string(),
+        annual_price: r.7.to_string(),
+        is_active: r.8,
     }
 }
 
@@ -70,7 +84,7 @@ pub async fn list_plans(
     let rows: Vec<PlanRow> =
         with_superadmin_tx(&state.pg, user.user_id, move |mut tx| async move {
             let r = sqlx::query_as(
-            "SELECT id, code, name, max_outlets, max_users, monthly_price, annual_price, is_active \
+            "SELECT id, code, name, max_outlets, max_users, max_monthly_transactions, monthly_price, annual_price, is_active \
              FROM subscription_plans WHERE deleted_at IS NULL ORDER BY monthly_price ASC",
         )
         .fetch_all(&mut *tx)
@@ -105,7 +119,7 @@ pub async fn create_plan(
         let r = sqlx::query_as(
             "INSERT INTO subscription_plans (id, code, name, max_outlets, max_users, max_monthly_transactions, monthly_price, annual_price, is_active) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE) \
-             RETURNING id, code, name, max_outlets, max_users, monthly_price, annual_price, is_active",
+             RETURNING id, code, name, max_outlets, max_users, max_monthly_transactions, monthly_price, annual_price, is_active",
         )
         .bind(id)
         .bind(req.code.trim().to_uppercase())
@@ -126,6 +140,68 @@ pub async fn create_plan(
         StatusCode::CREATED,
         Json(ApiEnvelope::ok(map_plan(row), "Paket langganan dibuat")),
     ))
+}
+
+pub async fn update_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(plan_id): Path<Uuid>,
+    Json(req): Json<UpdatePlanRequest>,
+) -> AppResult<Json<ApiEnvelope<SubscriptionPlanDto>>> {
+    ensure_superadmin(&user)?;
+    if req.max_outlets.is_some_and(|v| v < 0)
+        || req.max_users.is_some_and(|v| v < 0)
+        || req.max_monthly_transactions.is_some_and(|v| v < 0)
+    {
+        return Err(AppError::validation(
+            "max_outlets",
+            "Kuota paket tidak boleh bernilai negatif",
+        ));
+    }
+    if req.monthly_price.is_some_and(|v| v < Decimal::ZERO)
+        || req.annual_price.is_some_and(|v| v < Decimal::ZERO)
+    {
+        return Err(AppError::validation(
+            "monthly_price",
+            "Harga paket tidak boleh bernilai negatif",
+        ));
+    }
+    let clean_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ammonia::clean);
+    let row: PlanRow = with_superadmin_tx(&state.pg, user.user_id, move |mut tx| async move {
+        let r: Option<PlanRow> = sqlx::query_as(
+            "UPDATE subscription_plans SET \
+                name = COALESCE($2, name), \
+                max_outlets = COALESCE($3, max_outlets), \
+                max_users = COALESCE($4, max_users), \
+                max_monthly_transactions = COALESCE($5, max_monthly_transactions), \
+                monthly_price = COALESCE($6, monthly_price), \
+                annual_price = COALESCE($7, annual_price), \
+                is_active = COALESCE($8, is_active), \
+                updated_at = NOW() \
+             WHERE id = $1 AND deleted_at IS NULL \
+             RETURNING id, code, name, max_outlets, max_users, max_monthly_transactions, monthly_price, annual_price, is_active",
+        )
+        .bind(plan_id)
+        .bind(&clean_name)
+        .bind(req.max_outlets)
+        .bind(req.max_users)
+        .bind(req.max_monthly_transactions)
+        .bind(req.monthly_price)
+        .bind(req.annual_price)
+        .bind(req.is_active)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_billing_db_err)?;
+        let row = r.ok_or_else(|| AppError::NotFound("Paket langganan tidak ditemukan".to_owned()))?;
+        Ok((row, tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(map_plan(row), "Paket langganan diperbarui")))
 }
 
 pub async fn list_tenants(

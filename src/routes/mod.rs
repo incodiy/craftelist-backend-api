@@ -16,6 +16,7 @@ pub mod finance_routes;
 pub mod health;
 pub mod hr_full_routes;
 pub mod hr_kiosk_routes;
+pub mod hr_mutation_routes;
 pub mod hr_routes;
 pub mod import_routes;
 pub mod inventory_item_routes;

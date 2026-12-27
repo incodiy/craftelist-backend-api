@@ -136,10 +136,23 @@ use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
 use crate::services::recipe_hpp_types::{
     ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
+use crate::services::gl_update_service::{
+    AccountLedgerLineDto, GatewaySettlementDetailDto, GatewaySettlementItemDto,
+    UpdateAccountRequest, UpdateReceivableRequest, UpdateRecurringExpenseRequest,
+};
+use crate::services::hr_org_mutation_service::{
+    UpdateDepartmentRequest, UpdateJobPositionRequest, UpdatePublicHolidayRequest,
+    UpdateWorkShiftTemplateRequest,
+};
+use crate::services::hr_policy_mutation_service::{
+    UpdateLeaveTypeRequest, UpdateTaxTerBracketRequest,
+};
 use crate::services::report_hub_service::{
-    CreateReportScheduleRequest, HrReportDto, HrReportRowDto, InventoryExpiringLotDto,
-    InventoryReportDto, ReportScheduleDto, SalesChannelBreakdownDto, SalesReportDto,
-    SalesReportPointDto, SalesTopSkuDto,
+    HrReportDto, HrReportRowDto, InventoryExpiringLotDto, InventoryReportDto,
+    SalesChannelBreakdownDto, SalesReportDto, SalesReportPointDto, SalesTopSkuDto,
+};
+use crate::services::report_schedule_service::{
+    CreateReportScheduleRequest, ReportScheduleDto, UpdateReportScheduleRequest,
 };
 use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
@@ -427,7 +440,20 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         HrReportRowDto,
         HrReportDto,
         ReportScheduleDto,
-        CreateReportScheduleRequest
+        CreateReportScheduleRequest,
+        UpdateReportScheduleRequest,
+        UpdateAccountRequest,
+        UpdateRecurringExpenseRequest,
+        UpdateReceivableRequest,
+        AccountLedgerLineDto,
+        GatewaySettlementItemDto,
+        GatewaySettlementDetailDto,
+        UpdateDepartmentRequest,
+        UpdateJobPositionRequest,
+        UpdateWorkShiftTemplateRequest,
+        UpdatePublicHolidayRequest,
+        UpdateLeaveTypeRequest,
+        UpdateTaxTerBracketRequest
     ))
 )]
 pub struct ApiDoc;

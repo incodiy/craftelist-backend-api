@@ -1,14 +1,12 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::services::recipe_hpp_types::map_db_err;
-use crate::services::report_export_service::{validate_export_format, validate_report_type};
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SalesReportPointDto {
@@ -63,6 +61,7 @@ pub struct SalesReportDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct InventoryExpiringLotDto {
+    pub lot_id: Uuid,
     pub lot_code: String,
     pub item_name: String,
     pub outlet_code: String,
@@ -88,6 +87,7 @@ pub struct InventoryReportDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct HrReportRowDto {
+    pub employee_id: Uuid,
     pub employee_code: String,
     pub full_name: String,
     pub outlet_label: String,
@@ -110,31 +110,6 @@ pub struct HrReportDto {
     pub latest_payroll_net: Option<Decimal>,
     pub payroll_included: bool,
     pub rows: Vec<HrReportRowDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ReportScheduleDto {
-    pub id: Uuid,
-    pub report_type: String,
-    pub export_format: String,
-    pub cadence: String,
-    pub channel: String,
-    pub recipient_target: String,
-    pub filter_params: Value,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub next_run_at: Option<DateTime<Utc>>,
-    pub is_active: bool,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct CreateReportScheduleRequest {
-    pub report_type: String,
-    pub export_format: String,
-    pub cadence: String,
-    pub channel: String,
-    pub recipient_target: String,
-    pub filter_params: Option<Value>,
 }
 
 /// Idempotently refreshes `daily_metric_rollups` directly from live transactional tables.
@@ -297,9 +272,9 @@ pub async fn get_inventory_report_in_tx(
     )
     .bind(tenant_id).bind(outlet_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
-    type LotAttRow = (String, String, String, Option<NaiveDate>, Decimal, Decimal, String);
+    type LotAttRow = (Uuid, String, String, String, Option<NaiveDate>, Decimal, Decimal, String);
     let lots: Vec<LotAttRow> = sqlx::query_as(
-        "SELECT l.lot_code, ii.name, o.code, l.expiry_date, l.qty_remaining, l.remaining_value, \
+        "SELECT l.id, l.lot_code, ii.name, o.code, l.expiry_date, l.qty_remaining, l.remaining_value, \
                 CASE WHEN l.expiry_date IS NOT NULL AND l.expiry_date < CURRENT_DATE THEN 'EXPIRED' \
                      WHEN l.expiry_date IS NOT NULL AND l.expiry_date <= CURRENT_DATE + 7 THEN 'EXPIRING_SOON' \
                      ELSE 'HEALTHY' END \
@@ -319,8 +294,8 @@ pub async fn get_inventory_report_in_tx(
         expired_pending_count: expired_cnt,
         waste_writeoff_total: waste_total,
         lots_attention: lots.into_iter().map(|r| InventoryExpiringLotDto {
-            lot_code: r.0, item_name: r.1, outlet_code: r.2, expiry_date: r.3,
-            qty_remaining: r.4, remaining_value: r.5, status_tag: r.6,
+            lot_id: r.0, lot_code: r.1, item_name: r.2, outlet_code: r.3, expiry_date: r.4,
+            qty_remaining: r.5, remaining_value: r.6, status_tag: r.7,
         }).collect(),
     })
 }
@@ -339,9 +314,9 @@ pub async fn get_hr_report_in_tx(
     )
     .bind(tenant_id).bind(outlet_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
-    type HrSummaryRow = (String, String, Option<String>, i64, i64, i64, i64);
+    type HrSummaryRow = (Uuid, String, String, Option<String>, i64, i64, i64, i64);
     let rows_raw: Vec<HrSummaryRow> = sqlx::query_as(
-        "SELECT e.employee_code, e.full_name, o.code, \
+        "SELECT e.id, e.employee_code, e.full_name, o.code, \
                 COUNT(al.id) FILTER (WHERE al.clock_in_at IS NOT NULL), \
                 COUNT(al.id) FILTER (WHERE al.late_minutes > 0), \
                 COALESCE((SELECT ROUND(SUM(ot.hours) * 60)::bigint FROM overtime_requests ot \
@@ -373,8 +348,8 @@ pub async fn get_hr_report_in_tx(
         None
     };
 
-    let total_attendance_logs: i64 = rows_raw.iter().map(|r| r.3).sum();
-    let total_overtime_minutes: i64 = rows_raw.iter().map(|r| r.5).sum();
+    let total_attendance_logs: i64 = rows_raw.iter().map(|r| r.4).sum();
+    let total_overtime_minutes: i64 = rows_raw.iter().map(|r| r.6).sum();
 
     Ok(HrReportDto {
         date_from,
@@ -386,68 +361,8 @@ pub async fn get_hr_report_in_tx(
         latest_payroll_net,
         payroll_included: include_payroll,
         rows: rows_raw.into_iter().map(|r| HrReportRowDto {
-            employee_code: r.0, full_name: r.1, outlet_label: r.2.unwrap_or_else(|| "Alokasi HQ".to_owned()),
-            present_days: r.3, late_days: r.4, overtime_minutes: r.5, missing_clockouts: r.6,
+            employee_id: r.0, employee_code: r.1, full_name: r.2, outlet_label: r.3.unwrap_or_else(|| "Alokasi HQ".to_owned()),
+            present_days: r.4, late_days: r.5, overtime_minutes: r.6, missing_clockouts: r.7,
         }).collect(),
     })
-}
-
-pub async fn list_report_schedules_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-) -> AppResult<Vec<ReportScheduleDto>> {
-    type ScheduleDbRow = (Uuid, String, String, String, String, String, Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>, bool, DateTime<Utc>);
-    let rows: Vec<ScheduleDbRow> = sqlx::query_as(
-        "SELECT id, report_type, export_format::text, cadence::text, channel::text, recipient_target, \
-                filter_params_json, last_run_at, next_run_at, is_active, created_at \
-         FROM report_schedules WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 50",
-    )
-    .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_db_err)?;
-    Ok(rows.into_iter().map(|r| ReportScheduleDto {
-        id: r.0, report_type: r.1, export_format: r.2, cadence: r.3, channel: r.4,
-        recipient_target: r.5, filter_params: r.6, last_run_at: r.7, next_run_at: r.8,
-        is_active: r.9, created_at: r.10,
-    }).collect())
-}
-
-pub async fn create_report_schedule_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    actor_user_id: Uuid,
-    req: &CreateReportScheduleRequest,
-) -> AppResult<Uuid> {
-    let rt = validate_report_type(&req.report_type)?;
-    let fmt = validate_export_format(&req.export_format)?;
-    let cadence = match req.cadence.trim().to_ascii_uppercase().as_str() {
-        "DAILY" => "DAILY",
-        "WEEKLY" => "WEEKLY",
-        "MONTHLY" => "MONTHLY",
-        _ => return Err(AppError::validation("cadence", "Frekuensi harus DAILY, WEEKLY, atau MONTHLY")),
-    };
-    let channel = match req.channel.trim().to_ascii_uppercase().as_str() {
-        "EMAIL" => "EMAIL",
-        "WHATSAPP" => "WHATSAPP",
-        _ => return Err(AppError::validation("channel", "Kanal harus EMAIL atau WHATSAPP")),
-    };
-    let target = req.recipient_target.trim();
-    if target.len() < 4 || target.len() > 250 {
-        return Err(AppError::validation("recipient_target", "Tujuan email/WhatsApp tidak valid"));
-    }
-    let id = Uuid::now_v7();
-    let filter = req.filter_params.clone().unwrap_or_else(|| serde_json::json!({}));
-    let next_run = match cadence {
-        "DAILY" => Utc::now() + chrono::Duration::days(1),
-        "MONTHLY" => Utc::now() + chrono::Duration::days(30),
-        _ => Utc::now() + chrono::Duration::days(7),
-    };
-    sqlx::query(
-        "INSERT INTO report_schedules \
-            (id, tenant_id, created_by_user_id, report_type, export_format, cadence, channel, \
-             recipient_target, filter_params_json, next_run_at, is_active) \
-         VALUES ($1,$2,$3,$4,$5::export_file_format,$6::report_schedule_cadence,$7::report_schedule_channel,$8,$9,$10,TRUE)",
-    )
-    .bind(id).bind(tenant_id).bind(actor_user_id).bind(rt).bind(fmt)
-    .bind(cadence).bind(channel).bind(target).bind(filter).bind(next_run)
-    .execute(&mut **tx).await.map_err(map_db_err)?;
-    Ok(id)
 }

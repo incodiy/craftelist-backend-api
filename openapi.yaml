@@ -244,6 +244,23 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SubscriptionPlanEnvelope' }
+  /admin/plans/{plan_id}:
+    patch:
+      tags: [Superadmin & Billing]
+      summary: Memperbarui paket langganan SaaS (anti-silent-reset)
+      operationId: adminUpdatePlan
+      parameters: [{ name: plan_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSubscriptionPlanRequest' }
+      responses:
+        '200':
+          description: Paket diperbarui
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriptionPlanEnvelope' }
   /admin/tenants:
     get:
       tags: [Superadmin & Billing]
@@ -319,6 +336,15 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DepartmentEnvelope' }
   /hr/departments/{id}:
+    patch:
+      tags: [HR]
+      summary: Update department
+      operationId: updateHrDepartment
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateDepartmentRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
     delete:
       tags: [HR]
       summary: Soft-delete department
@@ -351,6 +377,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/JobPositionEnvelope' }
+  /hr/positions/{id}:
+    patch:
+      tags: [HR]
+      summary: Update job position
+      operationId: updateHrPosition
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateJobPositionRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+    delete:
+      tags: [HR]
+      summary: Soft-delete job position (409 if used by active employee)
+      operationId: deleteHrPosition
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/shifts:
     get:
       tags: [HR]
@@ -377,6 +419,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WorkShiftTemplateEnvelope' }
+  /hr/shifts/{id}:
+    patch:
+      tags: [HR]
+      summary: Update work shift template
+      operationId: updateHrShift
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateWorkShiftTemplateRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+    delete:
+      tags: [HR]
+      summary: Soft-delete work shift template (409 if used in future schedule)
+      operationId: deleteHrShift
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/holidays:
     get:
       tags: [HR]
@@ -405,6 +463,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicHolidayEnvelope' }
+  /hr/holidays/{id}:
+    patch:
+      tags: [HR]
+      summary: Update tenant custom holiday (403 for national holiday)
+      operationId: updateHrHoliday
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePublicHolidayRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+    delete:
+      tags: [HR]
+      summary: Delete tenant custom holiday (403 for national holiday)
+      operationId: deleteHrHoliday
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/employees:
     get:
       tags: [HR]
@@ -542,6 +616,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/schedules/{id}:
+    delete:
+      tags: [HR]
+      summary: Delete schedule entry (409 if attendance log exists)
+      operationId: deleteHrSchedule
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/attendance:
     get:
       tags: [HR]
@@ -572,6 +653,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /hr/attendance/{id}/selfie-url:
+    get:
+      tags: [HR]
+      summary: Get signed private URL (<= 5 min) for attendance selfie
+      operationId: getHrAttendanceSelfieUrl
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Signed URL
+          content: { application/json: { schema: { $ref: '#/components/schemas/SignedDownloadUrlEnvelope' } } }
   /hr/kiosk/schedule:
     get:
       tags: [HR Kiosk]
@@ -650,6 +741,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LeaveTypeEnvelope' }
+  /hr/leave-types/{id}:
+    patch:
+      tags: [HR Full]
+      summary: Update leave type
+      operationId: updateHrLeaveType
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateLeaveTypeRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+    delete:
+      tags: [HR Full]
+      summary: Soft-delete leave type (409 if used)
+      operationId: deleteHrLeaveType
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/leave-requests:
     get:
       tags: [HR Full]
@@ -826,6 +933,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaxTerBracketEnvelope' }
+  /hr/tax-ter-brackets/{id}:
+    patch:
+      tags: [HR Full]
+      summary: Close effective_to on tenant custom TER bracket (403 on national rows)
+      operationId: updateHrTaxTerBracket
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateTaxTerBracketRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /hr/payroll-runs:
     get:
       tags: [HR Full]
@@ -949,6 +1066,29 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ChartOfAccountEnvelope' }
+  /finance/gl/coa/{id}:
+    patch:
+      tags: [Finance GL]
+      summary: Update CoA account name, parent, or active flag
+      operationId: updateFinanceGlAccount
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateAccountRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/gl/accounts/{id}/ledger:
+    get:
+      tags: [Finance GL]
+      summary: Drill-down posted journal lines for a single CoA account
+      operationId: getFinanceGlAccountLedger
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: Account ledger lines
+          content: { application/json: { schema: { $ref: '#/components/schemas/AccountLedgerListEnvelope' } } }
   /finance/gl/mappings:
     get:
       tags: [Finance GL]
@@ -1116,6 +1256,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/recurring-expenses/{id}:
+    patch:
+      tags: [Finance GL]
+      summary: Update recurring expense
+      operationId: updateFinanceGlRecurringExpense
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateRecurringExpenseRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+    delete:
+      tags: [Finance GL]
+      summary: Soft-delete recurring expense
+      operationId: deleteFinanceGlRecurringExpense
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /finance/gl/receivables:
     get:
       tags: [Finance GL]
@@ -1142,6 +1298,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/receivables/{id}:
+    patch:
+      tags: [Finance GL]
+      summary: Update receivable due date or notes (409 when PAID/WRITTEN_OFF)
+      operationId: updateFinanceGlReceivable
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateReceivableRequest' } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /finance/gl/receivables/{id}/pay:
     post:
       tags: [Finance GL]
@@ -1180,6 +1346,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/reconciliation/settlements/{id}:
+    get:
+      tags: [Finance Reconciliation]
+      summary: Get gateway settlement detail with clearing line items
+      operationId: getFinanceGatewaySettlementDetail
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Settlement detail
+          content: { application/json: { schema: { $ref: '#/components/schemas/GatewaySettlementDetailEnvelope' } } }
   /platform/feature-modules:
     get:
       tags: [Platform Entitlements]
@@ -3595,6 +3771,16 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { type: object } } } }
   /reports/schedules/{id}:
+    patch:
+      tags: [Reporting Hub]
+      summary: Perbarui jadwal laporan aman (termasuk pause/resume is_active)
+      operationId: updateReportSchedule
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateReportScheduleRequest' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
     delete:
       tags: [Reporting Hub]
       summary: Hapus jadwal laporan aman
@@ -3781,7 +3967,17 @@ components:
     SubscriptionPlanDto:
       allOf:
         - $ref: '#/components/schemas/CreateSubscriptionPlanRequest'
-        - { type: object, required: [id, is_active], properties: { id: { type: string, format: uuid }, is_active: { type: boolean } } }
+        - { type: object, required: [id, max_monthly_transactions, is_active], properties: { id: { type: string, format: uuid }, max_monthly_transactions: { type: integer }, is_active: { type: boolean } } }
+    UpdateSubscriptionPlanRequest:
+      type: object
+      properties:
+        name: { type: string }
+        max_outlets: { type: integer, minimum: 0 }
+        max_users: { type: integer, minimum: 0 }
+        max_monthly_transactions: { type: integer, minimum: 0 }
+        monthly_price: { $ref: '#/components/schemas/DecimalString' }
+        annual_price: { $ref: '#/components/schemas/DecimalString' }
+        is_active: { type: boolean }
     SubscriptionPlanEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/SubscriptionPlanDto' } } }
     SubscriptionPlanListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SubscriptionPlanDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     TenantAdminSummaryDto:
@@ -7037,8 +7233,9 @@ components:
         daily_rollups: { type: array, items: { $ref: '#/components/schemas/SalesReportPointDto' } }
     InventoryExpiringLotDto:
       type: object
-      required: [lot_code, item_name, outlet_code, qty_remaining, remaining_value, status_tag]
+      required: [lot_id, lot_code, item_name, outlet_code, qty_remaining, remaining_value, status_tag]
       properties:
+        lot_id: { type: string, format: uuid }
         lot_code: { type: string }
         item_name: { type: string }
         outlet_code: { type: string }
@@ -7058,8 +7255,9 @@ components:
         lots_attention: { type: array, items: { $ref: '#/components/schemas/InventoryExpiringLotDto' } }
     HrReportRowDto:
       type: object
-      required: [employee_code, full_name, outlet_label, present_days, late_days, overtime_minutes, missing_clockouts]
+      required: [employee_id, employee_code, full_name, outlet_label, present_days, late_days, overtime_minutes, missing_clockouts]
       properties:
+        employee_id: { type: string, format: uuid }
         employee_code: { type: string }
         full_name: { type: string }
         outlet_label: { type: string }
@@ -7105,3 +7303,130 @@ components:
         channel: { type: string }
         recipient_target: { type: string }
         filter_params: { type: object }
+    UpdateReportScheduleRequest:
+      type: object
+      properties:
+        report_type: { type: string }
+        export_format: { type: string }
+        cadence: { type: string }
+        channel: { type: string }
+        recipient_target: { type: string }
+        is_active: { type: boolean }
+    UpdateAccountRequest:
+      type: object
+      properties:
+        name: { type: string }
+        parent_id: { type: [string, 'null'], format: uuid }
+        clear_parent: { type: boolean }
+        is_active: { type: boolean }
+    UpdateRecurringExpenseRequest:
+      type: object
+      properties:
+        outlet_id: { type: [string, 'null'], format: uuid }
+        clear_outlet: { type: boolean }
+        expense_category_id: { type: string, format: uuid }
+        name: { type: string }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        cadence: { type: string, enum: [MONTHLY, QUARTERLY, YEARLY] }
+        next_run_date: { type: string, format: date }
+        is_active: { type: boolean }
+    UpdateReceivableRequest:
+      type: object
+      properties:
+        due_date: { type: string, format: date }
+        notes: { type: [string, 'null'] }
+        clear_notes: { type: boolean }
+    AccountLedgerLineDto:
+      type: object
+      required: [line_id, journal_entry_id, entry_no, entry_date, entry_source, status, description, debit, credit]
+      properties:
+        line_id: { type: string, format: uuid }
+        journal_entry_id: { type: string, format: uuid }
+        entry_no: { type: string }
+        entry_date: { type: string, format: date }
+        entry_source: { type: string }
+        status: { type: string }
+        description: { type: string }
+        debit: { $ref: '#/components/schemas/DecimalString' }
+        credit: { $ref: '#/components/schemas/DecimalString' }
+        memo: { type: [string, 'null'] }
+    AccountLedgerListEnvelope:
+      type: object
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/AccountLedgerLineDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    GatewaySettlementItemDto:
+      type: object
+      required: [id, item_kind, gross_amount, fee_amount, ppn_fee_amount]
+      properties:
+        id: { type: string, format: uuid }
+        order_payment_id: { type: [string, 'null'], format: uuid }
+        item_kind: { type: string }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        ppn_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        memo: { type: [string, 'null'] }
+    GatewaySettlementDetailDto:
+      type: object
+      required: [id, provider, payout_date, bank_reference, gross_amount, total_mdr_fee, total_ppn_fee, variance_amount, net_received, created_at, items]
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string }
+        payout_date: { type: string, format: date }
+        bank_reference: { type: string }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        total_mdr_fee: { $ref: '#/components/schemas/DecimalString' }
+        total_ppn_fee: { $ref: '#/components/schemas/DecimalString' }
+        variance_amount: { $ref: '#/components/schemas/DecimalString' }
+        net_received: { $ref: '#/components/schemas/DecimalString' }
+        journal_entry_id: { type: [string, 'null'], format: uuid }
+        created_at: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/GatewaySettlementItemDto' } }
+    GatewaySettlementDetailEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/GatewaySettlementDetailDto' }
+    UpdateDepartmentRequest:
+      type: object
+      properties:
+        name: { type: string }
+        is_active: { type: boolean }
+    UpdateJobPositionRequest:
+      type: object
+      properties:
+        department_id: { type: string, format: uuid }
+        name: { type: string }
+        is_active: { type: boolean }
+    UpdateWorkShiftTemplateRequest:
+      type: object
+      properties:
+        name: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        crosses_midnight: { type: boolean }
+        grace_minutes_late: { type: integer, minimum: 0 }
+        break_minutes: { type: integer, minimum: 0 }
+        is_active: { type: boolean }
+    UpdatePublicHolidayRequest:
+      type: object
+      properties:
+        holiday_date: { type: string, format: date }
+        name: { type: string }
+    UpdateLeaveTypeRequest:
+      type: object
+      properties:
+        name: { type: string }
+        is_paid: { type: boolean }
+        annual_quota_days: { type: integer, minimum: 0 }
+        is_active: { type: boolean }
+    UpdateTaxTerBracketRequest:
+      type: object
+      properties:
+        effective_to: { type: [string, 'null'], format: date }
+        clear_effective_to: { type: boolean }

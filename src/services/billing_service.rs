@@ -18,6 +18,7 @@ pub struct SubscriptionPlanDto {
     pub name: String,
     pub max_outlets: i32,
     pub max_users: i32,
+    pub max_monthly_transactions: i32,
     pub monthly_price: String,
     pub annual_price: String,
     pub is_active: bool,

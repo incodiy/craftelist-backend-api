@@ -21,7 +21,7 @@ use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
     admin_routes, auth, billing_routes, catalog_links_routes, catalog_routes,
-    catalog_variant_routes, entitlement_routes, export_routes, finance_gl_routes, finance_routes, health, hr_full_routes, hr_kiosk_routes, hr_routes, import_routes,
+    catalog_variant_routes, entitlement_routes, export_routes, finance_gl_routes, finance_routes, health, hr_full_routes, hr_kiosk_routes, hr_mutation_routes, hr_routes, import_routes,
     inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_payment_routes, master_routes, media, media_ingest_routes,
     media_library_routes,
@@ -273,6 +273,10 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             "/api/v1/admin/plans",
             get(admin_routes::list_plans).post(admin_routes::create_plan),
         )
+        .route(
+            "/api/v1/admin/plans/{plan_id}",
+            patch(admin_routes::update_plan),
+        )
         .route("/api/v1/admin/tenants", get(admin_routes::list_tenants))
         .route(
             "/api/v1/admin/tenants/{tenant_id}/subscription-override",
@@ -471,6 +475,7 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .merge(entitlement_routes::router())
         .merge(hr_routes::router())
         .merge(hr_full_routes::router())
+        .merge(hr_mutation_routes::router())
         .merge(hr_kiosk_routes::router())
         .merge(finance_gl_routes::router())
         .merge(report_hub_routes::router())

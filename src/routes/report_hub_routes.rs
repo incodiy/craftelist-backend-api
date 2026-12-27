@@ -17,10 +17,12 @@ use crate::services::entitlement_service::assert_module_access;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::services::report_export_service::{guard_report_rbac, validate_date_range_for_tier};
 use crate::services::report_hub_service::{
-    create_report_schedule_in_tx, get_hr_report_in_tx, get_inventory_report_in_tx,
-    get_sales_report_in_tx, list_report_schedules_in_tx, refresh_daily_metric_rollups_in_tx,
-    CreateReportScheduleRequest, HrReportDto, InventoryReportDto, ReportScheduleDto,
-    SalesReportDto,
+    get_hr_report_in_tx, get_inventory_report_in_tx, get_sales_report_in_tx,
+    refresh_daily_metric_rollups_in_tx, HrReportDto, InventoryReportDto, SalesReportDto,
+};
+use crate::services::report_schedule_service::{
+    create_report_schedule_in_tx, list_report_schedules_in_tx, update_report_schedule_in_tx,
+    CreateReportScheduleRequest, ReportScheduleDto, UpdateReportScheduleRequest,
 };
 use crate::AppState;
 
@@ -31,7 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/reports/hr", get(get_hr_report))
         .route("/api/v1/reports/rollups/refresh", post(refresh_rollups))
         .route("/api/v1/reports/schedules", get(list_schedules).post(create_schedule))
-        .route("/api/v1/reports/schedules/{id}", delete(delete_schedule))
+        .route("/api/v1/reports/schedules/{id}", delete(delete_schedule).patch(update_schedule))
         .route("/api/v1/exports/{job_id}/signed-url", get(get_export_signed_url))
 }
 
@@ -138,6 +140,21 @@ pub async fn create_schedule(
         Ok((create_report_schedule_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, &req).await?, tx))
     }).await?;
     Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(serde_json::json!({ "id": id }), "Jadwal laporan tautan aman disimpan"))))
+}
+
+pub async fn update_schedule(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateReportScheduleRequest>,
+) -> AppResult<Json<ApiEnvelope<()>>> {
+    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_FINANCE_ADMIN])?;
+    let _ = check_reporting(&state, &ctx, ModuleTier::Full, true).await?;
+    with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+        update_report_schedule_in_tx(&mut tx, ctx.tenant_id, id, &req).await?;
+        Ok(((), tx))
+    }).await?;
+    Ok(Json(ApiEnvelope::ok((), "Jadwal laporan diperbarui")))
 }
 
 pub async fn delete_schedule(
