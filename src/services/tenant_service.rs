@@ -15,6 +15,14 @@ pub const ALLOWED_TIMEZONES: &[&str] = &[
     "UTC",
 ];
 
+pub const ALLOWED_DISPLAY_FONTS: &[&str] = &[
+    "PLUS_JAKARTA",
+    "PLAYFAIR",
+    "FRAUNCES",
+    "LORA",
+    "DM_SERIF",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TenantProfileDto {
     pub id: Uuid,
@@ -28,6 +36,14 @@ pub struct TenantProfileDto {
     pub white_label_enabled: bool,
     pub logo_asset_id: Option<Uuid>,
     pub logo_public_url: Option<String>,
+    pub hero_banner_asset_id: Option<Uuid>,
+    pub hero_banner_public_url: Option<String>,
+    pub tagline: Option<String>,
+    pub story_html: Option<String>,
+    pub brand_primary_color: Option<String>,
+    pub display_font_key: Option<String>,
+    pub whatsapp_number: Option<String>,
+    pub instagram_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -42,6 +58,15 @@ pub struct UpdateTenantProfileRequest {
     pub logo_asset_id: Option<Uuid>,
     #[serde(default)]
     pub clear_logo: Option<bool>,
+    pub hero_banner_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_hero_banner: Option<bool>,
+    pub tagline: Option<String>,
+    pub story_html: Option<String>,
+    pub brand_primary_color: Option<String>,
+    pub display_font_key: Option<String>,
+    pub whatsapp_number: Option<String>,
+    pub instagram_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -136,4 +161,66 @@ pub fn validate_timezone_iana(raw: &str) -> AppResult<String> {
         ));
     }
     Ok(trimmed.to_owned())
+}
+
+pub fn validate_brand_color(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    let ok = trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if !ok {
+        return Err(AppError::validation(
+            "brand_primary_color",
+            "Warna brand wajib format hex #RRGGBB (contoh: #9A4B26)",
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub fn validate_display_font_key(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    if !ALLOWED_DISPLAY_FONTS.contains(&trimmed.as_str()) {
+        return Err(AppError::validation(
+            "display_font_key",
+            format!(
+                "Font tampilan tidak valid. Pilih salah satu dari: {}",
+                ALLOWED_DISPLAY_FONTS.join(", ")
+            ),
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub fn validate_whatsapp_number(raw: &str) -> AppResult<String> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if digits.len() < 8 || digits.len() > 16 {
+        return Err(AppError::validation(
+            "whatsapp_number",
+            "Nomor WhatsApp wajib 8–16 digit angka (contoh: 6281234567890)",
+        ));
+    }
+    if let Some(rest) = digits.strip_prefix('0') {
+        Ok(format!("62{rest}"))
+    } else {
+        Ok(digits)
+    }
+}
+
+pub fn validate_instagram_handle(raw: &str) -> AppResult<String> {
+    let clean = raw.trim().trim_start_matches('@');
+    if clean.len() > 64
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    {
+        return Err(AppError::validation(
+            "instagram_handle",
+            "Username Instagram hanya boleh huruf, angka, titik, dan garis bawah (maks. 64 karakter)",
+        ));
+    }
+    Ok(clean.to_owned())
 }

@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -17,6 +18,9 @@ pub struct PublicOutletDto {
     pub latitude: Option<String>,
     pub longitude: Option<String>,
     pub is_open: bool,
+    pub availability_status: String,
+    pub operating_hours_json: Option<JsonValue>,
+    pub whatsapp_number: Option<String>,
     pub daily_po_quota: i32,
     pub po_cutoff_time: Option<NaiveTime>,
     pub po_reservation_ttl_minutes: i32,
@@ -53,6 +57,13 @@ pub struct PublicStorefrontDto {
     pub tax_rate_pct: String,
     pub service_charge_pct: String,
     pub logo_public_url: Option<String>,
+    pub hero_banner_public_url: Option<String>,
+    pub tagline: Option<String>,
+    pub story_html: Option<String>,
+    pub brand_primary_color: Option<String>,
+    pub display_font_key: Option<String>,
+    pub whatsapp_number: Option<String>,
+    pub instagram_handle: Option<String>,
     pub outlets: Vec<PublicOutletDto>,
     pub payment_methods: Vec<PublicPaymentMethodDto>,
     pub delivery_zones: Vec<PublicDeliveryZoneDto>,
@@ -91,6 +102,8 @@ pub struct PublicVariantDto {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PublicProductDto {
     pub id: Uuid,
+    pub category_id: Option<Uuid>,
+    pub category_name: Option<String>,
     pub name: String,
     pub slug: String,
     pub description: Option<String>,
@@ -98,6 +111,7 @@ pub struct PublicProductDto {
     pub gallery_images: Vec<String>,
     pub is_preorder_enabled: bool,
     pub is_ready_stock_enabled: bool,
+    pub is_best_seller: bool,
     pub remaining_po_quota: Option<i32>,
     pub modifier_groups: Vec<PublicModifierGroupDto>,
     pub variants: Vec<PublicVariantDto>,
@@ -109,6 +123,25 @@ pub struct PublicProductsQuery {
     pub per_page: Option<u32>,
     pub outlet_id: Option<Uuid>,
     pub pickup_date: Option<NaiveDate>,
+    pub category_id: Option<Uuid>,
+    pub fulfillment: Option<String>,
+    pub search: Option<String>,
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PoSlotsQuery {
+    pub outlet_id: Uuid,
+    pub days: Option<u32>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PoSlotDayDto {
+    pub date: NaiveDate,
+    pub quota_limit: i32,
+    pub quota_remaining: i32,
+    pub status: String,
+    pub cutoff_time: Option<NaiveTime>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +166,8 @@ pub struct CreatePublicOrderRequest {
     pub customer_name: String,
     pub customer_phone: String,
     pub promo_code: Option<String>,
+    #[serde(default)]
+    pub privacy_consent_accepted: Option<bool>,
     pub items: Vec<OrderItemInput>,
 }
 

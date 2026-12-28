@@ -16,44 +16,66 @@ use crate::services::outlet_types::{
 };
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::services::tenant_service::{
-    validate_business_name, validate_tax_rate, validate_timezone_iana, TenantProfileDto,
-    UpdateTenantProfileRequest,
+    validate_brand_color, validate_business_name, validate_display_font_key,
+    validate_instagram_handle, validate_tax_rate, validate_timezone_iana, validate_whatsapp_number,
+    TenantProfileDto, UpdateTenantProfileRequest,
 };
 use crate::AppState;
 
-type TenantRow = (
-    Uuid,
-    String,
-    String,
-    String,
-    bool,
-    Decimal,
-    Decimal,
-    String,
-    bool,
-    Option<Uuid>,
-    Option<String>,
-);
+#[derive(Debug, sqlx::FromRow)]
+struct TenantRow {
+    id: Uuid,
+    slug: String,
+    business_name: String,
+    timezone: String,
+    tax_enabled: bool,
+    tax_rate_pct: Decimal,
+    service_charge_pct: Decimal,
+    status: String,
+    white_label_enabled: bool,
+    logo_asset_id: Option<Uuid>,
+    logo_public_url: Option<String>,
+    hero_banner_asset_id: Option<Uuid>,
+    hero_banner_public_url: Option<String>,
+    tagline: Option<String>,
+    story_html: Option<String>,
+    brand_primary_color: Option<String>,
+    display_font_key: Option<String>,
+    whatsapp_number: Option<String>,
+    instagram_handle: Option<String>,
+}
 
 const TENANT_SEL: &str = "SELECT t.id, t.slug, t.business_name, t.timezone, t.tax_enabled, \
-    t.tax_rate_pct, t.service_charge_pct, t.status::text, t.white_label_enabled, \
-    t.logo_asset_id, m.public_url \
+    t.tax_rate_pct, t.service_charge_pct, t.status::text AS status, t.white_label_enabled, \
+    t.logo_asset_id, m.public_url AS logo_public_url, \
+    t.hero_banner_asset_id, b.public_url AS hero_banner_public_url, \
+    t.tagline, t.story_html, t.brand_primary_color, t.display_font_key, \
+    t.whatsapp_number, t.instagram_handle \
     FROM tenants t \
-    LEFT JOIN public_media_assets m ON m.id = t.logo_asset_id AND m.tenant_id = t.id";
+    LEFT JOIN public_media_assets m ON m.id = t.logo_asset_id AND m.tenant_id = t.id \
+    LEFT JOIN public_media_assets b ON b.id = t.hero_banner_asset_id AND b.tenant_id = t.id";
 
 fn map_tenant(r: TenantRow) -> TenantProfileDto {
     TenantProfileDto {
-        id: r.0,
-        slug: r.1,
-        business_name: r.2,
-        timezone: r.3,
-        tax_enabled: r.4,
-        tax_rate_pct: r.5.to_string(),
-        service_charge_pct: r.6.to_string(),
-        status: r.7,
-        white_label_enabled: r.8,
-        logo_asset_id: r.9,
-        logo_public_url: r.10,
+        id: r.id,
+        slug: r.slug,
+        business_name: r.business_name,
+        timezone: r.timezone,
+        tax_enabled: r.tax_enabled,
+        tax_rate_pct: r.tax_rate_pct.to_string(),
+        service_charge_pct: r.service_charge_pct.to_string(),
+        status: r.status,
+        white_label_enabled: r.white_label_enabled,
+        logo_asset_id: r.logo_asset_id,
+        logo_public_url: r.logo_public_url,
+        hero_banner_asset_id: r.hero_banner_asset_id,
+        hero_banner_public_url: r.hero_banner_public_url,
+        tagline: r.tagline,
+        story_html: r.story_html,
+        brand_primary_color: r.brand_primary_color,
+        display_font_key: r.display_font_key,
+        whatsapp_number: r.whatsapp_number,
+        instagram_handle: r.instagram_handle,
     }
 }
 
@@ -102,6 +124,44 @@ pub async fn update_profile(
     }
     let clear_logo = req.clear_logo.unwrap_or(false);
     let logo_asset_id = req.logo_asset_id;
+    let clear_banner = req.clear_hero_banner.unwrap_or(false);
+    let hero_banner_asset_id = req.hero_banner_asset_id;
+    let tagline = req.tagline.as_deref().map(|s| {
+        let stripped = ammonia::Builder::empty().clean(s.trim()).to_string();
+        stripped
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .chars()
+            .take(180)
+            .collect::<String>()
+    });
+    let story_html = req
+        .story_html
+        .as_deref()
+        .map(|s| ammonia::clean(s.trim()));
+    let brand_primary_color = match req.brand_primary_color.as_deref() {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(validate_brand_color(raw)?),
+        None => None,
+    };
+    let display_font_key = match req.display_font_key.as_deref() {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(validate_display_font_key(raw)?),
+        None => None,
+    };
+    let whatsapp_number = match req.whatsapp_number.as_deref() {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(validate_whatsapp_number(raw)?),
+        None => None,
+    };
+    let instagram_handle = match req.instagram_handle.as_deref() {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(validate_instagram_handle(raw)?),
+        None => None,
+    };
     let tenant_id = ctx.tenant_id;
     let user_id = ctx.user.user_id;
 
@@ -127,6 +187,23 @@ pub async fn update_profile(
                     ));
                 }
             }
+            if let Some(bid) = hero_banner_asset_id {
+                let ok: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM public_media_assets \
+                     WHERE id = $1 AND tenant_id = $2 AND media_kind = 'STOREFRONT_BANNER'::public_media_kind",
+                )
+                .bind(bid)
+                .bind(tenant_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+                if ok.is_none() {
+                    return Err(AppError::validation(
+                        "hero_banner_asset_id",
+                        "Aset banner hero tidak ditemukan atau bukan jenis STOREFRONT_BANNER milik tenant ini",
+                    ));
+                }
+            }
 
             let updated: Option<(Uuid,)> = sqlx::query_as(
                 "UPDATE tenants SET \
@@ -136,6 +213,13 @@ pub async fn update_profile(
                    tax_rate_pct = COALESCE($5, tax_rate_pct), \
                    service_charge_pct = COALESCE($6, service_charge_pct), \
                    logo_asset_id = CASE WHEN $7::boolean THEN NULL ELSE COALESCE($8, logo_asset_id) END, \
+                   hero_banner_asset_id = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, hero_banner_asset_id) END, \
+                   tagline = CASE WHEN $11::text IS NOT NULL THEN NULLIF($11, '') ELSE tagline END, \
+                   story_html = CASE WHEN $12::text IS NOT NULL THEN NULLIF($12, '') ELSE story_html END, \
+                   brand_primary_color = CASE WHEN $13::text IS NOT NULL THEN NULLIF($13, '') ELSE brand_primary_color END, \
+                   display_font_key = CASE WHEN $14::text IS NOT NULL THEN NULLIF($14, '') ELSE display_font_key END, \
+                   whatsapp_number = CASE WHEN $15::text IS NOT NULL THEN NULLIF($15, '') ELSE whatsapp_number END, \
+                   instagram_handle = CASE WHEN $16::text IS NOT NULL THEN NULLIF($16, '') ELSE instagram_handle END, \
                    updated_at = NOW() \
                  WHERE id = $1 AND deleted_at IS NULL \
                  RETURNING id",
@@ -148,6 +232,14 @@ pub async fn update_profile(
             .bind(req.service_charge_pct)
             .bind(clear_logo)
             .bind(logo_asset_id)
+            .bind(clear_banner)
+            .bind(hero_banner_asset_id)
+            .bind(&tagline)
+            .bind(&story_html)
+            .bind(&brand_primary_color)
+            .bind(&display_font_key)
+            .bind(&whatsapp_number)
+            .bind(&instagram_handle)
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -162,6 +254,7 @@ pub async fn update_profile(
                 "tax_rate_pct": req.tax_rate_pct.map(|d| d.to_string()),
                 "service_charge_pct": req.service_charge_pct.map(|d| d.to_string()),
                 "logo_changed": clear_logo || logo_asset_id.is_some(),
+                "branding_changed": clear_banner || hero_banner_asset_id.is_some() || tagline.is_some() || story_html.is_some() || brand_primary_color.is_some() || display_font_key.is_some() || whatsapp_number.is_some() || instagram_handle.is_some(),
             });
             sqlx::query(
                 "INSERT INTO security_audit_logs (id, tenant_id, actor_user_id, action, entity_table, entity_id, result, metadata_json) \

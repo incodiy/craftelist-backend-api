@@ -3451,15 +3451,34 @@ paths:
   /public/tenants/{slug}/products:
     get:
       tags: [Public Storefront & Directory]
-      summary: Katalog publik produk, modifier & sisa kuota PO tenant (Public DTO Projection)
+      summary: Katalog publik produk, kategori, best-seller, modifier & sisa kuota PO tenant (Public DTO Projection)
       operationId: listPublicProducts
       security: []
       parameters:
         - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: pickup_date, in: query, schema: { type: string, format: date } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: fulfillment, in: query, schema: { type: string, enum: [READY, PO] } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [price_asc, price_desc, prep_asc, name_asc] } }
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PublicProductListEnvelope' } } } }
+  /public/tenants/{slug}/po-slots:
+    get:
+      tags: [Public Storefront & Directory]
+      summary: Jadwal ketersediaan slot Pre-Order multi-hari berdasarkan timezone & kuota aktual outlet
+      operationId: getPublicPoSlots
+      security: []
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: outlet_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 30, default: 14 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoSlotDayListEnvelope' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
   /public/tenants/{slug}/orders:
     post:
       tags: [Public Storefront & Directory]
@@ -4108,6 +4127,14 @@ components:
         white_label_enabled: { type: boolean }
         logo_asset_id: { type: string, format: uuid, nullable: true }
         logo_public_url: { type: string, nullable: true }
+        hero_banner_asset_id: { type: string, format: uuid, nullable: true }
+        hero_banner_public_url: { type: string, nullable: true }
+        tagline: { type: string, nullable: true }
+        story_html: { type: string, nullable: true }
+        brand_primary_color: { type: string, nullable: true }
+        display_font_key: { type: string, enum: [PLUS_JAKARTA, PLAYFAIR, FRAUNCES, LORA, DM_SERIF], nullable: true }
+        whatsapp_number: { type: string, nullable: true }
+        instagram_handle: { type: string, nullable: true }
     UpdateTenantProfileRequest:
       type: object
       properties:
@@ -4118,6 +4145,14 @@ components:
         service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
         logo_asset_id: { type: string, format: uuid, nullable: true }
         clear_logo: { type: boolean, nullable: true }
+        hero_banner_asset_id: { type: string, format: uuid, nullable: true }
+        clear_hero_banner: { type: boolean, nullable: true }
+        tagline: { type: string, nullable: true }
+        story_html: { type: string, nullable: true }
+        brand_primary_color: { type: string, nullable: true }
+        display_font_key: { type: string, nullable: true }
+        whatsapp_number: { type: string, nullable: true }
+        instagram_handle: { type: string, nullable: true }
     TenantProfileEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TenantProfileDto' } } }
     TenantMemberDto:
       type: object
@@ -4182,6 +4217,7 @@ components:
         longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
         operating_hours_json: { type: object, additionalProperties: true, nullable: true }
         directory_opt_in: { type: boolean }
+        whatsapp_number: { type: string, nullable: true }
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         strict_po_material_check: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
@@ -4200,6 +4236,7 @@ components:
         clear_coordinates: { type: boolean }
         operating_hours_json: { type: object, additionalProperties: true, nullable: true }
         directory_opt_in: { type: boolean }
+        whatsapp_number: { type: string, nullable: true }
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         clear_warehouse: { type: boolean }
         strict_po_material_check: { type: boolean }
@@ -4233,6 +4270,7 @@ components:
         is_open: { type: boolean }
         operating_hours_json: { type: object, additionalProperties: true, nullable: true }
         directory_opt_in: { type: boolean }
+        whatsapp_number: { type: string, nullable: true }
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         production_source_warehouse_name: { type: string, nullable: true }
         strict_po_material_check: { type: boolean }
@@ -5398,6 +5436,7 @@ components:
         delivery_address: { type: string }
         notes: { type: string }
         promo_code: { type: string }
+        privacy_consent_accepted: { type: boolean, nullable: true }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     OrderDto:
       type: object
@@ -5890,23 +5929,70 @@ components:
           properties:
             slug: { type: string }
             business_name: { type: string }
-            logo_public_url: { type: string }
-            outlets: { type: array, items: { $ref: '#/components/schemas/PublicDirectoryOutletDto' } }
+            timezone: { type: string }
+            white_label_enabled: { type: boolean }
+            tax_enabled: { type: boolean }
+            tax_rate_pct: { $ref: '#/components/schemas/DecimalString' }
+            service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
+            logo_public_url: { type: string, nullable: true }
+            hero_banner_public_url: { type: string, nullable: true }
+            tagline: { type: string, nullable: true }
+            story_html: { type: string, nullable: true }
+            brand_primary_color: { type: string, nullable: true }
+            display_font_key: { type: string, nullable: true }
+            whatsapp_number: { type: string, nullable: true }
+            instagram_handle: { type: string, nullable: true }
+            outlets: { type: array, items: { $ref: '#/components/schemas/PublicOutletDto' } }
             payment_methods: { type: array, items: { $ref: '#/components/schemas/PublicPaymentMethodDto' } }
             delivery_zones: { type: array, items: { $ref: '#/components/schemas/PublicDeliveryZoneDto' } }
+    PublicOutletDto:
+      type: object
+      required: [outlet_id, tenant_slug, business_name, outlet_name, city, is_open, availability_status, daily_po_quota, po_reservation_ttl_minutes]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        tenant_slug: { type: string }
+        business_name: { type: string }
+        outlet_name: { type: string }
+        city: { type: string }
+        district: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        is_open: { type: boolean }
+        availability_status: { type: string, enum: [OPEN, PO_ONLY, CLOSED] }
+        operating_hours_json: { type: object, additionalProperties: true, nullable: true }
+        whatsapp_number: { type: string, nullable: true }
+        daily_po_quota: { type: integer }
+        po_cutoff_time: { type: string, nullable: true }
+        po_reservation_ttl_minutes: { type: integer }
+    PoSlotDayDto:
+      type: object
+      required: [date, quota_limit, quota_remaining, status]
+      properties:
+        date: { type: string, format: date }
+        quota_limit: { type: integer }
+        quota_remaining: { type: integer }
+        status: { type: string, enum: [AVAILABLE, FULL, CUTOFF_PASSED] }
+        cutoff_time: { type: string, nullable: true }
+    PoSlotDayListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoSlotDayDto' } } } }
     PublicProductDto:
       type: object
-      required: [id, name, slug, is_preorder_enabled, is_ready_stock_enabled, variants, modifier_groups]
+      required: [id, name, slug, is_preorder_enabled, is_ready_stock_enabled, is_best_seller, variants, modifier_groups]
       properties:
         id: { type: string, format: uuid }
+        category_id: { type: string, format: uuid, nullable: true }
+        category_name: { type: string, nullable: true }
         name: { type: string }
         slug: { type: string }
-        description: { type: string }
-        image_public_url: { type: string }
+        description: { type: string, nullable: true }
+        image_public_url: { type: string, nullable: true }
+        gallery_images: { type: array, items: { type: string } }
         is_preorder_enabled: { type: boolean }
         is_ready_stock_enabled: { type: boolean }
+        is_best_seller: { type: boolean }
+        remaining_po_quota: { type: integer, nullable: true }
         modifier_groups: { type: array, items: { $ref: '#/components/schemas/PublicModifierGroupDto' } }
-        variants: { type: array, items: { type: object, required: [id, name, selling_price, available], properties: { id: { type: string, format: uuid }, name: { type: string }, selling_price: { $ref: '#/components/schemas/DecimalString' }, available: { type: boolean } } } }
+        variants: { type: array, items: { type: object, required: [id, name, sku_code, selling_price, po_quota_weight, prep_time_minutes, po_lead_time_hours, available], properties: { id: { type: string, format: uuid }, name: { type: string }, sku_code: { type: string }, selling_price: { $ref: '#/components/schemas/DecimalString' }, po_quota_weight: { type: integer }, prep_time_minutes: { type: integer }, po_lead_time_hours: { type: integer }, available: { type: boolean } } } }
     PublicProductListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicProductDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     CreatePublicOrderRequest:
       type: object
@@ -5922,6 +6008,7 @@ components:
         customer_name: { type: string }
         customer_phone: { type: string }
         promo_code: { type: string }
+        privacy_consent_accepted: { type: boolean, nullable: true }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
     GuestPaymentProofUploadUrlRequest:
       type: object
@@ -5965,8 +6052,14 @@ components:
         latitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
         longitude: { $ref: '#/components/schemas/DecimalString', nullable: true }
         is_open: { type: boolean }
+        operating_hours_json: { type: object, additionalProperties: true, nullable: true }
         qr_token: { type: string }
         distance_km: { type: string, nullable: true }
+        tagline: { type: string, nullable: true }
+        brand_primary_color: { type: string, nullable: true }
+        logo_public_url: { type: string, nullable: true }
+        banner_public_url: { type: string, nullable: true }
+        published_products_count: { type: integer }
     PublicDirectoryListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicDirectoryOutletDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
     SaveCustomerTenantRequest: { type: object, required: [tenant_slug, saved_via], properties: { tenant_slug: { type: string }, preferred_outlet_id: { type: string, format: uuid }, notify_when_open: { type: boolean }, saved_via: { type: string, enum: [QR_SCAN, LINK, DIRECTORY, MANUAL] } } }
@@ -5974,13 +6067,13 @@ components:
     CustomerSavedTenantEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CustomerSavedTenantDto' } } }
     CustomerSavedTenantListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CustomerSavedTenantDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
-    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer }, sha256_hex: { type: string, minLength: 64, maxLength: 64 }, title: { type: string }, category: { type: string } } }
+    PublicMediaUploadRequest: { type: object, required: [media_kind, ext, mime_type], properties: { media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, STOREFRONT_BANNER, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer }, sha256_hex: { type: string, minLength: 64, maxLength: 64 }, title: { type: string }, category: { type: string } } }
     IngestRemoteMediaRequest:
       type: object
       required: [url]
       properties:
         url: { type: string, format: uri }
-        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }
+        media_kind: { type: string, enum: [PRODUCT_IMAGE, TENANT_LOGO, STATIC_QRIS, STOREFRONT_BANNER, BRAND_VIDEO, BRAND_AUDIO, BRAND_DOCUMENT, VECTOR_SVG] }
         title: { type: string }
         category: { type: string }
     IngestRemoteMediaResponse:

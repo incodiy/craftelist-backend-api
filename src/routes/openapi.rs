@@ -40,10 +40,10 @@ use crate::routes::production_dto::{
 use crate::routes::production_shortage_routes::{MaterialShortageDto, MaterialShortageItemDto};
 use crate::routes::public_storefront_dto::{
     CreatePublicOrderRequest, GuestPaymentProofRequest, GuestPaymentProofUploadUrlRequest,
-    GuestProofUploadUrlDto, PublicDeliveryZoneDto, PublicModifierDto, PublicModifierGroupDto,
-    PublicOrderCreatedDto, PublicOrderItemDto, PublicOrderPaymentDto, PublicOrderStatusDto,
-    PublicOutletDto, PublicPaymentMethodDto, PublicProductDto, PublicStorefrontDto,
-    PublicVariantDto,
+    GuestProofUploadUrlDto, PoSlotDayDto, PublicDeliveryZoneDto, PublicModifierDto,
+    PublicModifierGroupDto, PublicOrderCreatedDto, PublicOrderItemDto, PublicOrderPaymentDto,
+    PublicOrderStatusDto, PublicOutletDto, PublicPaymentMethodDto, PublicProductDto,
+    PublicStorefrontDto, PublicVariantDto,
 };
 use crate::routes::purchase_routes::{
     CreatePurchaseRequest, PurchaseOrderDto, PurchaseOrderItemInput,
@@ -198,6 +198,7 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         media::SignedGetResponse,
         TenantProfileDto,
         OutletDto,
+        PoSlotDayDto,
         MemberDto,
         WarehouseDto,
         StorageLocationDto,

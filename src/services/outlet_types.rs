@@ -12,7 +12,7 @@ use crate::services::recipe_hpp_types::map_db_err;
 pub const OUTLET_SELECT_SQL: &str = "\
 SELECT o.id, o.tenant_id, o.code, o.name, COALESCE(o.address, '') AS address, \
        COALESCE(o.city, '') AS city, o.district, o.latitude, o.longitude, \
-       o.is_open, o.operating_hours_json, o.directory_opt_in, \
+       o.is_open, o.operating_hours_json, o.directory_opt_in, o.whatsapp_number, \
        o.production_source_warehouse_id, w.name AS production_source_warehouse_name, \
        o.strict_po_material_check, o.daily_po_quota, o.po_cutoff_time, \
        o.po_reservation_ttl_minutes, o.qr_token, \
@@ -39,6 +39,7 @@ pub struct OutletDbRow {
     pub is_open: bool,
     pub operating_hours_json: Option<JsonValue>,
     pub directory_opt_in: bool,
+    pub whatsapp_number: Option<String>,
     pub production_source_warehouse_id: Option<Uuid>,
     pub production_source_warehouse_name: Option<String>,
     pub strict_po_material_check: bool,
@@ -79,6 +80,7 @@ pub struct OutletDto {
     pub is_open: bool,
     pub operating_hours_json: Option<JsonValue>,
     pub directory_opt_in: bool,
+    pub whatsapp_number: Option<String>,
     pub production_source_warehouse_id: Option<Uuid>,
     pub production_source_warehouse_name: Option<String>,
     pub strict_po_material_check: bool,
@@ -130,6 +132,7 @@ pub struct CreateOutletRequest {
     pub longitude: Option<Decimal>,
     pub operating_hours_json: Option<JsonValue>,
     pub directory_opt_in: Option<bool>,
+    pub whatsapp_number: Option<String>,
     pub production_source_warehouse_id: Option<Uuid>,
     pub strict_po_material_check: Option<bool>,
     pub daily_po_quota: Option<i32>,
@@ -151,6 +154,7 @@ pub struct UpdateOutletRequest {
     pub clear_coordinates: Option<bool>,
     pub operating_hours_json: Option<JsonValue>,
     pub directory_opt_in: Option<bool>,
+    pub whatsapp_number: Option<String>,
     pub production_source_warehouse_id: Option<Uuid>,
     pub clear_warehouse: Option<bool>,
     pub strict_po_material_check: Option<bool>,
@@ -185,6 +189,7 @@ pub fn map_row(r: OutletDbRow) -> OutletDto {
         is_open: r.is_open,
         operating_hours_json: r.operating_hours_json,
         directory_opt_in: r.directory_opt_in,
+        whatsapp_number: r.whatsapp_number,
         production_source_warehouse_id: r.production_source_warehouse_id,
         production_source_warehouse_name: r.production_source_warehouse_name,
         strict_po_material_check: r.strict_po_material_check,

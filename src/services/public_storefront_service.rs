@@ -24,7 +24,7 @@ pub const MAX_GUEST_PROOF_BYTES: i64 = 5_242_880;
 pub const PROOF_RATE_LIMIT_MAX: i64 = 10;
 pub const PROOF_RATE_LIMIT_WINDOW_SECS: i64 = 300;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ResolvedPublicTenant {
     pub id: Uuid,
     pub slug: String,
@@ -35,6 +35,13 @@ pub struct ResolvedPublicTenant {
     pub tax_rate_pct: Decimal,
     pub service_charge_pct: Decimal,
     pub logo_asset_id: Option<Uuid>,
+    pub hero_banner_asset_id: Option<Uuid>,
+    pub tagline: Option<String>,
+    pub story_html: Option<String>,
+    pub brand_primary_color: Option<String>,
+    pub display_font_key: Option<String>,
+    pub whatsapp_number: Option<String>,
+    pub instagram_handle: Option<String>,
 }
 
 pub fn normalize_slug(raw: &str) -> AppResult<String> {
@@ -54,21 +61,12 @@ pub async fn resolve_public_tenant(
     raw_slug: &str,
 ) -> AppResult<ResolvedPublicTenant> {
     let slug = normalize_slug(raw_slug)?;
-    type Row = (
-        Uuid,
-        String,
-        String,
-        String,
-        bool,
-        bool,
-        Decimal,
-        Decimal,
-        Option<Uuid>,
-    );
-    let found: Option<Row> = with_public_tx(&state.pg, None, move |mut tx| async move {
+    let found: Option<ResolvedPublicTenant> = with_public_tx(&state.pg, None, move |mut tx| async move {
         let row = sqlx::query_as(
             "SELECT id, slug, business_name, timezone, white_label_enabled, \
-                    tax_enabled, tax_rate_pct, service_charge_pct, logo_asset_id \
+                    tax_enabled, tax_rate_pct, service_charge_pct, logo_asset_id, \
+                    hero_banner_asset_id, tagline, story_html, brand_primary_color, \
+                    display_font_key, whatsapp_number, instagram_handle \
              FROM tenants \
              WHERE slug = $1 AND deleted_at IS NULL \
                AND status IN ('TRIAL', 'ACTIVE', 'GRACE_PERIOD')",
@@ -81,20 +79,7 @@ pub async fn resolve_public_tenant(
     })
     .await?;
 
-    let Some(r) = found else {
-        return Err(AppError::NotFound("Storefront tidak ditemukan".to_owned()));
-    };
-    Ok(ResolvedPublicTenant {
-        id: r.0,
-        slug: r.1,
-        business_name: r.2,
-        timezone: r.3,
-        white_label_enabled: r.4,
-        tax_enabled: r.5,
-        tax_rate_pct: r.6,
-        service_charge_pct: r.7,
-        logo_asset_id: r.8,
-    })
+    found.ok_or_else(|| AppError::NotFound("Storefront tidak ditemukan".to_owned()))
 }
 
 pub fn generate_tracking_token() -> (String, String) {

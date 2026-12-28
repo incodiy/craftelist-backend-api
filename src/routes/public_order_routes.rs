@@ -63,6 +63,12 @@ pub async fn create_public_order(
             "Pesanan wajib memiliki minimal 1 item",
         ));
     }
+    if req.privacy_consent_accepted == Some(false) {
+        return Err(AppError::validation(
+            "privacy_consent_accepted",
+            "Persetujuan pemrosesan data pesanan diperlukan untuk melanjutkan",
+        ));
+    }
     if req.customer_name.trim().is_empty() || req.customer_phone.trim().is_empty() {
         return Err(AppError::validation(
             "customer_name",

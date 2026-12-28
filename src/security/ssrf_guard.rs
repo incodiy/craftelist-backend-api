@@ -13,6 +13,7 @@ pub const VALID_PUBLIC_MEDIA_KINDS: &[&str] = &[
     "PRODUCT_IMAGE",
     "TENANT_LOGO",
     "STATIC_QRIS",
+    "STOREFRONT_BANNER",
     "BRAND_VIDEO",
     "BRAND_AUDIO",
     "BRAND_DOCUMENT",
@@ -34,7 +35,7 @@ pub fn validate_public_kind_mime_ext(
     }
     let mime = mime_type.trim().to_ascii_lowercase();
     let expected_ext = match kind.as_str() {
-        "PRODUCT_IMAGE" | "TENANT_LOGO" | "STATIC_QRIS" => match mime.as_str() {
+        "PRODUCT_IMAGE" | "TENANT_LOGO" | "STATIC_QRIS" | "STOREFRONT_BANNER" => match mime.as_str() {
             "image/jpeg" | "image/jpg" => "jpg",
             "image/png" => "png",
             "image/webp" => "webp",

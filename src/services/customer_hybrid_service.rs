@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use craftelist_core::round_scale4;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -18,6 +19,7 @@ pub struct DirectoryQuery {
     pub lat: Option<String>,
     pub lng: Option<String>,
     pub city: Option<String>,
+    pub search: Option<String>,
     pub page: Option<u32>,
     pub per_page: Option<u32>,
 }
@@ -34,8 +36,14 @@ pub struct DirectoryOutletDto {
     pub latitude: Option<String>,
     pub longitude: Option<String>,
     pub is_open: bool,
+    pub operating_hours_json: Option<JsonValue>,
     pub qr_token: String,
     pub distance_km: Option<String>,
+    pub tagline: Option<String>,
+    pub brand_primary_color: Option<String>,
+    pub logo_public_url: Option<String>,
+    pub banner_public_url: Option<String>,
+    pub published_products_count: i64,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -89,6 +97,27 @@ fn parse_opt_coord(raw: Option<&str>) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct DirRow {
+    id: Uuid,
+    tenant_id: Uuid,
+    tenant_slug: String,
+    tenant_name: String,
+    outlet_name: String,
+    city: String,
+    district: Option<String>,
+    latitude: Option<Decimal>,
+    longitude: Option<Decimal>,
+    is_open: bool,
+    operating_hours_json: Option<JsonValue>,
+    qr_token: String,
+    tagline: Option<String>,
+    brand_primary_color: Option<String>,
+    logo_public_url: Option<String>,
+    banner_public_url: Option<String>,
+    published_products_count: i64,
+}
+
 /// Public opt-in directory (`directory_opt_in = true`) with city fallback when GPS is denied (`AC #6`).
 pub async fn list_directory_outlets(
     st: &AppState,
@@ -104,43 +133,46 @@ pub async fn list_directory_outlets(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let search = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
     let user_lat = parse_opt_coord(q.lat.as_deref());
     let user_lng = parse_opt_coord(q.lng.as_deref());
 
-    type DirRow = (
-        Uuid,
-        Uuid,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<Decimal>,
-        Option<Decimal>,
-        bool,
-        String,
-    );
     let (rows, total) = with_public_tx(&st.pg, None, move |mut tx| async move {
         let total: (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM public_directory_outlets_view \
              WHERE is_open = TRUE \
-               AND ($1::text IS NULL OR LOWER(city) = LOWER($1))",
+               AND ($1::text IS NULL OR LOWER(city) = LOWER($1)) \
+               AND ($2::text IS NULL OR tenant_name ILIKE $2 ESCAPE '\\' OR outlet_name ILIKE $2 ESCAPE '\\' \
+                    OR city ILIKE $2 ESCAPE '\\' OR COALESCE(district, '') ILIKE $2 ESCAPE '\\' \
+                    OR COALESCE(tagline, '') ILIKE $2 ESCAPE '\\')",
         )
         .bind(&city)
+        .bind(&search)
         .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
 
         let rows: Vec<DirRow> = sqlx::query_as(
             "SELECT id, tenant_id, tenant_slug, tenant_name, outlet_name, city, district, \
-                    latitude, longitude, is_open, qr_token \
+                    latitude, longitude, is_open, operating_hours_json, qr_token, \
+                    tagline, brand_primary_color, logo_public_url, banner_public_url, \
+                    published_products_count \
              FROM public_directory_outlets_view \
              WHERE is_open = TRUE \
                AND ($1::text IS NULL OR LOWER(city) = LOWER($1)) \
+               AND ($2::text IS NULL OR tenant_name ILIKE $2 ESCAPE '\\' OR outlet_name ILIKE $2 ESCAPE '\\' \
+                    OR city ILIKE $2 ESCAPE '\\' OR COALESCE(district, '') ILIKE $2 ESCAPE '\\' \
+                    OR COALESCE(tagline, '') ILIKE $2 ESCAPE '\\') \
              ORDER BY city ASC, outlet_name ASC \
-             LIMIT $2 OFFSET $3",
+             LIMIT $3 OFFSET $4",
         )
         .bind(&city)
+        .bind(&search)
         .bind(i64::from(per_page))
         .bind(i64::from(offset))
         .fetch_all(&mut *tx)
@@ -154,7 +186,7 @@ pub async fn list_directory_outlets(
     let mut items: Vec<(Option<f64>, DirectoryOutletDto)> = rows
         .into_iter()
         .map(|r| {
-            let dist = match (user_lat, user_lng, r.7, r.8) {
+            let dist = match (user_lat, user_lng, r.latitude, r.longitude) {
                 (Some(la1), Some(ln1), Some(la2), Some(ln2)) => {
                     let la2f = la2.to_string().parse::<f64>().ok();
                     let ln2f = ln2.to_string().parse::<f64>().ok();
@@ -168,18 +200,24 @@ pub async fn list_directory_outlets(
             (
                 dist,
                 DirectoryOutletDto {
-                    id: r.0,
-                    tenant_id: r.1,
-                    tenant_slug: r.2,
-                    tenant_name: r.3,
-                    outlet_name: r.4,
-                    city: r.5,
-                    district: r.6,
-                    latitude: r.7.map(|v| v.to_string()),
-                    longitude: r.8.map(|v| v.to_string()),
-                    is_open: r.9,
-                    qr_token: r.10,
+                    id: r.id,
+                    tenant_id: r.tenant_id,
+                    tenant_slug: r.tenant_slug,
+                    tenant_name: r.tenant_name,
+                    outlet_name: r.outlet_name,
+                    city: r.city,
+                    district: r.district,
+                    latitude: r.latitude.map(|v| v.to_string()),
+                    longitude: r.longitude.map(|v| v.to_string()),
+                    is_open: r.is_open,
+                    operating_hours_json: r.operating_hours_json,
+                    qr_token: r.qr_token,
                     distance_km: dist.map(|d| format!("{d:.2}")),
+                    tagline: r.tagline,
+                    brand_primary_color: r.brand_primary_color,
+                    logo_public_url: r.logo_public_url,
+                    banner_public_url: r.banner_public_url,
+                    published_products_count: r.published_products_count,
                 },
             )
         })

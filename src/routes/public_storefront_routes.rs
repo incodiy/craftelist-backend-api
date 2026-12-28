@@ -1,11 +1,14 @@
+use std::collections::HashSet;
+
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::NaiveTime;
 use craftelist_core::round_scale4;
 use rust_decimal::Decimal;
+use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::db::rls_tx::with_public_tx;
+use crate::db::rls_tx::{with_public_tx, with_worker_tx};
 use crate::error::AppResult;
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::page_meta;
@@ -19,6 +22,10 @@ use crate::services::public_storefront_service::resolve_public_tenant;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::AppState;
 
+fn parse_dec_cmp(raw: &str) -> Decimal {
+    raw.parse::<Decimal>().unwrap_or(Decimal::ZERO)
+}
+
 /// `GET /api/v1/public/tenants/{slug}/storefront` — Sterile Space A profile (zero competitors, zero PII/HPP).
 pub async fn get_public_storefront(
     State(st): State<AppState>,
@@ -29,14 +36,28 @@ pub async fn get_public_storefront(
     let tslug = tenant.slug.clone();
     let bname = tenant.business_name.clone();
     let logo_asset_id = tenant.logo_asset_id;
+    let hero_banner_asset_id = tenant.hero_banner_asset_id;
 
-    let (logo_url, outlets, pms, zones) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
+    let (logo_url, banner_url, outlets, pms, zones) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
         let logo: Option<(String,)> = if let Some(lid) = logo_asset_id {
             sqlx::query_as(
                 "SELECT public_url FROM public_media_assets \
                  WHERE id=$1 AND tenant_id=$2 AND media_kind='TENANT_LOGO'",
             )
             .bind(lid)
+            .bind(tid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?
+        } else {
+            None
+        };
+        let banner: Option<(String,)> = if let Some(bid) = hero_banner_asset_id {
+            sqlx::query_as(
+                "SELECT public_url FROM public_media_assets \
+                 WHERE id=$1 AND tenant_id=$2 AND media_kind='STOREFRONT_BANNER'",
+            )
+            .bind(bid)
             .bind(tid)
             .fetch_optional(&mut *tx)
             .await
@@ -54,13 +75,16 @@ pub async fn get_public_storefront(
             Option<Decimal>,
             Option<Decimal>,
             bool,
+            Option<JsonValue>,
+            Option<String>,
             i32,
             Option<NaiveTime>,
             i32,
         );
         let outlet_rows: Vec<OutletRow> = sqlx::query_as(
             "SELECT id, name, city, district, address, latitude, longitude, is_open, \
-                    daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes \
+                    operating_hours_json, whatsapp_number, daily_po_quota, po_cutoff_time, \
+                    po_reservation_ttl_minutes \
              FROM outlets WHERE tenant_id=$1 AND deleted_at IS NULL ORDER BY created_at ASC",
         )
         .bind(tid)
@@ -103,7 +127,7 @@ pub async fn get_public_storefront(
         .await
         .map_err(map_db_err)?;
 
-        Ok(((logo.map(|l| l.0), outlet_rows, pm_rows, zone_rows), tx))
+        Ok(((logo.map(|l| l.0), banner.map(|b| b.0), outlet_rows, pm_rows, zone_rows), tx))
     })
     .await?;
 
@@ -116,22 +140,41 @@ pub async fn get_public_storefront(
         tax_rate_pct: round_scale4(tenant.tax_rate_pct).to_string(),
         service_charge_pct: round_scale4(tenant.service_charge_pct).to_string(),
         logo_public_url: logo_url,
+        hero_banner_public_url: banner_url,
+        tagline: tenant.tagline,
+        story_html: tenant.story_html,
+        brand_primary_color: tenant.brand_primary_color,
+        display_font_key: tenant.display_font_key,
+        whatsapp_number: tenant.whatsapp_number,
+        instagram_handle: tenant.instagram_handle,
         outlets: outlets
             .into_iter()
-            .map(|o| PublicOutletDto {
-                outlet_id: o.0,
-                tenant_slug: tslug.clone(),
-                business_name: bname.clone(),
-                outlet_name: o.1,
-                city: o.2.unwrap_or_default(),
-                district: o.3,
-                address: o.4,
-                latitude: o.5.map(|v| v.to_string()),
-                longitude: o.6.map(|v| v.to_string()),
-                is_open: o.7,
-                daily_po_quota: o.8,
-                po_cutoff_time: o.9,
-                po_reservation_ttl_minutes: o.10,
+            .map(|o| {
+                let availability_status = if o.7 {
+                    "OPEN"
+                } else if o.10 > 0 {
+                    "PO_ONLY"
+                } else {
+                    "CLOSED"
+                };
+                PublicOutletDto {
+                    outlet_id: o.0,
+                    tenant_slug: tslug.clone(),
+                    business_name: bname.clone(),
+                    outlet_name: o.1,
+                    city: o.2.unwrap_or_default(),
+                    district: o.3,
+                    address: o.4,
+                    latitude: o.5.map(|v| v.to_string()),
+                    longitude: o.6.map(|v| v.to_string()),
+                    is_open: o.7,
+                    availability_status: availability_status.to_owned(),
+                    operating_hours_json: o.8,
+                    whatsapp_number: o.9,
+                    daily_po_quota: o.10,
+                    po_cutoff_time: o.11,
+                    po_reservation_ttl_minutes: o.12,
+                }
             })
             .collect(),
         payment_methods: pms
@@ -176,8 +219,41 @@ pub async fn list_public_products(
     });
     let outlet_id = q.outlet_id;
     let pickup_date = q.pickup_date;
+    let category_filter = q.category_id;
+    let fulfillment = q
+        .fulfillment
+        .as_deref()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| s == "READY" || s == "PO");
+    let search = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+    let sort_key = q.sort.as_deref().map(|s| s.trim().to_ascii_lowercase());
 
-    let (items, total) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
+    // Non-PII aggregate from orders/order_items using worker role (public role stays locked out of orders).
+    let best_variant_ids: HashSet<Uuid> = with_worker_tx(&st.pg, Some(tid), move |mut tx| async move {
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT oi.product_variant_id \
+             FROM order_items oi \
+             JOIN orders o ON o.id = oi.order_id AND o.tenant_id = oi.tenant_id \
+             WHERE oi.tenant_id = $1 AND o.status = 'COMPLETED'::order_status \
+               AND o.created_at >= NOW() - INTERVAL '30 days' \
+             GROUP BY oi.product_variant_id \
+             ORDER BY SUM(oi.qty) DESC \
+             LIMIT 3",
+        )
+        .bind(tid)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+        Ok((rows.into_iter().map(|r| r.0).collect(), tx))
+    })
+    .await?;
+
+    let (mut items, total) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
         let remaining_po_quota: Option<i32> = if let (Some(oid), Some(pd)) = (outlet_id, pickup_date) {
             let quota_row: Option<(i32, i32, i32)> = sqlx::query_as(
                 "SELECT quota_limit, quota_reserved, quota_confirmed \
@@ -206,25 +282,55 @@ pub async fn list_public_products(
             None
         };
 
+        let only_ready = fulfillment.as_deref() == Some("READY");
+        let only_po = fulfillment.as_deref() == Some("PO");
+
         let total: (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM products \
-             WHERE tenant_id=$1 AND is_published_storefront=TRUE AND deleted_at IS NULL",
+            "SELECT COUNT(*) FROM products p \
+             WHERE p.tenant_id=$1 AND p.is_published_storefront=TRUE AND p.deleted_at IS NULL \
+               AND ($2::uuid IS NULL OR p.category_id=$2) \
+               AND (NOT $3::boolean OR p.is_ready_stock_enabled=TRUE) \
+               AND (NOT $4::boolean OR p.is_preorder_enabled=TRUE) \
+               AND ($5::text IS NULL OR p.name ILIKE $5 ESCAPE '\\' OR COALESCE(p.description, '') ILIKE $5 ESCAPE '\\')",
         )
         .bind(tid)
+        .bind(category_filter)
+        .bind(only_ready)
+        .bind(only_po)
+        .bind(&search)
         .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
 
-        type ProdRow = (Uuid, String, String, Option<String>, Option<String>, bool, bool);
+        type ProdRow = (
+            Uuid,
+            Option<Uuid>,
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            bool,
+            bool,
+        );
         let prods: Vec<ProdRow> = sqlx::query_as(
-            "SELECT p.id, p.name, p.slug, p.description, m.public_url, \
+            "SELECT p.id, p.category_id, c.name, p.name, p.slug, p.description, m.public_url, \
                     p.is_preorder_enabled, p.is_ready_stock_enabled \
              FROM products p \
+             LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id AND c.deleted_at IS NULL \
              LEFT JOIN public_media_assets m ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id \
              WHERE p.tenant_id=$1 AND p.is_published_storefront=TRUE AND p.deleted_at IS NULL \
-             ORDER BY p.created_at DESC LIMIT $2 OFFSET $3",
+               AND ($2::uuid IS NULL OR p.category_id=$2) \
+               AND (NOT $3::boolean OR p.is_ready_stock_enabled=TRUE) \
+               AND (NOT $4::boolean OR p.is_preorder_enabled=TRUE) \
+               AND ($5::text IS NULL OR p.name ILIKE $5 ESCAPE '\\' OR COALESCE(p.description, '') ILIKE $5 ESCAPE '\\') \
+             ORDER BY p.created_at DESC LIMIT $6 OFFSET $7",
         )
         .bind(tid)
+        .bind(category_filter)
+        .bind(only_ready)
+        .bind(only_po)
+        .bind(&search)
         .bind(i64::from(per_page))
         .bind(i64::from(offset))
         .fetch_all(&mut *tx)
@@ -304,21 +410,26 @@ pub async fn list_public_products(
             .map_err(map_db_err)?;
             let mut gallery_images: Vec<String> = gallery_rows.into_iter().map(|r| r.0).collect();
             if gallery_images.is_empty() {
-                if let Some(ref primary) = p.4 {
+                if let Some(ref primary) = p.6 {
                     gallery_images.push(primary.clone());
                 }
             }
 
+            let is_best_seller = vars.iter().any(|v| best_variant_ids.contains(&v.0));
+
             out.push(PublicProductDto {
                 id: p.0,
-                name: p.1,
-                slug: p.2,
-                description: p.3,
-                image_public_url: p.4,
+                category_id: p.1,
+                category_name: p.2,
+                name: p.3,
+                slug: p.4,
+                description: p.5,
+                image_public_url: p.6,
                 gallery_images,
-                is_preorder_enabled: p.5,
-                is_ready_stock_enabled: p.6,
-                remaining_po_quota: if p.5 { remaining_po_quota } else { None },
+                is_preorder_enabled: p.7,
+                is_ready_stock_enabled: p.8,
+                is_best_seller,
+                remaining_po_quota: if p.7 { remaining_po_quota } else { None },
                 modifier_groups: mod_groups,
                 variants: vars
                     .into_iter()
@@ -339,6 +450,26 @@ pub async fn list_public_products(
         Ok(((out, total.0), tx))
     })
     .await?;
+
+    match sort_key.as_deref() {
+        Some("price_asc") => items.sort_by(|a, b| {
+            let pa = a.variants.iter().map(|v| parse_dec_cmp(&v.selling_price)).min().unwrap_or(Decimal::MAX);
+            let pb = b.variants.iter().map(|v| parse_dec_cmp(&v.selling_price)).min().unwrap_or(Decimal::MAX);
+            pa.cmp(&pb)
+        }),
+        Some("price_desc") => items.sort_by(|a, b| {
+            let pa = a.variants.iter().map(|v| parse_dec_cmp(&v.selling_price)).min().unwrap_or(Decimal::ZERO);
+            let pb = b.variants.iter().map(|v| parse_dec_cmp(&v.selling_price)).min().unwrap_or(Decimal::ZERO);
+            pb.cmp(&pa)
+        }),
+        Some("prep_asc") => items.sort_by(|a, b| {
+            let pa = a.variants.iter().map(|v| v.prep_time_minutes).min().unwrap_or(i32::MAX);
+            let pb = b.variants.iter().map(|v| v.prep_time_minutes).min().unwrap_or(i32::MAX);
+            pa.cmp(&pb)
+        }),
+        Some("name_asc") => items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        _ => {}
+    }
 
     Ok(Json(ApiEnvelope::ok_paginated(
         items,

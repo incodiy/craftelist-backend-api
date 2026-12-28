@@ -12,7 +12,7 @@ use crate::services::outlet_types::{
 };
 use crate::services::quota_guard::{assert_outlet_quota, PlanQuotaSnapshot};
 use crate::services::recipe_hpp_types::map_db_err;
-use crate::services::tenant_service::validate_coordinates;
+use crate::services::tenant_service::{validate_coordinates, validate_whatsapp_number};
 use crate::AppState;
 
 pub async fn list_outlets(
@@ -163,6 +163,10 @@ pub async fn create_outlet(
         .district
         .map(|d| d.trim().to_owned())
         .filter(|d| !d.is_empty());
+    let whatsapp_number = match req.whatsapp_number.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_whatsapp_number(raw)?),
+        _ => None,
+    };
     let outlet_id = Uuid::now_v7();
     let qr_token = Uuid::new_v4().simple().to_string();
     let tid = ctx.tenant_id;
@@ -203,9 +207,9 @@ pub async fn create_outlet(
         validate_warehouse_owned(&mut tx, tid, req.production_source_warehouse_id).await?;
         sqlx::query(
             "INSERT INTO outlets (id, tenant_id, code, name, address, city, district, latitude, longitude, \
-             operating_hours_json, directory_opt_in, production_source_warehouse_id, strict_po_material_check, \
+             operating_hours_json, directory_opt_in, whatsapp_number, production_source_warehouse_id, strict_po_material_check, \
              daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes, qr_token) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
         )
         .bind(outlet_id)
         .bind(tid)
@@ -218,6 +222,7 @@ pub async fn create_outlet(
         .bind(req.longitude)
         .bind(&req.operating_hours_json)
         .bind(req.directory_opt_in.unwrap_or(false))
+        .bind(&whatsapp_number)
         .bind(req.production_source_warehouse_id)
         .bind(req.strict_po_material_check.unwrap_or(false))
         .bind(req.daily_po_quota.unwrap_or(0))
@@ -262,6 +267,11 @@ pub async fn update_outlet(
     let addr = req.address.map(|s| s.trim().to_owned());
     let city = req.city.map(|s| s.trim().to_owned());
     let district = req.district.map(|s| s.trim().to_owned());
+    let whatsapp_number = match req.whatsapp_number.as_deref() {
+        Some(raw) if raw.trim().is_empty() => Some(String::new()),
+        Some(raw) => Some(validate_whatsapp_number(raw)?),
+        None => None,
+    };
     let tid = ctx.tenant_id;
 
     with_tenant_tx(&state.pg, tid, ctx.user.user_id, move |mut tx| async move {
@@ -286,6 +296,7 @@ pub async fn update_outlet(
                longitude = CASE WHEN $10 THEN NULL ELSE COALESCE($9, longitude) END, \
                operating_hours_json = COALESCE($11, operating_hours_json), \
                directory_opt_in = COALESCE($12, directory_opt_in), \
+               whatsapp_number = CASE WHEN $21::text IS NOT NULL THEN NULLIF($21, '') ELSE whatsapp_number END, \
                production_source_warehouse_id = CASE WHEN $14 THEN NULL ELSE COALESCE($13, production_source_warehouse_id) END, \
                strict_po_material_check = COALESCE($15, strict_po_material_check), \
                daily_po_quota = COALESCE($16, daily_po_quota), \
@@ -314,6 +325,7 @@ pub async fn update_outlet(
         .bind(clear_cut)
         .bind(cutoff.is_some())
         .bind(req.po_reservation_ttl_minutes)
+        .bind(&whatsapp_number)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;

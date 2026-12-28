@@ -52,6 +52,7 @@ pub mod production_routes;
 pub mod production_shortage_routes;
 pub mod promotion_routes;
 pub mod public_order_routes;
+pub mod public_po_slots_route;
 pub mod public_storefront_dto;
 pub mod public_storefront_routes;
 pub mod purchase_detail_routes;
