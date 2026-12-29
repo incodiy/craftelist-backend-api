@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::services::product_plan_bep_service::BepScenarioConfigDto;
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ProductPlanLineDto {
     pub id: Uuid,
@@ -49,6 +51,7 @@ pub struct ProductPlanScenarioDto {
     pub po_quota_weight: i32,
     pub fulfillment_mode: String,
     pub avg_order_qty: i32,
+    pub bep_config_json: Option<BepScenarioConfigDto>,
     pub notes: Option<String>,
     pub lines: Vec<ProductPlanLineDto>,
 }
@@ -117,6 +120,7 @@ pub struct CreateProductPlanRequest {
     pub estimated_prep_minutes: Option<i32>,
     pub notes: Option<String>,
     pub initial_scenario_name: Option<String>,
+    pub initial_scenario: Option<UpsertScenarioRequest>,
     pub lines: Option<Vec<PlanLineInputDto>>,
 }
 
@@ -155,6 +159,9 @@ pub struct UpsertScenarioRequest {
     pub po_quota_weight: Option<i32>,
     pub fulfillment_mode: Option<String>,
     pub avg_order_qty: Option<i32>,
+    pub bep_config_json: Option<BepScenarioConfigDto>,
+    #[serde(default)]
+    pub clear_bep_config: Option<bool>,
     pub notes: Option<String>,
     pub lines: Option<Vec<PlanLineInputDto>>,
 }

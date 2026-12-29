@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::services::master_validation::validate_opt_text_len;
+use crate::services::product_plan_bep_service::validate_bep_config;
 use crate::services::product_plan_service::get_plan_detail_in_tx;
 use crate::services::product_plan_types::{
     PlanLineInputDto, ProductPlanDetailDto, ProductPlanLineDto, UpsertScenarioRequest,
@@ -201,6 +202,10 @@ pub async fn upsert_scenario_in_tx(
         sqlx::query("UPDATE product_plan_scenarios SET is_default = FALSE WHERE tenant_id = $1 AND plan_id = $2 AND id <> $3 AND deleted_at IS NULL")
             .bind(tenant_id).bind(plan_id).bind(sid).execute(&mut **tx).await.map_err(map_db_err)?;
     }
+    let bep_json = match req.bep_config_json.as_ref() {
+        Some(cfg) => Some(validate_bep_config(cfg)?),
+        None => None,
+    };
     let name = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let notes = validate_opt_text_len("notes", req.notes, 1000)?;
     sqlx::query(
@@ -214,14 +219,16 @@ pub async fn upsert_scenario_in_tx(
            po_quota_weight = COALESCE($20, po_quota_weight), \
            fulfillment_mode = COALESCE($21::product_fulfillment_mode, fulfillment_mode), \
            avg_order_qty = COALESCE($22, avg_order_qty), \
-           notes = COALESCE($23, notes), updated_at = NOW() \
+           bep_config_json = CASE WHEN $23 THEN NULL ELSE COALESCE($24, bep_config_json) END, \
+           notes = COALESCE($25, notes), updated_at = NOW() \
          WHERE id = $1 AND plan_id = $2 AND tenant_id = $3 AND deleted_at IS NULL",
     )
     .bind(sid).bind(plan_id).bind(tenant_id).bind(&name).bind(req.is_default)
     .bind(mult).bind(yld).bind(loss).bind(l_lo).bind(l_hi).bind(o_lo).bind(o_hi)
     .bind(risk).bind(p_lo).bind(p_hi).bind(req.clear_benchmark_margin.unwrap_or(false)).bind(bm)
     .bind(s_lo).bind(s_hi).bind(req.po_quota_weight.map(|v| v.max(1)))
-    .bind(&mode).bind(req.avg_order_qty.map(|v| v.max(1))).bind(&notes)
+    .bind(&mode).bind(req.avg_order_qty.map(|v| v.max(1)))
+    .bind(req.clear_bep_config.unwrap_or(false)).bind(&bep_json).bind(&notes)
     .execute(&mut **tx).await.map_err(map_db_err)?;
     if let Some(ref lines) = req.lines {
         sync_scenario_lines(tx, tenant_id, sid, lines).await?;
@@ -276,10 +283,10 @@ pub async fn clone_scenario_in_tx(
         "INSERT INTO product_plan_scenarios \
          (id, tenant_id, plan_id, name, is_default, recipe_multiplier, expected_yield_qty, bake_loss_pct, \
           labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, \
-          benchmark_margin_pct, selling_price_low, selling_price_high, po_quota_weight, fulfillment_mode, avg_order_qty, notes) \
+          benchmark_margin_pct, selling_price_low, selling_price_high, po_quota_weight, fulfillment_mode, avg_order_qty, bep_config_json, notes) \
          SELECT $1, tenant_id, plan_id, $2, FALSE, recipe_multiplier, expected_yield_qty, bake_loss_pct, \
                 labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, \
-                benchmark_margin_pct, selling_price_low, selling_price_high, po_quota_weight, fulfillment_mode, avg_order_qty, notes \
+                benchmark_margin_pct, selling_price_low, selling_price_high, po_quota_weight, fulfillment_mode, avg_order_qty, bep_config_json, notes \
          FROM product_plan_scenarios WHERE id = $3 AND plan_id = $4 AND tenant_id = $5 AND deleted_at IS NULL",
     )
     .bind(new_id).bind(trimmed).bind(scenario_id).bind(plan_id).bind(tenant_id)

@@ -24,6 +24,31 @@ pub struct BepCapexAssetOptionDto {
     pub target_payback_months: Option<i32>,
 }
 
+/// Active recurring fixed-expense item normalized to monthly cost.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BepRecurringItemDto {
+    pub id: Uuid,
+    pub name: String,
+    pub raw_amount: String,
+    pub cadence: String,
+    pub monthly_amount: String,
+}
+
+/// Persistent per-scenario BEP configuration stored in `product_plan_scenarios.bep_config_json`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BepScenarioConfigDto {
+    pub monthly_fixed_cost_override: Option<String>,
+    pub expense_share_pct: Option<String>,
+    pub capital_mode: Option<String>,
+    pub selected_capex_ids: Option<Vec<Uuid>>,
+    pub manual_capital: Option<String>,
+    pub capital_share_pct: Option<String>,
+    pub days_per_month: Option<u32>,
+    pub daily_target_units: Option<String>,
+    pub target_payback_months: Option<String>,
+    pub payback_after_fixed_bep: Option<bool>,
+}
+
 /// Live DB-sourced defaults for the Product Studio BEP panel (honest entitlement degradation).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BepDefaultsDto {
@@ -31,7 +56,9 @@ pub struct BepDefaultsDto {
     pub total_capex_cost: String,
     pub recurring_available: bool,
     pub recurring_expenses_monthly: String,
+    pub recurring_items: Vec<BepRecurringItemDto>,
     pub recurring_unavailable_reason: Option<String>,
+    pub active_product_count: i64,
     pub default_expense_share_pct: String,
     pub default_capital_share_pct: String,
 }
@@ -49,6 +76,51 @@ pub struct BepPreviewRequest {
     pub capital_share_pct: Option<String>,
     pub daily_target_units: Option<String>,
     pub target_payback_months: Option<String>,
+    pub days_per_month: Option<u32>,
+    #[serde(default)]
+    pub payback_after_fixed_bep: Option<bool>,
+}
+
+/// Validates a per-scenario BEP configuration JSON payload before persistence.
+pub fn validate_bep_config(cfg: &BepScenarioConfigDto) -> AppResult<serde_json::Value> {
+    if let Some(d) = cfg.days_per_month {
+        if !(1..=31).contains(&d) {
+            return Err(AppError::validation(
+                "bep_config_json.days_per_month",
+                "Hari kerja per bulan harus antara 1 dan 31",
+            ));
+        }
+    }
+    if let Some(mode) = cfg.capital_mode.as_deref() {
+        if !matches!(mode, "capex" | "manual") {
+            return Err(AppError::validation(
+                "bep_config_json.capital_mode",
+                "Mode modal BEP harus 'capex' atau 'manual'",
+            ));
+        }
+    }
+    for (field, raw) in [
+        ("bep_config_json.monthly_fixed_cost_override", cfg.monthly_fixed_cost_override.as_deref()),
+        ("bep_config_json.manual_capital", cfg.manual_capital.as_deref()),
+        ("bep_config_json.daily_target_units", cfg.daily_target_units.as_deref()),
+        ("bep_config_json.target_payback_months", cfg.target_payback_months.as_deref()),
+    ] {
+        if let Some(s) = raw.filter(|v| !v.trim().is_empty()) {
+            let _ = parse_non_neg_dec(field, s)?;
+        }
+    }
+    for (field, raw) in [
+        ("bep_config_json.expense_share_pct", cfg.expense_share_pct.as_deref()),
+        ("bep_config_json.capital_share_pct", cfg.capital_share_pct.as_deref()),
+    ] {
+        if let Some(s) = raw.filter(|v| !v.trim().is_empty()) {
+            let v = parse_non_neg_dec(field, s)?;
+            if v < Decimal::new(1, 2) || v > Decimal::from(100) {
+                return Err(AppError::validation(field, "Porsi BEP harus antara 0.01% dan 100%"));
+            }
+        }
+    }
+    serde_json::to_value(cfg).map_err(|e| AppError::validation("bep_config_json", e.to_string()))
 }
 
 /// Normalizes a recurring expense amount to a monthly equivalent using exact `Decimal` math.
@@ -92,36 +164,61 @@ pub async fn load_bep_defaults_in_tx(
         })
         .collect();
 
-    let (recurring_available, recurring_monthly, recurring_reason) = if has_finance_full_read {
-        let rec_rows: Vec<(Decimal, String)> = sqlx::query_as(
-            "SELECT amount, cadence::text FROM recurring_expenses \
-             WHERE tenant_id = $1 AND is_active = TRUE AND deleted_at IS NULL",
-        )
-        .bind(tenant_id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-        let sum = rec_rows.into_iter().fold(Decimal::ZERO, |acc, (amt, cad)| {
-            acc + normalize_recurring_to_monthly(amt, &cad)
-        });
-        (true, round_scale4(sum), None)
-    } else {
-        (
-            false,
-            Decimal::ZERO,
-            Some(
-                "Memerlukan modul Finance FULL — isi biaya tetap bulanan secara manual atau aktifkan paket."
-                    .to_owned(),
-            ),
-        )
-    };
+    let (active_product_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM products WHERE tenant_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let (recurring_available, recurring_monthly, recurring_items, recurring_reason) =
+        if has_finance_full_read {
+            let rec_rows: Vec<(Uuid, String, Decimal, String)> = sqlx::query_as(
+                "SELECT id, name, amount, cadence::text FROM recurring_expenses \
+                 WHERE tenant_id = $1 AND is_active = TRUE AND deleted_at IS NULL \
+                 ORDER BY name ASC",
+            )
+            .bind(tenant_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(map_db_err)?;
+            let mut sum = Decimal::ZERO;
+            let items = rec_rows
+                .into_iter()
+                .map(|(id, name, amt, cadence)| {
+                    let monthly = normalize_recurring_to_monthly(amt, &cadence);
+                    sum += monthly;
+                    BepRecurringItemDto {
+                        id,
+                        name,
+                        raw_amount: round_scale4(amt).normalize().to_string(),
+                        cadence,
+                        monthly_amount: monthly.normalize().to_string(),
+                    }
+                })
+                .collect();
+            (true, round_scale4(sum), items, None)
+        } else {
+            (
+                false,
+                Decimal::ZERO,
+                Vec::new(),
+                Some(
+                    "Memerlukan modul Finance FULL — isi biaya tetap bulanan secara manual atau aktifkan paket."
+                        .to_owned(),
+                ),
+            )
+        };
 
     Ok(BepDefaultsDto {
         capex_assets,
         total_capex_cost: round_scale4(total_capex).normalize().to_string(),
         recurring_available,
         recurring_expenses_monthly: recurring_monthly.normalize().to_string(),
+        recurring_items,
         recurring_unavailable_reason: recurring_reason,
+        active_product_count,
         default_expense_share_pct: "20".to_owned(),
         default_capital_share_pct: "20".to_owned(),
     })
@@ -175,6 +272,8 @@ pub fn preview_bep(req: &BepPreviewRequest) -> AppResult<BepProjectionOutput> {
             "target_payback_months",
             req.target_payback_months.as_deref(),
         )?,
+        days_per_month: req.days_per_month,
+        payback_after_fixed_bep: req.payback_after_fixed_bep.unwrap_or(false),
     };
     compute_bep_projection(&input).map_err(|e| AppError::validation("bep", e.to_string()))
 }

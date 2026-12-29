@@ -16,6 +16,10 @@ use craftelist_api::routes::inventory_item_routes::list_inventory_items_in_tx;
 use craftelist_api::services::import_service::{load_lookup_sets, validate_import_against_db};
 use craftelist_api::services::product_plan_bep_service::{
     load_bep_defaults_in_tx, normalize_recurring_to_monthly, preview_bep, BepPreviewRequest,
+    BepScenarioConfigDto,
+};
+use craftelist_api::services::product_plan_scenario_service::{
+    clone_scenario_in_tx, upsert_scenario_in_tx,
 };
 use craftelist_api::services::item_substitution_service::{
     sync_item_memberships, ItemSubstitutionMembershipInput,
@@ -29,7 +33,9 @@ use craftelist_api::services::product_plan_service::{
     create_plan_from_recipe_in_tx, create_plan_in_tx, delete_plan_in_tx,
 };
 use craftelist_api::services::product_plan_sim_service::{simulate_plan_in_tx, SimulatePlanRequest};
-use craftelist_api::services::product_plan_types::{CreateProductPlanRequest, PlanLineInputDto};
+use craftelist_api::services::product_plan_types::{
+    CreateProductPlanRequest, PlanLineInputDto, UpsertScenarioRequest,
+};
 use craftelist_api::services::substitution_group_service::{
     create_in_tx as create_sg, delete_in_tx as delete_sg, update_in_tx as update_sg,
     CreateSubstitutionGroupRequest, UpdateSubstitutionGroupRequest,
@@ -215,6 +221,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
                 code: Some(format!("TST-P-{suffix}")), name: format!("Test Plan {suffix}"),
                 category_id: cat_id, output_unit_id: unit_id, estimated_prep_minutes: Some(60),
                 notes: None, initial_scenario_name: Some("Base".to_owned()),
+                initial_scenario: None,
                 lines: Some(vec![PlanLineInputDto {
                     inventory_item_id: raw_item_id, qty_per_base_recipe: "100".to_owned(),
                     scales_with_yield: Some(true), is_packaging: Some(false),
@@ -248,6 +255,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
                 code: Some(format!("TST-V-{suffix}")), name: format!("Test Var Plan {suffix}"),
                 category_id: cat_id, output_unit_id: unit_id, estimated_prep_minutes: Some(45),
                 notes: None, initial_scenario_name: Some("Jumbo".to_owned()),
+                initial_scenario: None,
                 lines: Some(vec![PlanLineInputDto {
                     inventory_item_id: raw_item_id, qty_per_base_recipe: "150".to_owned(),
                     scales_with_yield: Some(true), is_packaging: Some(false),
@@ -347,17 +355,29 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
         monthly_fixed_cost: "100000".to_owned(), expense_share_pct: Some("20".to_owned()),
         capital_amount: "500000".to_owned(), capital_share_pct: Some("20".to_owned()),
         daily_target_units: Some("10".to_owned()), target_payback_months: Some("3".to_owned()),
+        days_per_month: None, payback_after_fixed_bep: None,
     });
     assert!(matches!(bad_bep, Err(AppError::Validation { .. })));
+    let bad_days = preview_bep(&BepPreviewRequest {
+        selling_price_unit: "13711".to_owned(), hpp_batch_high: "10075".to_owned(),
+        variable_cost_per_unit: "6500".to_owned(), active_hpp_unit_high: "10075".to_owned(),
+        monthly_fixed_cost: "8500000".to_owned(), expense_share_pct: None,
+        capital_amount: "27700000".to_owned(), capital_share_pct: None,
+        daily_target_units: Some("30".to_owned()), target_payback_months: Some("3".to_owned()),
+        days_per_month: Some(32), payback_after_fixed_bep: None,
+    });
+    assert!(matches!(bad_days, Err(AppError::Validation { .. })));
     let ok_bep = preview_bep(&BepPreviewRequest {
         selling_price_unit: "13711".to_owned(), hpp_batch_high: "10075".to_owned(),
         variable_cost_per_unit: "6500".to_owned(), active_hpp_unit_high: "10075".to_owned(),
         monthly_fixed_cost: "8500000".to_owned(), expense_share_pct: None,
         capital_amount: "27700000".to_owned(), capital_share_pct: None,
         daily_target_units: Some("30".to_owned()), target_payback_months: Some("3".to_owned()),
+        days_per_month: Some(26), payback_after_fixed_bep: Some(true),
     }).unwrap();
     assert_eq!(ok_bep.bep_monthly_units, Some(236));
-    assert_eq!(ok_bep.payback_units, Some(1524));
+    assert_eq!(ok_bep.days_per_month_used, 26);
+    assert_eq!(ok_bep.payback_units, Some(1760));
 
     let oven_ids = with_tenant_tx(&pool, oven_id, oven_owner, move |mut tx| async move {
         let f_no_fg = parse_inventory_item_filter(&InventoryItemQuery {
@@ -393,11 +413,70 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
         assert!(bep_full.recurring_available);
         assert_eq!(bep_full.default_expense_share_pct, "20");
         assert!(!bep_full.capex_assets.is_empty());
+        assert!(!bep_full.recurring_items.is_empty());
+        assert!(bep_full.active_product_count >= 0);
 
         let bep_lite = load_bep_defaults_in_tx(&mut tx, oven_id, false).await.unwrap();
         assert!(!bep_lite.recurring_available);
+        assert!(bep_lite.recurring_items.is_empty());
         assert_eq!(bep_lite.recurring_expenses_monthly, "0");
         assert!(bep_lite.recurring_unavailable_reason.is_some());
+
+        // Enh-14: Verify atomic initial_scenario + bep_config_json persistence, PATCH anti-silent-reset & clone
+        let (cat_id,): (Uuid,) = sqlx::query_as("SELECT id FROM categories WHERE tenant_id = $1 AND deleted_at IS NULL LIMIT 1").bind(oven_id).fetch_one(&mut *tx).await.unwrap();
+        let (unit_id,): (Uuid,) = sqlx::query_as("SELECT id FROM units WHERE tenant_id = $1 AND code = 'pcs' AND deleted_at IS NULL LIMIT 1").bind(oven_id).fetch_one(&mut *tx).await.unwrap();
+        let bep_cfg = BepScenarioConfigDto {
+            monthly_fixed_cost_override: Some("9000000".to_owned()),
+            expense_share_pct: Some("15".to_owned()),
+            capital_mode: Some("manual".to_owned()),
+            selected_capex_ids: Some(vec![]),
+            manual_capital: Some("4000000".to_owned()),
+            capital_share_pct: Some("100".to_owned()),
+            days_per_month: Some(26),
+            daily_target_units: Some("5".to_owned()),
+            target_payback_months: Some("4".to_owned()),
+            payback_after_fixed_bep: Some(true),
+        };
+        let created = create_plan_in_tx(&mut tx, oven_id, oven_owner, CreateProductPlanRequest {
+            code: Some(format!("TST-E14-{}", &Uuid::now_v7().simple().to_string()[..6].to_uppercase())),
+            name: "Enh14 Atomic Test".to_owned(), category_id: cat_id, output_unit_id: unit_id,
+            estimated_prep_minutes: Some(45), notes: None, initial_scenario_name: Some("Utama".to_owned()),
+            initial_scenario: Some(UpsertScenarioRequest {
+                name: Some("Utama".to_owned()), is_default: Some(true), recipe_multiplier: Some("2".to_owned()),
+                expected_yield_qty: Some("8".to_owned()), bake_loss_pct: Some("10".to_owned()),
+                labor_low_pct: None, labor_high_pct: None, ops_low_pct: None, ops_high_pct: None,
+                risk_pct: None, profit_low_pct: None, profit_high_pct: None,
+                benchmark_margin_pct: None, clear_benchmark_margin: None,
+                selling_price_low: Some("25000".to_owned()), selling_price_high: Some("30000".to_owned()),
+                po_quota_weight: Some(2), fulfillment_mode: Some("HYBRID".to_owned()), avg_order_qty: Some(2),
+                bep_config_json: Some(bep_cfg), clear_bep_config: None, notes: None, lines: None,
+            }),
+            lines: None,
+        }).await.unwrap();
+        let sc = &created.scenarios[0];
+        assert_eq!(sc.selling_price_low, "25000");
+        assert_eq!(sc.bake_loss_pct, "10");
+        assert_eq!(sc.bep_config_json.as_ref().and_then(|c| c.days_per_month), Some(26));
+
+        // PATCH omitting bep_config_json must preserve existing JSON (anti-silent-reset)
+        let patched = upsert_scenario_in_tx(&mut tx, oven_id, created.id, Some(sc.id), UpsertScenarioRequest {
+            name: Some("Utama Rev".to_owned()), is_default: None, recipe_multiplier: None,
+            expected_yield_qty: None, bake_loss_pct: None, labor_low_pct: None, labor_high_pct: None,
+            ops_low_pct: None, ops_high_pct: None, risk_pct: None, profit_low_pct: None, profit_high_pct: None,
+            benchmark_margin_pct: None, clear_benchmark_margin: None, selling_price_low: None,
+            selling_price_high: None, po_quota_weight: None, fulfillment_mode: None, avg_order_qty: None,
+            bep_config_json: None, clear_bep_config: None, notes: None, lines: None,
+        }).await.unwrap();
+        assert_eq!(patched.scenarios[0].bep_config_json.as_ref().and_then(|c| c.days_per_month), Some(26));
+
+        let cloned = clone_scenario_in_tx(&mut tx, oven_id, created.id, sc.id, "Clone E14").await.unwrap();
+        let c_sc = cloned.scenarios.iter().find(|x| x.name == "Clone E14").unwrap();
+        assert_eq!(c_sc.bep_config_json.as_ref().and_then(|c| c.expense_share_pct.as_deref()), Some("15"));
+
+        // Cleanup synthetic Enh-14 plan
+        sqlx::query("DELETE FROM product_plan_scenarios WHERE tenant_id = $1 AND plan_id = $2").bind(oven_id).bind(created.id).execute(&mut *tx).await.unwrap();
+        sqlx::query("DELETE FROM product_plans WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(created.id).execute(&mut *tx).await.unwrap();
+
         Ok((target_ids, tx))
     }).await.unwrap();
 

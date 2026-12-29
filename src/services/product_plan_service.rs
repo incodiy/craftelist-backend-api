@@ -7,7 +7,10 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 use crate::services::catalog_service::{ensure_category_owned, ensure_unit_owned};
 use crate::services::master_validation::validate_opt_text_len;
-use crate::services::product_plan_scenario_service::{fetch_scenario_lines, sync_scenario_lines};
+use crate::services::product_plan_bep_service::BepScenarioConfigDto;
+use crate::services::product_plan_scenario_service::{
+    fetch_scenario_lines, sync_scenario_lines, upsert_scenario_in_tx,
+};
 use crate::services::product_plan_types::{
     CreateProductPlanRequest, ProductPlanDetailDto, ProductPlanScenarioDto, ProductPlanSummaryDto,
     UpdateProductPlanRequest,
@@ -95,13 +98,13 @@ pub async fn get_plan_detail_in_tx(
         ops_low_pct: Decimal, ops_high_pct: Decimal, risk_pct: Decimal, profit_low_pct: Decimal,
         profit_high_pct: Decimal, benchmark_margin_pct: Option<Decimal>, selling_price_low: Decimal,
         selling_price_high: Decimal, po_quota_weight: i32, fulfillment_mode: String, avg_order_qty: i32,
-        notes: Option<String>,
+        bep_config_json: Option<serde_json::Value>, notes: Option<String>,
     }
     let scens: Vec<Scen> = sqlx::query_as(
         "SELECT id, plan_id, name, is_default, recipe_multiplier, expected_yield_qty, bake_loss_pct, \
                 labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, \
                 profit_high_pct, benchmark_margin_pct, selling_price_low, selling_price_high, \
-                po_quota_weight, fulfillment_mode::text AS fulfillment_mode, avg_order_qty, notes \
+                po_quota_weight, fulfillment_mode::text AS fulfillment_mode, avg_order_qty, bep_config_json, notes \
          FROM product_plan_scenarios WHERE tenant_id = $1 AND plan_id = $2 AND deleted_at IS NULL \
          ORDER BY is_default DESC, created_at ASC",
     )
@@ -109,6 +112,9 @@ pub async fn get_plan_detail_in_tx(
     let mut scen_dtos = Vec::with_capacity(scens.len());
     for s in scens {
         let lines = fetch_scenario_lines(tx, tenant_id, s.id).await?;
+        let bep_cfg = s
+            .bep_config_json
+            .and_then(|v| serde_json::from_value::<BepScenarioConfigDto>(v).ok());
         scen_dtos.push(ProductPlanScenarioDto {
             id: s.id, plan_id: s.plan_id, name: s.name, is_default: s.is_default,
             recipe_multiplier: s.recipe_multiplier.normalize().to_string(),
@@ -125,7 +131,7 @@ pub async fn get_plan_detail_in_tx(
             selling_price_low: s.selling_price_low.normalize().to_string(),
             selling_price_high: s.selling_price_high.normalize().to_string(),
             po_quota_weight: s.po_quota_weight, fulfillment_mode: s.fulfillment_mode,
-            avg_order_qty: s.avg_order_qty, notes: s.notes, lines,
+            avg_order_qty: s.avg_order_qty, bep_config_json: bep_cfg, notes: s.notes, lines,
         });
     }
     Ok(Some(ProductPlanDetailDto {
@@ -169,8 +175,14 @@ pub async fn create_plan_in_tx(
     sqlx::query("INSERT INTO product_plan_scenarios (id, tenant_id, plan_id, name, is_default) VALUES ($1,$2,$3,$4,TRUE)")
         .bind(scen_id).bind(tenant_id).bind(plan_id).bind(scen_name)
         .execute(&mut **tx).await.map_err(map_db_err)?;
-    if let Some(ref lines) = req.lines {
-        sync_scenario_lines(tx, tenant_id, scen_id, lines).await?;
+    let init_has_lines = req.initial_scenario.as_ref().is_some_and(|s| s.lines.is_some());
+    if !init_has_lines {
+        if let Some(ref lines) = req.lines {
+            sync_scenario_lines(tx, tenant_id, scen_id, lines).await?;
+        }
+    }
+    if let Some(init_scen) = req.initial_scenario {
+        return upsert_scenario_in_tx(tx, tenant_id, plan_id, Some(scen_id), init_scen).await;
     }
     get_plan_detail_in_tx(tx, tenant_id, plan_id).await?.ok_or_else(|| AppError::Internal("Gagal memuat rencana".to_owned()))
 }
