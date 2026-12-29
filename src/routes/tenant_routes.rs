@@ -16,9 +16,9 @@ use crate::services::outlet_types::{
 };
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::services::tenant_service::{
-    validate_brand_color, validate_business_name, validate_display_font_key,
-    validate_instagram_handle, validate_tax_rate, validate_timezone_iana, validate_whatsapp_number,
-    TenantProfileDto, UpdateTenantProfileRequest,
+    validate_benchmark_margin, validate_brand_color, validate_business_name,
+    validate_display_font_key, validate_instagram_handle, validate_tax_rate,
+    validate_timezone_iana, validate_whatsapp_number, TenantProfileDto, UpdateTenantProfileRequest,
 };
 use crate::AppState;
 
@@ -31,6 +31,7 @@ struct TenantRow {
     tax_enabled: bool,
     tax_rate_pct: Decimal,
     service_charge_pct: Decimal,
+    default_benchmark_margin_pct: Decimal,
     status: String,
     white_label_enabled: bool,
     logo_asset_id: Option<Uuid>,
@@ -46,7 +47,7 @@ struct TenantRow {
 }
 
 const TENANT_SEL: &str = "SELECT t.id, t.slug, t.business_name, t.timezone, t.tax_enabled, \
-    t.tax_rate_pct, t.service_charge_pct, t.status::text AS status, t.white_label_enabled, \
+    t.tax_rate_pct, t.service_charge_pct, t.default_benchmark_margin_pct, t.status::text AS status, t.white_label_enabled, \
     t.logo_asset_id, m.public_url AS logo_public_url, \
     t.hero_banner_asset_id, b.public_url AS hero_banner_public_url, \
     t.tagline, t.story_html, t.brand_primary_color, t.display_font_key, \
@@ -64,6 +65,7 @@ fn map_tenant(r: TenantRow) -> TenantProfileDto {
         tax_enabled: r.tax_enabled,
         tax_rate_pct: r.tax_rate_pct.to_string(),
         service_charge_pct: r.service_charge_pct.to_string(),
+        default_benchmark_margin_pct: r.default_benchmark_margin_pct.normalize().to_string(),
         status: r.status,
         white_label_enabled: r.white_label_enabled,
         logo_asset_id: r.logo_asset_id,
@@ -121,6 +123,9 @@ pub async fn update_profile(
     }
     if let Some(s) = req.service_charge_pct {
         validate_tax_rate(s, "service_charge_pct")?;
+    }
+    if let Some(bm) = req.default_benchmark_margin_pct {
+        validate_benchmark_margin(bm)?;
     }
     let clear_logo = req.clear_logo.unwrap_or(false);
     let logo_asset_id = req.logo_asset_id;
@@ -220,6 +225,7 @@ pub async fn update_profile(
                    display_font_key = CASE WHEN $14::text IS NOT NULL THEN NULLIF($14, '') ELSE display_font_key END, \
                    whatsapp_number = CASE WHEN $15::text IS NOT NULL THEN NULLIF($15, '') ELSE whatsapp_number END, \
                    instagram_handle = CASE WHEN $16::text IS NOT NULL THEN NULLIF($16, '') ELSE instagram_handle END, \
+                   default_benchmark_margin_pct = COALESCE($17, default_benchmark_margin_pct), \
                    updated_at = NOW() \
                  WHERE id = $1 AND deleted_at IS NULL \
                  RETURNING id",
@@ -240,6 +246,7 @@ pub async fn update_profile(
             .bind(&display_font_key)
             .bind(&whatsapp_number)
             .bind(&instagram_handle)
+            .bind(req.default_benchmark_margin_pct)
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;

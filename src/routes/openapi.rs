@@ -161,6 +161,20 @@ use crate::services::transfer_service::{
     ReceiveTransferRequest, StockTransferDto, StockTransferItemDto,
 };
 use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBreakdownDto};
+use crate::services::product_plan_promote_service::{PromotePlanRequest, PromotePlanResponseDto};
+use crate::services::product_plan_sim_service::SimulatePlanRequest;
+use crate::services::product_plan_types::{
+    CloneScenarioRequest, CreateProductPlanRequest, PlanLineInputDto, ProductPlanDetailDto,
+    ProductPlanLineDto, ProductPlanScenarioDto, ProductPlanSummaryDto, UpdateProductPlanRequest,
+    UpsertScenarioRequest,
+};
+use crate::services::substitution_group_service::{
+    CreateSubstitutionGroupRequest, SubstitutionGroupDto, UpdateSubstitutionGroupRequest,
+};
+use crate::services::supplier_price_types::{
+    CreateSupplierItemPriceRequest, ItemPriceIntelligenceDto, PoPriceStatsDto,
+    SubstitutionAlternativeDto, SupplierItemPriceDto, UpdateSupplierItemPriceRequest,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -454,7 +468,28 @@ use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBre
         UpdateWorkShiftTemplateRequest,
         UpdatePublicHolidayRequest,
         UpdateLeaveTypeRequest,
-        UpdateTaxTerBracketRequest
+        UpdateTaxTerBracketRequest,
+        SubstitutionGroupDto,
+        CreateSubstitutionGroupRequest,
+        UpdateSubstitutionGroupRequest,
+        SupplierItemPriceDto,
+        CreateSupplierItemPriceRequest,
+        UpdateSupplierItemPriceRequest,
+        PoPriceStatsDto,
+        SubstitutionAlternativeDto,
+        ItemPriceIntelligenceDto,
+        ProductPlanLineDto,
+        ProductPlanScenarioDto,
+        ProductPlanSummaryDto,
+        ProductPlanDetailDto,
+        PlanLineInputDto,
+        CreateProductPlanRequest,
+        UpdateProductPlanRequest,
+        UpsertScenarioRequest,
+        CloneScenarioRequest,
+        SimulatePlanRequest,
+        PromotePlanRequest,
+        PromotePlanResponseDto
     ))
 )]
 pub struct ApiDoc;

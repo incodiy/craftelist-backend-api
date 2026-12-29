@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::services::recipe_hpp_types::{
-    map_db_err, norm_opt_str, parse_dec, RecipeIngredientInput,
+    map_db_err, parse_dec, RecipeIngredientInput,
 };
+use crate::services::substitution_group_service::resolve_dual_sub_group;
 
 pub(crate) type RecipeRow = (
     Uuid,
@@ -26,6 +27,7 @@ pub(crate) type RecipeRow = (
     Decimal,
     Decimal,
     i32,
+    Decimal,
 );
 
 type RecipeIngRow = (
@@ -34,6 +36,7 @@ type RecipeIngRow = (
     bool,
     bool,
     Option<String>,
+    Option<Uuid>,
     String,
     String,
     String,
@@ -51,6 +54,7 @@ pub struct RecipeIngredientDto {
     pub scales_with_yield: bool,
     pub is_packaging: bool,
     pub substitution_group: Option<String>,
+    pub substitution_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -70,6 +74,7 @@ pub struct RecipeDto {
     pub profit_low_pct: String,
     pub profit_high_pct: String,
     pub estimated_prep_minutes: i32,
+    pub bake_loss_pct: String,
     pub ingredients: Vec<RecipeIngredientDto>,
 }
 
@@ -87,6 +92,7 @@ pub struct UpsertRecipeRequest {
     pub profit_low_pct: Option<String>,
     pub profit_high_pct: Option<String>,
     pub estimated_prep_minutes: Option<i32>,
+    pub bake_loss_pct: Option<String>,
     pub ingredients: Vec<RecipeIngredientInput>,
 }
 
@@ -113,6 +119,7 @@ pub(crate) fn map_recipe(r: RecipeRow, ingredients: Vec<RecipeIngredientDto>) ->
         profit_low_pct: r.12.to_string(),
         profit_high_pct: r.13.to_string(),
         estimated_prep_minutes: r.14,
+        bake_loss_pct: r.15.normalize().to_string(),
         ingredients,
     }
 }
@@ -124,10 +131,12 @@ pub(crate) async fn fetch_recipe_ing_dtos(
 ) -> AppResult<Vec<RecipeIngredientDto>> {
     let rows: Vec<RecipeIngRow> = sqlx::query_as(
         "SELECT ri.inventory_item_id, ri.qty_per_base_recipe, ri.scales_with_yield, \
-                ri.is_packaging, COALESCE(ri.substitution_group, ii.substitution_group), \
+                ri.is_packaging, COALESCE(sg.code, ri.substitution_group, ii.substitution_group), \
+                COALESCE(ri.substitution_group_id, ii.substitution_group_id), \
                 ii.sku_code, ii.name, ii.item_type::text, ii.reference_unit_cost \
          FROM recipe_ingredients ri \
          JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
+         LEFT JOIN substitution_groups sg ON sg.id = COALESCE(ri.substitution_group_id, ii.substitution_group_id) AND sg.tenant_id = ri.tenant_id AND sg.deleted_at IS NULL \
          WHERE ri.tenant_id = $1 AND ri.recipe_id = $2 AND ri.deleted_at IS NULL \
          ORDER BY ri.created_at ASC, ii.sku_code ASC",
     )
@@ -145,10 +154,11 @@ pub(crate) async fn fetch_recipe_ing_dtos(
             scales_with_yield: x.2,
             is_packaging: x.3,
             substitution_group: x.4,
-            sku_code: x.5,
-            item_name: x.6,
-            item_type: x.7,
-            reference_unit_cost: x.8.to_string(),
+            substitution_group_id: x.5,
+            sku_code: x.6,
+            item_name: x.7,
+            item_type: x.8,
+            reference_unit_cost: x.9.to_string(),
         })
         .collect())
 }
@@ -169,6 +179,7 @@ pub(crate) async fn fetch_recipe_ing_dtos_batch(
         bool,
         bool,
         Option<String>,
+        Option<Uuid>,
         String,
         String,
         String,
@@ -176,10 +187,12 @@ pub(crate) async fn fetch_recipe_ing_dtos_batch(
     );
     let rows: Vec<RecipeIngDbRow> = sqlx::query_as(
         "SELECT ri.recipe_id, ri.inventory_item_id, ri.qty_per_base_recipe, ri.scales_with_yield, \
-                ri.is_packaging, COALESCE(ri.substitution_group, ii.substitution_group), \
+                ri.is_packaging, COALESCE(sg.code, ri.substitution_group, ii.substitution_group), \
+                COALESCE(ri.substitution_group_id, ii.substitution_group_id), \
                 ii.sku_code, ii.name, ii.item_type::text, ii.reference_unit_cost \
          FROM recipe_ingredients ri \
          JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
+         LEFT JOIN substitution_groups sg ON sg.id = COALESCE(ri.substitution_group_id, ii.substitution_group_id) AND sg.tenant_id = ri.tenant_id AND sg.deleted_at IS NULL \
          WHERE ri.tenant_id = $1 AND ri.recipe_id = ANY($2) AND ri.deleted_at IS NULL \
          ORDER BY ri.created_at ASC, ii.sku_code ASC",
     )
@@ -196,10 +209,11 @@ pub(crate) async fn fetch_recipe_ing_dtos_batch(
             scales_with_yield: x.3,
             is_packaging: x.4,
             substitution_group: x.5,
-            sku_code: x.6,
-            item_name: x.7,
-            item_type: x.8,
-            reference_unit_cost: x.9.to_string(),
+            substitution_group_id: x.6,
+            sku_code: x.7,
+            item_name: x.8,
+            item_type: x.9,
+            reference_unit_cost: x.10.to_string(),
         });
     }
     Ok(grouped)
@@ -226,17 +240,24 @@ pub(crate) async fn sync_recipe_ingredients(
 
     for ing in ingredients {
         let qty = parse_dec("qty_per_base_recipe", &ing.qty_per_base_recipe)?;
-        let sub_grp = norm_opt_str(ing.substitution_group.clone());
+        let (sg_id, sg_code) = resolve_dual_sub_group(
+            tx,
+            tenant_id,
+            ing.substitution_group_id,
+            ing.substitution_group.as_deref(),
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO recipe_ingredients \
                 (id, tenant_id, recipe_id, inventory_item_id, qty_per_base_recipe, \
-                 scales_with_yield, is_packaging, substitution_group) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
+                 scales_with_yield, is_packaging, substitution_group, substitution_group_id) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \
              ON CONFLICT (tenant_id, recipe_id, inventory_item_id) DO UPDATE SET \
                 qty_per_base_recipe = EXCLUDED.qty_per_base_recipe, \
                 scales_with_yield = EXCLUDED.scales_with_yield, \
                 is_packaging = EXCLUDED.is_packaging, \
                 substitution_group = EXCLUDED.substitution_group, \
+                substitution_group_id = EXCLUDED.substitution_group_id, \
                 deleted_at = NULL, \
                 updated_at = NOW()",
         )
@@ -247,7 +268,8 @@ pub(crate) async fn sync_recipe_ingredients(
         .bind(qty)
         .bind(ing.scales_with_yield)
         .bind(ing.is_packaging)
-        .bind(sub_grp)
+        .bind(sg_code)
+        .bind(sg_id)
         .execute(&mut **tx)
         .await
         .map_err(map_db_err)?;
@@ -263,12 +285,18 @@ pub(crate) async fn insert_recipe_ingredients(
 ) -> AppResult<()> {
     for ing in ingredients {
         let qty = parse_dec("qty_per_base_recipe", &ing.qty_per_base_recipe)?;
-        let sub_grp = norm_opt_str(ing.substitution_group.clone());
+        let (sg_id, sg_code) = resolve_dual_sub_group(
+            tx,
+            tenant_id,
+            ing.substitution_group_id,
+            ing.substitution_group.as_deref(),
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO recipe_ingredients \
                 (id, tenant_id, recipe_id, inventory_item_id, qty_per_base_recipe, \
-                 scales_with_yield, is_packaging, substitution_group) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                 scales_with_yield, is_packaging, substitution_group, substitution_group_id) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(Uuid::now_v7())
         .bind(tenant_id)
@@ -277,7 +305,8 @@ pub(crate) async fn insert_recipe_ingredients(
         .bind(qty)
         .bind(ing.scales_with_yield)
         .bind(ing.is_packaging)
-        .bind(sub_grp)
+        .bind(sg_code)
+        .bind(sg_id)
         .execute(&mut **tx)
         .await
         .map_err(map_db_err)?;

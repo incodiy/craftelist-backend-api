@@ -18,14 +18,21 @@ use crate::routes::recipe_dto::{
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
 use crate::services::recipe_hpp_types::{
-    map_db_err, parse_pct, parse_pos_dec, validate_recipe_ingredients_depth, HppSimulateInput,
-    HppSimulationDto, RecipeIngredientInput,
+    map_db_err, parse_opt_dec, parse_pct, parse_pos_dec, validate_recipe_ingredients_depth,
+    HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
 };
 use crate::AppState;
 
 const RECIPE_COLS: &str = "id, output_inventory_item_id, name, version, is_active, \
     base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-    ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes";
+    ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes, bake_loss_pct";
+
+fn validate_bake_loss(raw: Decimal) -> AppResult<Decimal> {
+    if raw < Decimal::ZERO || raw >= Decimal::from(100) {
+        return Err(AppError::validation("bake_loss_pct", "Susut panggang harus >= 0 dan < 100"));
+    }
+    Ok(raw)
+}
 
 fn validate_recipe_prep(raw: i32) -> AppResult<i32> {
     if !(0..=10080).contains(&raw) {
@@ -147,12 +154,13 @@ pub async fn create_recipe(
     let name = non_empty("name", &req.name)?;
     let n = parse_recipe_nums(&req, None)?;
     let est_prep = validate_recipe_prep(req.estimated_prep_minutes.unwrap_or(0))?;
+    let bake_loss = validate_bake_loss(parse_opt_dec("bake_loss_pct", req.bake_loss_pct.as_deref())?.unwrap_or(Decimal::ZERO))?;
     let id = Uuid::now_v7();
     let sql = format!(
         "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, is_active, \
          base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes) \
-         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {RECIPE_COLS}"
+         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes, bake_loss_pct) \
+         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING {RECIPE_COLS}"
     );
     let dto: RecipeDto = with_tenant_tx(
         &st.pg,
@@ -194,6 +202,7 @@ pub async fn create_recipe(
                 .bind(n.p_lo)
                 .bind(n.p_hi)
                 .bind(est_prep)
+                .bind(bake_loss)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -221,11 +230,16 @@ pub async fn update_recipe(
         Some(m) => Some(validate_recipe_prep(m)?),
         None => None,
     };
+    let req_loss = match parse_opt_dec("bake_loss_pct", req.bake_loss_pct.as_deref())? {
+        Some(v) => Some(validate_bake_loss(v)?),
+        None => None,
+    };
     let sql = format!(
         "UPDATE recipes SET output_inventory_item_id=$3, name=$4, base_recipe_multiplier=$5, \
          expected_yield_qty=$6, labor_low_pct=$7, labor_high_pct=$8, ops_low_pct=$9, \
          ops_high_pct=$10, risk_pct=$11, profit_low_pct=$12, profit_high_pct=$13, \
-         estimated_prep_minutes=COALESCE($14, estimated_prep_minutes), updated_at=NOW() \
+         estimated_prep_minutes=COALESCE($14, estimated_prep_minutes), \
+         bake_loss_pct=COALESCE($15, bake_loss_pct), updated_at=NOW() \
          WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING {RECIPE_COLS}"
     );
     let dto: Option<RecipeDto> = with_tenant_tx(
@@ -291,6 +305,7 @@ pub async fn update_recipe(
                 .bind(n.p_lo)
                 .bind(n.p_hi)
                 .bind(req_prep)
+                .bind(req_loss)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -368,8 +383,8 @@ pub async fn clone_recipe(
     let ins_sql = format!(
         "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, is_active, \
          base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes) \
-         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {RECIPE_COLS}"
+         ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes, bake_loss_pct) \
+         VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING {RECIPE_COLS}"
     );
     let dto: RecipeDto = with_tenant_tx(
         &st.pg,
@@ -397,6 +412,7 @@ pub async fn clone_recipe(
                         scales_with_yield: i.scales_with_yield,
                         is_packaging: i.is_packaging,
                         substitution_group: i.substitution_group,
+                        substitution_group_id: i.substitution_group_id,
                     })
                     .collect();
             let out_type =
@@ -435,6 +451,7 @@ pub async fn clone_recipe(
                 .bind(s.12)
                 .bind(s.13)
                 .bind(s.14)
+                .bind(s.15)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;

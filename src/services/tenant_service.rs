@@ -32,6 +32,7 @@ pub struct TenantProfileDto {
     pub tax_enabled: bool,
     pub tax_rate_pct: String,
     pub service_charge_pct: String,
+    pub default_benchmark_margin_pct: String,
     pub status: String,
     pub white_label_enabled: bool,
     pub logo_asset_id: Option<Uuid>,
@@ -55,6 +56,8 @@ pub struct UpdateTenantProfileRequest {
     pub tax_rate_pct: Option<Decimal>,
     #[schema(value_type = Option<String>)]
     pub service_charge_pct: Option<Decimal>,
+    #[schema(value_type = Option<String>)]
+    pub default_benchmark_margin_pct: Option<Decimal>,
     pub logo_asset_id: Option<Uuid>,
     #[serde(default)]
     pub clear_logo: Option<bool>,
@@ -127,6 +130,16 @@ pub fn validate_tax_rate(rate: Decimal, field: &str) -> AppResult<()> {
         return Err(AppError::validation(
             field,
             "Persentase harus di antara 0 dan 100",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_benchmark_margin(rate: Decimal) -> AppResult<()> {
+    if rate < Decimal::ZERO || rate >= Decimal::from(100) {
+        return Err(AppError::validation(
+            "default_benchmark_margin_pct",
+            "Margin benchmark harus >= 0 dan < 100",
         ));
     }
     Ok(())

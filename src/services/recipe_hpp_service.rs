@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use craftelist_core::{
-    simulate_hpp, ComponentKind, CoreError, HppSimulationRequest, OverheadPercentages,
-    RecipeLineInput, SubRecipeSpec, SubstitutionRule,
+    resolve_weight_grams_per_unit, simulate_hpp, ComponentKind, CoreError, HppSimulationRequest,
+    OverheadPercentages, RecipeLineInput, SubRecipeSpec, SubstitutionRule,
 };
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::services::recipe_hpp_types::{
-    infer_weight_grams_per_unit, map_db_err, parse_opt_dec, parse_pct, ExpandedLineDto,
-    HppSimulateInput, HppSimulationDto, IngredientJoinedRow,
+    map_db_err, parse_opt_dec, parse_pct, ExpandedLineDto, HppSimulateInput, HppSimulationDto,
+    IngredientJoinedRow,
 };
 
 type RecipeHeaderRow = (
@@ -54,11 +54,12 @@ async fn load_recipe_ingredients(
 ) -> AppResult<Vec<IngredientJoinedRow>> {
     sqlx::query_as(
         "SELECT ri.inventory_item_id, ri.qty_per_base_recipe, ri.scales_with_yield, \
-                ri.is_packaging, ri.substitution_group, ii.sku_code, ii.name, \
-                ii.item_type::text, ii.reference_unit_cost, ii.substitution_group, u.code \
+                ri.is_packaging, COALESCE(sg.code, ri.substitution_group), ii.sku_code, ii.name, \
+                ii.item_type::text, ii.reference_unit_cost, ii.substitution_group, u.code, ii.grams_per_base_unit \
          FROM recipe_ingredients ri \
          JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
          JOIN units u ON u.id = ii.base_unit_id \
+         LEFT JOIN substitution_groups sg ON sg.id = COALESCE(ri.substitution_group_id, ii.substitution_group_id) AND sg.tenant_id = ri.tenant_id AND sg.deleted_at IS NULL \
          WHERE ri.tenant_id = $1 AND ri.recipe_id = $2 AND ri.deleted_at IS NULL \
          ORDER BY ri.created_at ASC, ii.sku_code ASC",
     )
@@ -127,8 +128,8 @@ async fn build_line_and_subs(
                 "Sub-recipe maksimal 1 level (rekursi 2-level dilarang)",
             ));
         }
-        let child_hdr: Option<(Uuid, Decimal, Decimal)> = sqlx::query_as(
-            "SELECT id, base_recipe_multiplier, expected_yield_qty FROM recipes \
+        let child_hdr: Option<(Uuid, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT id, base_recipe_multiplier, expected_yield_qty, bake_loss_pct FROM recipes \
              WHERE tenant_id = $1 AND output_inventory_item_id = $2 \
                AND is_active = true AND deleted_at IS NULL \
              ORDER BY version DESC LIMIT 1",
@@ -138,11 +139,16 @@ async fn build_line_and_subs(
         .fetch_optional(&mut **tx)
         .await
         .map_err(map_db_err)?;
-        let Some((child_id, child_mult, child_yield)) = child_hdr else {
+        let Some((child_id, child_mult, child_yield, child_loss)) = child_hdr else {
             return Err(AppError::validation(
                 "ingredients",
                 format!("Sub-recipe '{}' belum memiliki resep aktif", row.5),
             ));
+        };
+        let eff_child_yield = if child_loss > Decimal::ZERO {
+            child_yield * (Decimal::ONE - child_loss / Decimal::from(100))
+        } else {
+            child_yield
         };
         let child_rows = load_recipe_ingredients(tx, tenant_id, child_id).await?;
         let mut child_lines = Vec::with_capacity(child_rows.len());
@@ -164,10 +170,11 @@ async fn build_line_and_subs(
                 unit_cost: Some(crow.8),
                 package_price: None,
                 package_size: None,
-                weight_grams_per_unit: infer_weight_grams_per_unit(
+                weight_grams_per_unit: resolve_weight_grams_per_unit(
+                    crow.11,
                     &crow.10,
                     ckind == ComponentKind::Packaging,
-                ),
+                ).0,
                 scale_with_multiplier: true,
                 sub_recipe: None,
             });
@@ -184,7 +191,7 @@ async fn build_line_and_subs(
             scale_with_multiplier: row.2,
             sub_recipe: Some(SubRecipeSpec {
                 code: row.5.clone(),
-                yield_qty: child_yield,
+                yield_qty: eff_child_yield,
                 lines: child_lines,
             }),
         });
@@ -199,10 +206,11 @@ async fn build_line_and_subs(
         unit_cost: Some(row.8),
         package_price: None,
         package_size: None,
-        weight_grams_per_unit: infer_weight_grams_per_unit(
+        weight_grams_per_unit: resolve_weight_grams_per_unit(
+            row.11,
             &row.10,
             kind == ComponentKind::Packaging,
-        ),
+        ).0,
         scale_with_multiplier: row.2,
         sub_recipe: None,
     })
@@ -254,6 +262,14 @@ pub async fn simulate_recipe_hpp_in_tx(
             .push(build_line_and_subs(tx, tenant_id, row, 0, &sim.substitutions, &mut subs).await?);
     }
 
+    let tenant_bm: (Decimal,) = sqlx::query_as(
+        "SELECT default_benchmark_margin_pct FROM tenants WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
     let hundred = Decimal::from(100);
     let core_req = HppSimulationRequest {
         sku_code: h.1,
@@ -278,7 +294,7 @@ pub async fn simulate_recipe_hpp_in_tx(
             profit_low: parse_pct("profit_low_pct", sim.profit_low_pct.as_deref(), h.9)? / hundred,
             profit_high: parse_pct("profit_high_pct", sim.profit_high_pct.as_deref(), h.10)?
                 / hundred,
-            benchmark_margin: Decimal::new(36, 2),
+            benchmark_margin: tenant_bm.0 / hundred,
         },
         lines,
         substitutions: subs,
@@ -311,10 +327,12 @@ pub async fn simulate_recipe_hpp_in_tx(
         recommended_price_low: res.recommended_price_unit_low.to_string(),
         recommended_price_high: res.recommended_price_unit_high.to_string(),
         benchmark_price_unit: res.benchmark_price_unit.to_string(),
+        benchmark_margin_pct: tenant_bm.0.normalize().to_string(),
         active_selling_price_low: res.active_selling_price_low.to_string(),
         total_revenue_low: res.total_revenue_low.to_string(),
         net_profit_batch_low: res.net_profit_batch_low.to_string(),
         net_profit_unit_low: res.net_profit_unit_low.to_string(),
+        net_profit_unit_high: (res.active_selling_price_low - res.hpp_murni_unit_low).to_string(),
         net_profit_unit_low_rounded: res.net_profit_unit_low_rounded.to_string(),
         net_margin_pct_low: res.net_margin_pct_low.to_string(),
         take_home_pay_batch_low: res.take_home_batch_low.to_string(),

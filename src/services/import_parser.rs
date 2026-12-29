@@ -95,6 +95,8 @@ pub fn headers_for(import_type: &str) -> AppResult<&'static [&'static str]> {
             "default_shelf_life_days",
             "default_storage_location_code",
             "substitution_group",
+            "grams_per_base_unit",
+            "preferred_supplier_code",
         ]),
         "PRODUCTS" => Ok(&[
             "product_name",
@@ -121,6 +123,7 @@ pub fn headers_for(import_type: &str) -> AppResult<&'static [&'static str]> {
             "scales_with_yield",
             "is_packaging",
             "substitution_group",
+            "bake_loss_pct",
         ]),
         "OPENING_LOTS" => Ok(&[
             "outlet_code",
@@ -178,6 +181,8 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
                 "180",
                 "RAK-A1",
                 "",
+                "",
+                "",
             ],
         ),
         "PRODUCTS" => (
@@ -210,6 +215,7 @@ pub fn build_template_csv(import_type: &str) -> AppResult<(&'static str, String)
                 "true",
                 "false",
                 "",
+                "0",
             ],
         ),
         "OPENING_LOTS" => (

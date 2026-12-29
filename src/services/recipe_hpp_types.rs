@@ -21,6 +21,7 @@ pub type IngredientJoinedRow = (
     Decimal,
     Option<String>,
     String,
+    Option<Decimal>,
 );
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -30,6 +31,7 @@ pub struct RecipeIngredientInput {
     pub scales_with_yield: bool,
     pub is_packaging: bool,
     pub substitution_group: Option<String>,
+    pub substitution_group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, ToSchema)]
@@ -81,10 +83,12 @@ pub struct HppSimulationDto {
     pub recommended_price_low: String,
     pub recommended_price_high: String,
     pub benchmark_price_unit: String,
+    pub benchmark_margin_pct: String,
     pub active_selling_price_low: String,
     pub total_revenue_low: String,
     pub net_profit_batch_low: String,
     pub net_profit_unit_low: String,
+    pub net_profit_unit_high: String,
     pub net_profit_unit_low_rounded: String,
     pub net_margin_pct_low: String,
     pub take_home_pay_batch_low: String,
@@ -155,15 +159,7 @@ pub fn map_db_err(err: sqlx::Error) -> AppError {
 }
 
 pub fn infer_weight_grams_per_unit(unit_code: &str, is_packaging: bool) -> Decimal {
-    if is_packaging {
-        return Decimal::ZERO;
-    }
-    match unit_code.trim().to_ascii_lowercase().as_str() {
-        "kg" | "l" | "liter" => Decimal::from(1000),
-        "butir" | "btr" => Decimal::from(50),
-        "gr" | "g" | "gram" | "ml" => Decimal::ONE,
-        _ => Decimal::ONE,
-    }
+    craftelist_core::resolve_weight_grams_per_unit(None, unit_code, is_packaging).0
 }
 
 /// Enforces max 1-level SUB_RECIPE depth in both directions and rejects self-reference.

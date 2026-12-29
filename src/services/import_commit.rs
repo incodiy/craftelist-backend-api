@@ -11,6 +11,7 @@ use crate::services::import_parser::{
 };
 use crate::services::import_service::ImportCommitSummary;
 use crate::services::recipe_hpp_types::map_db_err;
+use crate::services::substitution_group_service::ensure_sub_group_for_csv;
 
 fn col(row: &HashMap<String, String>, key: &str) -> String {
     row.get(key).map(|s| s.trim().to_owned()).unwrap_or_default()
@@ -56,6 +57,7 @@ async fn commit_inventory_items(
     let cats = lookup_map(tx, "SELECT LOWER(name), id FROM categories WHERE tenant_id=$1 AND deleted_at IS NULL", tenant_id).await?;
     let units = lookup_map(tx, "SELECT LOWER(code), id FROM units WHERE tenant_id=$1 AND deleted_at IS NULL", tenant_id).await?;
     let locs = lookup_map(tx, "SELECT LOWER(code), id FROM storage_locations WHERE tenant_id=$1 AND deleted_at IS NULL", tenant_id).await?;
+    let suppliers = lookup_map(tx, "SELECT UPPER(code), id FROM suppliers WHERE tenant_id=$1 AND deleted_at IS NULL", tenant_id).await?;
     let existing = lookup_map(tx, "SELECT UPPER(sku_code), id FROM inventory_items WHERE tenant_id=$1 AND deleted_at IS NULL", tenant_id).await?;
     let mut summary = ImportCommitSummary::default();
 
@@ -79,7 +81,21 @@ async fn commit_inventory_items(
         let min_alert = if min_raw.is_empty() { Decimal::ZERO } else { parse_decimal_opt(&min_raw, "min_stock_alert", false)? };
         let shelf_raw = col(row, "default_shelf_life_days");
         let shelf_days: Option<i32> = if shelf_raw.is_empty() { None } else { Some(shelf_raw.parse().map_err(|_| AppError::validation("default_shelf_life_days", "Masa simpan harus bilangan bulat"))?) };
-        let sub_group = { let s = col(row, "substitution_group"); if s.is_empty() { None } else { Some(s) } };
+        let grams_raw = col(row, "grams_per_base_unit");
+        let grams_unit: Option<Decimal> = if grams_raw.is_empty() { None } else { Some(parse_decimal_opt(&grams_raw, "grams_per_base_unit", false)?) };
+        let sup_code = col(row, "preferred_supplier_code").to_ascii_uppercase();
+        let pref_sup_id = if sup_code.is_empty() {
+            None
+        } else {
+            Some(*suppliers.get(&sup_code).ok_or_else(|| AppError::validation("preferred_supplier_code", format!("Supplier '{sup_code}' tidak ditemukan")))?)
+        };
+        let sub_raw = col(row, "substitution_group");
+        let (sg_id, sg_code) = if sub_raw.is_empty() {
+            (None, None)
+        } else {
+            let (id, code) = ensure_sub_group_for_csv(tx, tenant_id, &sub_raw).await?;
+            (Some(id), Some(code))
+        };
 
         if let Some(id) = existing.get(&sku) {
             sqlx::query(
@@ -87,24 +103,30 @@ async fn commit_inventory_items(
                  base_unit_id=$4, purchase_unit_id=COALESCE($5, purchase_unit_id), pack_size_base_qty=$6, \
                  reference_unit_cost=$7, min_stock_alert=$8, default_shelf_life_days=COALESCE($9, default_shelf_life_days), \
                  default_storage_location_id=COALESCE($10, default_storage_location_id), \
-                 substitution_group=COALESCE($11, substitution_group), updated_at=NOW() \
-                 WHERE id=$12 AND tenant_id=$13",
+                 substitution_group=COALESCE($11, substitution_group), \
+                 substitution_group_id=COALESCE($12, substitution_group_id), \
+                 grams_per_base_unit=COALESCE($13, grams_per_base_unit), \
+                 preferred_supplier_id=COALESCE($14, preferred_supplier_id), updated_at=NOW() \
+                 WHERE id=$15 AND tenant_id=$16",
             )
             .bind(&name).bind(&item_type).bind(cat_id).bind(base_unit_id)
             .bind(purchase_unit_id).bind(pack_qty).bind(ref_cost).bind(min_alert)
-            .bind(shelf_days).bind(loc_id).bind(&sub_group).bind(id).bind(tenant_id)
+            .bind(shelf_days).bind(loc_id).bind(&sg_code).bind(sg_id)
+            .bind(grams_unit).bind(pref_sup_id).bind(id).bind(tenant_id)
             .execute(&mut **tx).await.map_err(map_db_err)?;
             summary.updated_count += 1;
         } else {
             sqlx::query(
                 "INSERT INTO inventory_items (id, tenant_id, sku_code, name, item_type, category_id, \
                  base_unit_id, purchase_unit_id, pack_size_base_qty, reference_unit_cost, min_stock_alert, \
-                 default_shelf_life_days, default_storage_location_id, substitution_group) \
-                 VALUES ($1,$2,$3,$4,$5::inventory_item_type,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+                 default_shelf_life_days, default_storage_location_id, substitution_group, \
+                 substitution_group_id, grams_per_base_unit, preferred_supplier_id) \
+                 VALUES ($1,$2,$3,$4,$5::inventory_item_type,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
             )
             .bind(Uuid::now_v7()).bind(tenant_id).bind(&sku).bind(&name).bind(&item_type)
             .bind(cat_id).bind(base_unit_id).bind(purchase_unit_id).bind(pack_qty)
-            .bind(ref_cost).bind(min_alert).bind(shelf_days).bind(loc_id).bind(&sub_group)
+            .bind(ref_cost).bind(min_alert).bind(shelf_days).bind(loc_id).bind(&sg_code)
+            .bind(sg_id).bind(grams_unit).bind(pref_sup_id)
             .execute(&mut **tx).await.map_err(map_db_err)?;
             summary.created_count += 1;
         }
@@ -206,7 +228,15 @@ async fn commit_recipes(
         let qty = parse_decimal_opt(&col(row, "qty_per_base_recipe"), "qty_per_base_recipe", false)?;
         let scales = parse_bool_field(&col(row, "scales_with_yield"), true)?;
         let is_pkg = parse_bool_field(&col(row, "is_packaging"), false)?;
-        let sub_group = { let s = col(row, "substitution_group"); if s.is_empty() { None } else { Some(s) } };
+        let loss_raw = col(row, "bake_loss_pct");
+        let bake_loss = if loss_raw.is_empty() { Decimal::ZERO } else { parse_decimal_opt(&loss_raw, "bake_loss_pct", false)? };
+        let sub_raw = col(row, "substitution_group");
+        let (sg_id, sg_code) = if sub_raw.is_empty() {
+            (None, None)
+        } else {
+            let (id, code) = ensure_sub_group_for_csv(tx, tenant_id, &sub_raw).await?;
+            (Some(id), Some(code))
+        };
 
         let rid = if let Some(existing_id) = recipe_ids.get(&rkey).copied() {
             existing_id
@@ -214,10 +244,10 @@ async fn commit_recipes(
             let new_id = Uuid::now_v7();
             sqlx::query(
                 "INSERT INTO recipes (id, tenant_id, output_inventory_item_id, name, version, \
-                 is_active, base_recipe_multiplier, expected_yield_qty) \
-                 VALUES ($1,$2,$3,$4,1,true,$5,$6)",
+                 is_active, base_recipe_multiplier, expected_yield_qty, bake_loss_pct) \
+                 VALUES ($1,$2,$3,$4,1,true,$5,$6,$7)",
             )
-            .bind(new_id).bind(tenant_id).bind(out_id).bind(&rname).bind(mult.max(Decimal::ONE)).bind(yield_qty)
+            .bind(new_id).bind(tenant_id).bind(out_id).bind(&rname).bind(mult.max(Decimal::ONE)).bind(yield_qty).bind(bake_loss)
             .execute(&mut **tx).await.map_err(map_db_err)?;
             recipe_ids.insert(rkey, new_id);
             summary.created_count += 1;
@@ -226,14 +256,15 @@ async fn commit_recipes(
 
         sqlx::query(
             "INSERT INTO recipe_ingredients (id, tenant_id, recipe_id, inventory_item_id, \
-             qty_per_base_recipe, scales_with_yield, is_packaging, substitution_group) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
+             qty_per_base_recipe, scales_with_yield, is_packaging, substitution_group, substitution_group_id) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \
              ON CONFLICT (tenant_id, recipe_id, inventory_item_id) DO UPDATE SET \
              qty_per_base_recipe=EXCLUDED.qty_per_base_recipe, scales_with_yield=EXCLUDED.scales_with_yield, \
-             is_packaging=EXCLUDED.is_packaging, substitution_group=EXCLUDED.substitution_group, updated_at=NOW()",
+             is_packaging=EXCLUDED.is_packaging, substitution_group=EXCLUDED.substitution_group, \
+             substitution_group_id=EXCLUDED.substitution_group_id, updated_at=NOW()",
         )
         .bind(Uuid::now_v7()).bind(tenant_id).bind(rid).bind(ing_id).bind(qty)
-        .bind(scales).bind(is_pkg).bind(&sub_group)
+        .bind(scales).bind(is_pkg).bind(&sg_code).bind(sg_id)
         .execute(&mut **tx).await.map_err(map_db_err)?;
     }
     Ok(summary)

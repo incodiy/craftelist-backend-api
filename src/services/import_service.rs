@@ -218,6 +218,13 @@ pub async fn load_lookup_sets(
     .fetch_all(&mut **tx)
     .await
     .map_err(map_db_err)?;
+    let suppliers: Vec<(String,)> = sqlx::query_as(
+        "SELECT UPPER(code) FROM suppliers WHERE tenant_id=$1 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
     Ok(ImportLookups {
         categories: cats.into_iter().map(|r| r.0).collect(),
         units: units.into_iter().map(|r| r.0).collect(),
@@ -225,6 +232,7 @@ pub async fn load_lookup_sets(
         outlets: outlets.into_iter().map(|r| r.0).collect(),
         skus: skus.into_iter().map(|r| r.0).collect(),
         lot_codes: lot_codes.into_iter().map(|r| r.0).collect(),
+        suppliers: suppliers.into_iter().map(|r| r.0).collect(),
     })
 }
 
@@ -235,6 +243,7 @@ pub struct ImportLookups {
     pub outlets: HashSet<String>,
     pub skus: HashSet<String>,
     pub lot_codes: HashSet<String>,
+    pub suppliers: HashSet<String>,
 }
 
 fn col(row: &HashMap<String, String>, key: &str) -> String {
@@ -285,6 +294,14 @@ fn validate_row(
                     let _ = parse_decimal_opt(&v, f, false).map_err(|e| e.to_string())?;
                 }
             }
+            let grams = col(row, "grams_per_base_unit");
+            if !grams.is_empty() && parse_decimal_opt(&grams, "grams_per_base_unit", false).map_err(|e| e.to_string())? <= Decimal::ZERO {
+                return Err("grams_per_base_unit wajib lebih dari 0".to_owned());
+            }
+            let sup_code = col(row, "preferred_supplier_code").to_ascii_uppercase();
+            if !sup_code.is_empty() && !lk.suppliers.contains(&sup_code) {
+                return Err(format!("Kode supplier '{sup_code}' tidak ditemukan di Master Supplier (tidak dibuat otomatis)"));
+            }
         }
         "PRODUCTS" => {
             let vsku = col(row, "variant_sku").to_ascii_uppercase();
@@ -330,6 +347,13 @@ fn validate_row(
             }
             if parse_decimal_opt(&col(row, "qty_per_base_recipe"), "qty_per_base_recipe", false).map_err(|e| e.to_string())? <= Decimal::ZERO {
                 return Err("qty_per_base_recipe wajib lebih dari 0".to_owned());
+            }
+            let loss = col(row, "bake_loss_pct");
+            if !loss.is_empty() {
+                let d = parse_decimal_opt(&loss, "bake_loss_pct", false).map_err(|e| e.to_string())?;
+                if d >= Decimal::from(100) {
+                    return Err("bake_loss_pct wajib >= 0 dan < 100".to_owned());
+                }
             }
         }
         "OPENING_LOTS" => {

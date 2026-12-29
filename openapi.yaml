@@ -3815,6 +3815,181 @@ paths:
       parameters: [{ name: job_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedDownloadUrlEnvelope' } } } }
+  /masters/substitution-groups:
+    get:
+      tags: [Product Studio]
+      summary: Daftar grup substitusi bahan dinamis
+      operationId: listSubstitutionGroups
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    post:
+      tags: [Product Studio]
+      summary: Tambah grup substitusi bahan
+      operationId: createSubstitutionGroup
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /masters/substitution-groups/{id}:
+    get:
+      tags: [Product Studio]
+      summary: Detail grup substitusi
+      operationId: getSubstitutionGroup
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    patch:
+      tags: [Product Studio]
+      summary: Perbarui grup substitusi (sinkron dua kolom teks deprecated)
+      operationId: updateSubstitutionGroup
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    delete:
+      tags: [Product Studio]
+      summary: Hapus grup substitusi (409 bila masih dipakai)
+      operationId: deleteSubstitutionGroup
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /supplier-item-prices:
+    get:
+      tags: [Product Studio]
+      summary: Daftar penawaran harga supplier (OWNER only)
+      operationId: listSupplierItemPrices
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    post:
+      tags: [Product Studio]
+      summary: Tambah penawaran harga supplier (OWNER only)
+      operationId: createSupplierItemPrice
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /supplier-item-prices/{id}:
+    get:
+      tags: [Product Studio]
+      summary: Detail penawaran supplier
+      operationId: getSupplierItemPrice
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    patch:
+      tags: [Product Studio]
+      summary: Perbarui penawaran supplier
+      operationId: updateSupplierItemPrice
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    delete:
+      tags: [Product Studio]
+      summary: Hapus penawaran supplier
+      operationId: deleteSupplierItemPrice
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /inventory-items/{id}/price-intelligence:
+    get:
+      tags: [Product Studio]
+      summary: Intelijen harga 3-lapis (OWNER only)
+      operationId: getItemPriceIntelligence
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: lookback_days, in: query, required: false, schema: { type: integer, minimum: 7, maximum: 365 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans:
+    get:
+      tags: [Product Studio]
+      summary: Daftar rencana produk R&D (OWNER only)
+      operationId: listProductPlans
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    post:
+      tags: [Product Studio]
+      summary: Buat rencana produk R&D baru (OWNER only)
+      operationId: createProductPlan
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /product-plans/simulate:
+    post:
+      tags: [Product Studio]
+      summary: Simulasi kelayakan Active/Best/Worst stateless (OWNER only)
+      operationId: simulateProductPlan
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans/from-recipe/{recipe_id}:
+    post:
+      tags: [Product Studio]
+      summary: Kloning resep jadi ke draft rencana R&D (422 untuk SUB_RECIPE)
+      operationId: createProductPlanFromRecipe
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /product-plans/{id}:
+    get:
+      tags: [Product Studio]
+      summary: Detail rencana produk dan skenario
+      operationId: getProductPlan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    patch:
+      tags: [Product Studio]
+      summary: Perbarui header rencana produk
+      operationId: updateProductPlan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    delete:
+      tags: [Product Studio]
+      summary: Hapus rencana produk draft
+      operationId: deleteProductPlan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans/{id}/scenarios:
+    post:
+      tags: [Product Studio]
+      summary: Tambah skenario baru pada rencana
+      operationId: createPlanScenario
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /product-plans/{id}/scenarios/{sid}:
+    patch:
+      tags: [Product Studio]
+      summary: Perbarui skenario & baris bahan
+      operationId: updatePlanScenario
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    delete:
+      tags: [Product Studio]
+      summary: Hapus skenario (minimal 1 tersisa)
+      operationId: deletePlanScenario
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans/{id}/scenarios/{sid}/clone:
+    post:
+      tags: [Product Studio]
+      summary: Kloning skenario beserta seluruh baris bahannya
+      operationId: clonePlanScenario
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /product-plans/{id}/promote:
+    post:
+      tags: [Product Studio]
+      summary: Peluncuran atomik ke katalog aktif (NEW_PRODUCT / ADD_VARIANT)
+      operationId: promoteProductPlan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object } } } }
 
 components:
   securitySchemes:
@@ -4123,6 +4298,7 @@ components:
         tax_enabled: { type: boolean }
         tax_rate_pct: { $ref: '#/components/schemas/DecimalString' }
         service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
+        default_benchmark_margin_pct: { $ref: '#/components/schemas/DecimalString' }
         status: { type: string, enum: [TRIAL, ACTIVE, GRACE_PERIOD, SUSPENDED] }
         white_label_enabled: { type: boolean }
         logo_asset_id: { type: string, format: uuid, nullable: true }
@@ -4460,6 +4636,11 @@ components:
             image_url: { type: string, nullable: true }
             base_unit_code: { type: string }
             base_unit_name: { type: string }
+            substitution_group_id: { type: string, format: uuid, nullable: true }
+            substitution_group_code: { type: string, nullable: true }
+            grams_per_base_unit: { type: string, nullable: true }
+            preferred_supplier_id: { type: string, format: uuid, nullable: true }
+            preferred_supplier_name: { type: string, nullable: true }
     InventoryItemEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InventoryItemDto' } } }
     InventoryItemListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/InventoryItemDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -7523,3 +7704,54 @@ components:
       properties:
         effective_to: { type: [string, 'null'], format: date }
         clear_effective_to: { type: boolean }
+    SubstitutionGroupDto:
+      type: object
+      required: [id, code, name, is_active, usage_count]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        is_active: { type: boolean }
+        usage_count: { type: integer }
+    SupplierItemPriceDto:
+      type: object
+      required: [id, supplier_id, supplier_code, supplier_name, inventory_item_id, item_sku_code, item_name, base_unit_code, pack_size_base_qty, pack_price, unit_price_base, is_active, is_expired, quoted_at]
+      properties:
+        id: { type: string, format: uuid }
+        supplier_id: { type: string, format: uuid }
+        supplier_code: { type: string }
+        supplier_name: { type: string }
+        inventory_item_id: { type: string, format: uuid }
+        item_sku_code: { type: string }
+        item_name: { type: string }
+        base_unit_code: { type: string }
+        pack_size_base_qty: { type: string }
+        pack_price: { type: string }
+        unit_price_base: { type: string }
+        lead_time_days: { type: integer, nullable: true }
+        moq_pack_qty: { type: string, nullable: true }
+        is_active: { type: boolean }
+        is_expired: { type: boolean }
+        quoted_at: { type: string, format: date }
+        expires_at: { type: string, format: date, nullable: true }
+        notes: { type: string, nullable: true }
+    ProductPlanSummaryDto:
+      type: object
+      required: [id, name, category_id, category_name, output_unit_id, output_unit_code, status, estimated_prep_minutes, scenario_count, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, nullable: true }
+        name: { type: string }
+        category_id: { type: string, format: uuid }
+        category_name: { type: string }
+        output_unit_id: { type: string, format: uuid }
+        output_unit_code: { type: string }
+        status: { type: string, enum: [DRAFT, READY_FOR_LAUNCH, LAUNCHED, ARCHIVED] }
+        estimated_prep_minutes: { type: integer }
+        scenario_count: { type: integer }
+        launched_product_id: { type: string, format: uuid, nullable: true }
+        launched_variant_id: { type: string, format: uuid, nullable: true }
+        launched_recipe_id: { type: string, format: uuid, nullable: true }
+        launched_scenario_id: { type: string, format: uuid, nullable: true }
+        updated_at: { type: string, format: date-time }

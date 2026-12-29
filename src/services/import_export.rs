@@ -110,6 +110,8 @@ type InvItemRow = (
     Option<i32>,
     Option<String>,
     Option<String>,
+    Option<Decimal>,
+    Option<String>,
 );
 
 async fn fetch_inventory_items_rows(
@@ -120,12 +122,15 @@ async fn fetch_inventory_items_rows(
     let rows: Vec<InvItemRow> = sqlx::query_as(
         "SELECT ii.sku_code, ii.name, ii.item_type::text, c.name, bu.code, pu.code, \
                 ii.pack_size_base_qty, ii.reference_unit_cost, ii.min_stock_alert, \
-                ii.default_shelf_life_days, sl.code, ii.substitution_group \
+                ii.default_shelf_life_days, sl.code, COALESCE(sg.code, ii.substitution_group), \
+                ii.grams_per_base_unit, sup.code \
          FROM inventory_items ii \
          JOIN categories c ON c.id = ii.category_id AND c.tenant_id = ii.tenant_id \
          JOIN units bu ON bu.id = ii.base_unit_id AND bu.tenant_id = ii.tenant_id \
          LEFT JOIN units pu ON pu.id = ii.purchase_unit_id AND pu.tenant_id = ii.tenant_id \
          LEFT JOIN storage_locations sl ON sl.id = ii.default_storage_location_id AND sl.tenant_id = ii.tenant_id \
+         LEFT JOIN substitution_groups sg ON sg.id = ii.substitution_group_id AND sg.tenant_id = ii.tenant_id AND sg.deleted_at IS NULL \
+         LEFT JOIN suppliers sup ON sup.id = ii.preferred_supplier_id AND sup.tenant_id = ii.tenant_id AND sup.deleted_at IS NULL \
          WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL \
          ORDER BY ii.sku_code ASC \
          LIMIT $2",
@@ -152,6 +157,8 @@ async fn fetch_inventory_items_rows(
                 r.9.map(|d| d.to_string()).unwrap_or_default(),
                 r.10.unwrap_or_default(),
                 r.11.unwrap_or_default(),
+                r.12.map(|d| d.normalize().to_string()).unwrap_or_default(),
+                r.13.unwrap_or_default(),
             ]
         })
         .collect())
@@ -229,6 +236,7 @@ type RecipeRow = (
     bool,
     bool,
     Option<String>,
+    Decimal,
 );
 
 async fn fetch_recipes_rows(
@@ -239,11 +247,12 @@ async fn fetch_recipes_rows(
     let rows: Vec<RecipeRow> = sqlx::query_as(
         "SELECT r.name, oi.sku_code, r.expected_yield_qty, r.base_recipe_multiplier, \
                 ii.sku_code, ri.qty_per_base_recipe, ri.scales_with_yield, ri.is_packaging, \
-                ri.substitution_group \
+                COALESCE(sg.code, ri.substitution_group), r.bake_loss_pct \
          FROM recipe_ingredients ri \
          JOIN recipes r ON r.id = ri.recipe_id AND r.tenant_id = ri.tenant_id \
          JOIN inventory_items oi ON oi.id = r.output_inventory_item_id AND oi.tenant_id = r.tenant_id \
          JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.tenant_id = ri.tenant_id \
+         LEFT JOIN substitution_groups sg ON sg.id = ri.substitution_group_id AND sg.tenant_id = ri.tenant_id AND sg.deleted_at IS NULL \
          WHERE ri.tenant_id = $1 AND ri.deleted_at IS NULL AND r.deleted_at IS NULL \
          ORDER BY r.name ASC, ii.sku_code ASC \
          LIMIT $2",
@@ -267,6 +276,7 @@ async fn fetch_recipes_rows(
                 r.6.to_string(),
                 r.7.to_string(),
                 r.8.unwrap_or_default(),
+                r.9.normalize().to_string(),
             ]
         })
         .collect())
