@@ -67,6 +67,13 @@ pub async fn sync_scenario_lines(
         if it == "SUB_RECIPE" && ln.selected_supplier_price_id.is_some() {
             return Err(AppError::validation("selected_supplier_price_id", "Baris SUB_RECIPE diekspansi otomatis dan tidak boleh memilih harga supplier"));
         }
+        let disable_sub = ln.disable_substitution.unwrap_or(false);
+        if disable_sub && ln.substitution_group_id.is_some() {
+            return Err(AppError::validation(
+                "disable_substitution",
+                "Tidak dapat mengunci 'Tanpa Substitusi' sekaligus memilih grup substitusi",
+            ));
+        }
         if let Some(sg_id) = ln.substitution_group_id {
             let _ = resolve_dual_sub_group(tx, tenant_id, Some(sg_id), None).await?;
         }
@@ -80,12 +87,13 @@ pub async fn sync_scenario_lines(
         sqlx::query(
             "INSERT INTO product_plan_lines \
              (id, tenant_id, scenario_id, inventory_item_id, qty_per_base_recipe, scales_with_yield, \
-              is_packaging, substitution_group_id, selected_supplier_price_id, override_unit_cost, sort_order, notes) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+              is_packaging, substitution_group_id, disable_substitution, selected_supplier_price_id, \
+              override_unit_cost, sort_order, notes) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
         )
         .bind(Uuid::now_v7()).bind(tenant_id).bind(scenario_id).bind(ln.inventory_item_id)
         .bind(qty).bind(ln.scales_with_yield.unwrap_or(true)).bind(is_pkg)
-        .bind(ln.substitution_group_id).bind(ln.selected_supplier_price_id).bind(ov_cost)
+        .bind(ln.substitution_group_id).bind(disable_sub).bind(ln.selected_supplier_price_id).bind(ov_cost)
         .bind(ln.sort_order.unwrap_or(idx as i32)).bind(&notes)
         .execute(&mut **tx).await.map_err(map_db_err)?;
     }
@@ -103,6 +111,7 @@ pub async fn fetch_scenario_lines(
         base_unit_code: String, reference_unit_cost: Decimal, grams_per_base_unit: Option<Decimal>,
         qty_per_base_recipe: Decimal, scales_with_yield: bool, is_packaging: bool,
         substitution_group_id: Option<Uuid>, substitution_group_code: Option<String>,
+        substitution_group_name: Option<String>, disable_substitution: bool,
         selected_supplier_price_id: Option<Uuid>, override_unit_cost: Option<Decimal>,
         sort_order: i32, notes: Option<String>,
     }
@@ -111,6 +120,7 @@ pub async fn fetch_scenario_lines(
                 ii.item_type::text AS item_type, bu.code AS base_unit_code, ii.reference_unit_cost, \
                 ii.grams_per_base_unit, ppl.qty_per_base_recipe, ppl.scales_with_yield, \
                 ppl.is_packaging, ppl.substitution_group_id, sg.code AS substitution_group_code, \
+                sg.name AS substitution_group_name, ppl.disable_substitution, \
                 ppl.selected_supplier_price_id, ppl.override_unit_cost, ppl.sort_order, ppl.notes \
          FROM product_plan_lines ppl \
          JOIN inventory_items ii ON ii.id = ppl.inventory_item_id AND ii.tenant_id = ppl.tenant_id \
@@ -128,6 +138,7 @@ pub async fn fetch_scenario_lines(
         qty_per_base_recipe: r.qty_per_base_recipe.normalize().to_string(),
         scales_with_yield: r.scales_with_yield, is_packaging: r.is_packaging,
         substitution_group_id: r.substitution_group_id, substitution_group_code: r.substitution_group_code,
+        substitution_group_name: r.substitution_group_name, disable_substitution: r.disable_substitution,
         selected_supplier_price_id: r.selected_supplier_price_id,
         override_unit_cost: r.override_unit_cost.map(|v| v.normalize().to_string()),
         sort_order: r.sort_order, notes: r.notes,
@@ -277,9 +288,11 @@ pub async fn clone_scenario_in_tx(
     sqlx::query(
         "INSERT INTO product_plan_lines \
          (id, tenant_id, scenario_id, inventory_item_id, qty_per_base_recipe, scales_with_yield, \
-          is_packaging, substitution_group_id, selected_supplier_price_id, override_unit_cost, sort_order, notes) \
+          is_packaging, substitution_group_id, disable_substitution, selected_supplier_price_id, \
+          override_unit_cost, sort_order, notes) \
          SELECT gen_random_uuid(), tenant_id, $1, inventory_item_id, qty_per_base_recipe, scales_with_yield, \
-                is_packaging, substitution_group_id, selected_supplier_price_id, override_unit_cost, sort_order, notes \
+                is_packaging, substitution_group_id, disable_substitution, selected_supplier_price_id, \
+                override_unit_cost, sort_order, notes \
          FROM product_plan_lines WHERE tenant_id = $2 AND scenario_id = $3 AND deleted_at IS NULL",
     )
     .bind(new_id).bind(tenant_id).bind(scenario_id).execute(&mut **tx).await.map_err(map_db_err)?;

@@ -35,6 +35,7 @@ pub mod import_export;
 pub mod import_parser;
 pub mod import_service;
 pub mod inventory_fefo_service;
+pub mod item_substitution_service;
 pub mod master_service;
 pub mod master_validation;
 pub mod member_service;

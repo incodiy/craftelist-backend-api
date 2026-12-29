@@ -15,7 +15,10 @@ use crate::middleware::rbac::{ROLE_ADMIN_OUTLET, ROLE_KITCHEN_WAREHOUSE, ROLE_OW
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::page_meta;
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
-use crate::services::price_intelligence_service::get_item_price_intelligence_in_tx;
+use crate::services::price_intelligence_service::{
+    get_item_price_intelligence_in_tx, PriceIntelParams,
+};
+use crate::services::recipe_hpp_types::parse_opt_dec;
 use crate::services::product_plan_code_service::{suggest_and_check_code_in_tx, CodeSuggestionDto};
 use crate::services::product_plan_promote_service::{
     promote_plan_in_tx, PromotePlanRequest, PromotePlanResponseDto,
@@ -52,7 +55,12 @@ pub struct SupplierPriceQuery {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct IntelQuery { pub lookback_days: Option<i32> }
+pub struct IntelQuery {
+    pub lookback_days: Option<i32>,
+    pub substitution_group_id: Option<Uuid>,
+    pub disable_substitution: Option<bool>,
+    pub batch_qty: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct PlanListQuery { pub page: Option<u32>, pub per_page: Option<u32>, pub status: Option<String> }
@@ -180,8 +188,22 @@ async fn delete_supplier_price(State(st): State<AppState>, ctx: TenantContext, P
 async fn get_price_intelligence(State(st): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Query(q): Query<IntelQuery>) -> AppResult<Json<ApiEnvelope<ItemPriceIntelligenceDto>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let lb = q.lookback_days.unwrap_or(180);
+    let disable_sub = q.disable_substitution.unwrap_or(false);
+    if disable_sub && q.substitution_group_id.is_some() {
+        return Err(AppError::validation(
+            "disable_substitution",
+            "Tidak dapat mengunci 'Tanpa Substitusi' sekaligus memilih grup substitusi",
+        ));
+    }
+    let batch_qty = parse_opt_dec("batch_qty", q.batch_qty.as_deref())?;
+    let params = PriceIntelParams {
+        lookback_days: lb,
+        substitution_group_id: q.substitution_group_id,
+        disable_substitution: disable_sub,
+        batch_qty,
+    };
     let dto = with_tenant_readonly_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, 5000, move |mut tx| async move {
-        Ok((get_item_price_intelligence_in_tx(&mut tx, ctx.tenant_id, id, lb).await?, tx))
+        Ok((get_item_price_intelligence_in_tx(&mut tx, ctx.tenant_id, id, params).await?, tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok(dto, "Intelijen harga 3-lapis")))
 }

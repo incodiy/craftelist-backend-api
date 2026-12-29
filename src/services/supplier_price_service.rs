@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::{NaiveDate, Utc};
-use craftelist_core::round_scale4;
+use craftelist_core::{compute_unit_cost_from_pack, round_scale4};
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -96,13 +96,74 @@ pub async fn ensure_supplier_owned(
 }
 
 pub fn compute_unit_price_base(pack_price: Decimal, pack_size: Decimal) -> AppResult<Decimal> {
-    if pack_size <= Decimal::ZERO {
-        return Err(AppError::validation(
-            "pack_size_base_qty",
-            "Ukuran kemasan dalam satuan dasar harus lebih dari 0",
-        ));
+    compute_unit_cost_from_pack(pack_price, pack_size)
+        .map_err(|e| AppError::validation("pack_size_base_qty", e.to_string()))
+}
+
+/// Upserts an active supplier quote for the item's preferred supplier inside the caller tx.
+pub async fn upsert_preferred_quote_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    supplier_id: Uuid,
+    inventory_item_id: Uuid,
+    purchase_unit_id: Option<Uuid>,
+    pack_size: Decimal,
+    pack_price: Decimal,
+) -> AppResult<Decimal> {
+    let unit_price = compute_unit_price_base(pack_price, pack_size)?;
+    let today = Utc::now().date_naive();
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM supplier_item_prices \
+         WHERE tenant_id = $1 AND supplier_id = $2 AND inventory_item_id = $3 \
+           AND deleted_at IS NULL AND is_active = TRUE \
+         ORDER BY quoted_at DESC, created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(supplier_id)
+    .bind(inventory_item_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    if let Some((qid,)) = existing {
+        sqlx::query(
+            "UPDATE supplier_item_prices \
+             SET purchase_unit_id = COALESCE($2, purchase_unit_id), \
+                 pack_size_base_qty = $3, pack_price = $4, unit_price_base = $5, \
+                 quoted_at = $6, updated_at = NOW() \
+             WHERE id = $1 AND tenant_id = $7",
+        )
+        .bind(qid)
+        .bind(purchase_unit_id)
+        .bind(pack_size)
+        .bind(pack_price)
+        .bind(unit_price)
+        .bind(today)
+        .bind(tenant_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO supplier_item_prices \
+             (id, tenant_id, supplier_id, inventory_item_id, purchase_unit_id, \
+              pack_size_base_qty, pack_price, unit_price_base, is_active, quoted_at, notes) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,'Disinkronkan dari Form Katalog Item')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(supplier_id)
+        .bind(inventory_item_id)
+        .bind(purchase_unit_id)
+        .bind(pack_size)
+        .bind(pack_price)
+        .bind(unit_price)
+        .bind(today)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
     }
-    Ok(round_scale4(pack_price / pack_size))
+    Ok(unit_price)
 }
 
 pub async fn load_unit_conversions_map(

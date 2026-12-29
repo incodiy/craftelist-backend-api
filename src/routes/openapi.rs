@@ -168,13 +168,9 @@ use crate::services::product_plan_types::{
     ProductPlanLineDto, ProductPlanScenarioDto, ProductPlanSummaryDto, UpdateProductPlanRequest,
     UpsertScenarioRequest,
 };
-use crate::services::substitution_group_service::{
-    CreateSubstitutionGroupRequest, SubstitutionGroupDto, UpdateSubstitutionGroupRequest,
-};
-use crate::services::supplier_price_types::{
-    CreateSupplierItemPriceRequest, ItemPriceIntelligenceDto, PoPriceStatsDto,
-    SubstitutionAlternativeDto, SupplierItemPriceDto, UpdateSupplierItemPriceRequest,
-};
+use crate::services::item_substitution_service::{ItemSubstitutionMembershipDto, ItemSubstitutionMembershipInput};
+use crate::services::substitution_group_service::{CreateSubstitutionGroupRequest, SubstitutionGroupDto, SubstitutionGroupMemberPreviewDto, UpdateSubstitutionGroupRequest};
+use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, ItemPriceIntelligenceDto, PoPriceStatsDto, SubstitutionAlternativeDto, SupplierItemPriceDto, UpdateSupplierItemPriceRequest};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -469,7 +465,10 @@ use crate::services::supplier_price_types::{
         UpdatePublicHolidayRequest,
         UpdateLeaveTypeRequest,
         UpdateTaxTerBracketRequest,
+        ItemSubstitutionMembershipDto,
+        ItemSubstitutionMembershipInput,
         SubstitutionGroupDto,
+        SubstitutionGroupMemberPreviewDto,
         CreateSubstitutionGroupRequest,
         UpdateSubstitutionGroupRequest,
         SupplierItemPriceDto,

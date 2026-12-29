@@ -1,5 +1,6 @@
-//! Idempotent dev seeder for Product Studio / R&D Workbench (Enh-10, `PRD-F-04`/`PRD-F-05`).
-//! Strictly double-run safe (zero `23505` errors, zero overwrites of user edits).
+//! Idempotent dev seeder for Product Studio / R&D Workbench (Enh-10 & Enh-12).
+//! Strictly double-run safe (zero `23505` errors) and aligns `oven-ibu` master items,
+//! pack sizes, preferred suppliers, multi-supplier quotes, and M:N substitution groups.
 
 use chrono::{Duration, Utc};
 use rust_decimal::Decimal;
@@ -59,6 +60,38 @@ async fn ensure_item_id(
     Ok(row.map(|r| r.0))
 }
 
+struct RawItemSpec<'a> {
+    cat_id: Uuid,
+    unit_id: Uuid,
+    sku: &'a str,
+    name: &'a str,
+    pack_size: &'a str,
+    ref_cost: &'a str,
+    min_alert: &'a str,
+}
+
+async fn ensure_raw_item(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    spec: RawItemSpec<'_>,
+) -> AppResult<Uuid> {
+    if let Some(id) = ensure_item_id(tx, tenant_id, spec.sku).await? {
+        return Ok(id);
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO inventory_items \
+         (id, tenant_id, sku_code, name, item_type, category_id, base_unit_id, \
+          pack_size_base_qty, reference_unit_cost, min_stock_alert) \
+         VALUES ($1,$2,$3,$4,'RAW_MATERIAL'::inventory_item_type,$5,$6,$7,$8,$9)",
+    )
+    .bind(id).bind(tenant_id).bind(spec.sku).bind(spec.name)
+    .bind(spec.cat_id).bind(spec.unit_id).bind(dec(spec.pack_size))
+    .bind(dec(spec.ref_cost)).bind(dec(spec.min_alert))
+    .execute(&mut **tx).await?;
+    Ok(id)
+}
+
 async fn ensure_supplier_id(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -72,6 +105,73 @@ async fn ensure_supplier_id(
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row.map(|r| r.0))
+}
+
+struct PivotSeedSpec<'a> {
+    item_id: Uuid,
+    sg_id: Uuid,
+    sg_code: &'a str,
+    ratio: &'a str,
+    tier: &'a str,
+    is_default: bool,
+    note: Option<&'a str>,
+}
+
+async fn ensure_pivot_membership(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    spec: PivotSeedSpec<'_>,
+) -> AppResult<()> {
+    let existing_default: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT substitution_group_id FROM inventory_item_substitution_groups \
+         WHERE tenant_id = $1 AND inventory_item_id = $2 AND is_default = TRUE AND deleted_at IS NULL \
+         LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(spec.item_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let effective_default = spec.is_default
+        && existing_default.is_none_or(|(sg_id,)| sg_id == spec.sg_id);
+
+    sqlx::query(
+        "INSERT INTO inventory_item_substitution_groups \
+         (id, tenant_id, inventory_item_id, substitution_group_id, substitution_ratio, \
+          quality_tier, is_default, compatibility_note) \
+         VALUES ($1,$2,$3,$4,$5,$6::substitution_tier,$7,$8) \
+         ON CONFLICT (tenant_id, inventory_item_id, substitution_group_id) \
+         WHERE deleted_at IS NULL DO NOTHING",
+    )
+    .bind(Uuid::now_v7()).bind(tenant_id).bind(spec.item_id).bind(spec.sg_id)
+    .bind(dec(spec.ratio)).bind(spec.tier).bind(effective_default).bind(spec.note)
+    .execute(&mut **tx).await?;
+    if effective_default {
+        sqlx::query(
+            "UPDATE inventory_items SET substitution_group_id = $3, substitution_group = $4 \
+             WHERE id = $1 AND tenant_id = $2 AND substitution_group_id IS NULL",
+        )
+        .bind(spec.item_id).bind(tenant_id).bind(spec.sg_id).bind(spec.sg_code)
+        .execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn sync_item_pack_and_supplier_if_default(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    item_id: Uuid,
+    pack_size: &str,
+    supplier_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE inventory_items SET \
+           pack_size_base_qty = CASE WHEN pack_size_base_qty = 1 THEN $3 ELSE pack_size_base_qty END, \
+           preferred_supplier_id = COALESCE(preferred_supplier_id, $4) \
+         WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(item_id).bind(tenant_id).bind(dec(pack_size)).bind(supplier_id)
+    .execute(&mut **tx).await?;
+    Ok(())
 }
 
 struct QuoteSpec<'a> {
@@ -95,11 +195,8 @@ async fn ensure_supplier_quote(
          WHERE tenant_id = $1 AND supplier_id = $2 AND inventory_item_id = $3 AND deleted_at IS NULL \
          ORDER BY created_at ASC LIMIT 1",
     )
-    .bind(tenant_id)
-    .bind(spec.supplier_id)
-    .bind(spec.item_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    .bind(tenant_id).bind(spec.supplier_id).bind(spec.item_id)
+    .fetch_optional(&mut **tx).await?;
     if let Some((id,)) = existing {
         return Ok(id);
     }
@@ -115,20 +212,10 @@ async fn ensure_supplier_quote(
           unit_price_base, lead_time_days, moq_pack_qty, is_active, quoted_at, expires_at, notes) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE,$10,$11,$12)",
     )
-    .bind(id)
-    .bind(tenant_id)
-    .bind(spec.supplier_id)
-    .bind(spec.item_id)
-    .bind(ps)
-    .bind(pp)
-    .bind(up)
-    .bind(spec.lead_days)
-    .bind(spec.moq.map(dec))
-    .bind(today)
-    .bind(exp)
-    .bind(spec.notes)
-    .execute(&mut **tx)
-    .await?;
+    .bind(id).bind(tenant_id).bind(spec.supplier_id).bind(spec.item_id)
+    .bind(ps).bind(pp).bind(up).bind(spec.lead_days).bind(spec.moq.map(dec))
+    .bind(today).bind(exp).bind(spec.notes)
+    .execute(&mut **tx).await?;
     Ok(id)
 }
 
@@ -150,22 +237,14 @@ async fn insert_plan_line_if_absent(
     sqlx::query(
         "INSERT INTO product_plan_lines \
          (id, tenant_id, scenario_id, inventory_item_id, qty_per_base_recipe, scales_with_yield, \
-          is_packaging, substitution_group_id, selected_supplier_price_id, sort_order) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+          is_packaging, substitution_group_id, disable_substitution, selected_supplier_price_id, sort_order) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9,$10) \
          ON CONFLICT (tenant_id, scenario_id, inventory_item_id) WHERE deleted_at IS NULL DO NOTHING",
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(ln.scenario_id)
-    .bind(ln.item_id)
-    .bind(dec(ln.qty))
-    .bind(!ln.is_pkg)
-    .bind(ln.is_pkg)
-    .bind(ln.sg_id)
-    .bind(ln.quote_id)
-    .bind(ln.sort_order)
-    .execute(&mut **tx)
-    .await?;
+    .bind(Uuid::now_v7()).bind(tenant_id).bind(ln.scenario_id).bind(ln.item_id)
+    .bind(dec(ln.qty)).bind(!ln.is_pkg).bind(ln.is_pkg)
+    .bind(ln.sg_id).bind(ln.quote_id).bind(ln.sort_order)
+    .execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -173,26 +252,59 @@ pub async fn run_product_studio_seed(pool: &PgPool, tctx: &SeedTenantContext) ->
     let tid = tctx.oven_tenant_id;
     let owner = tctx.owner_id;
     let cat_cake = tctx.categories.get("PROD_CAKE").copied();
+    let cat_raw = tctx.categories.get("RAW_MAIN").copied().or(cat_cake);
     let unit_pcs = tctx.units.get("pcs").copied();
+    let unit_gr = tctx.units.get("gr").copied();
 
     with_tenant_tx(pool, tid, owner, move |mut tx| async move {
+        let sg_dcc = ensure_sub_group(&mut tx, tid, "DARK_CHOCOLATE", "Dark Chocolate Compound", "Alternatif merek DCC batang/compound").await?;
         let sg_cocoa = ensure_sub_group(&mut tx, tid, "COKELAT_BUBUK", "Cokelat Bubuk", "Substitusi bubuk cokelat premium vs ekonomis").await?;
         let sg_fat = ensure_sub_group(&mut tx, tid, "MENTEGA_MARGARIN", "Mentega & Margarin", "Substitusi lemak butter vs margarin").await?;
-        let _sg_cheese = ensure_sub_group(&mut tx, tid, "KEJU", "Keju Olahan", "Kelompok keju cheddar dan alternatif").await?;
+        let sg_oil = ensure_sub_group(&mut tx, tid, "LEMAK_CAIR_CAKE", "Lemak Cair Cake", "Substitusi butter vs minyak untuk cake (rasio 0.8)").await?;
+        let sg_cheese = ensure_sub_group(&mut tx, tid, "KEJU", "Keju Olahan", "Kelompok keju cheddar dan alternatif").await?;
+
+        let raw_cat = match cat_raw {
+            Some(c) => Some(c),
+            None => sqlx::query_scalar("SELECT id FROM categories WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY name ASC LIMIT 1").bind(tid).fetch_optional(&mut *tx).await?,
+        };
+        let mut dcc_eco_id: Option<Uuid> = None;
+        let mut cheese_eco_id: Option<Uuid> = None;
+        if let (Some(rc), Some(ug)) = (raw_cat, unit_gr) {
+            dcc_eco_id = Some(ensure_raw_item(&mut tx, tid, RawItemSpec { cat_id: rc, unit_id: ug, sku: "BHN-23", name: "DCC Compound Ekonomis (Tulip)", pack_size: "1000", ref_cost: "65", min_alert: "500" }).await?);
+            cheese_eco_id = Some(ensure_raw_item(&mut tx, tid, RawItemSpec { cat_id: rc, unit_id: ug, sku: "BHN-24", name: "Keju Cheddar Ekonomis", pack_size: "2000", ref_cost: "46", min_alert: "500" }).await?);
+        }
 
         if let Some(egg_id) = ensure_item_id(&mut tx, tid, "BHN-05").await? {
             sqlx::query("UPDATE inventory_items SET grams_per_base_unit = 50.0000 WHERE id = $1 AND tenant_id = $2 AND grams_per_base_unit IS NULL")
                 .bind(egg_id).bind(tid).execute(&mut *tx).await?;
         }
-        for sku in ["BHN-03", "BHN-04"] {
-            if let Some(fid) = ensure_item_id(&mut tx, tid, sku).await? {
-                sqlx::query("UPDATE inventory_items SET substitution_group_id = $3, substitution_group = 'MENTEGA_MARGARIN' WHERE id = $1 AND tenant_id = $2 AND substitution_group_id IS NULL")
-                    .bind(fid).bind(tid).bind(sg_fat).execute(&mut *tx).await?;
-            }
+        if let Some(dcc_id) = ensure_item_id(&mut tx, tid, "BHN-01").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: dcc_id, sg_id: sg_dcc, sg_code: "DARK_CHOCOLATE", ratio: "1", tier: "PREMIUM", is_default: true, note: Some("DCC utama brownies/ganache") }).await?;
         }
-        if let Some(cid) = ensure_item_id(&mut tx, tid, "BHN-13").await? {
-            sqlx::query("UPDATE inventory_items SET substitution_group_id = $3, substitution_group = 'KEJU' WHERE id = $1 AND tenant_id = $2 AND substitution_group_id IS NULL")
-                .bind(cid).bind(tid).bind(_sg_cheese).execute(&mut *tx).await?;
+        if let Some(dcc2_id) = dcc_eco_id {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: dcc2_id, sg_id: sg_dcc, sg_code: "DARK_CHOCOLATE", ratio: "1", tier: "ECONOMY", is_default: true, note: Some("Alternatif DCC ekonomis 1:1") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-10").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_cocoa, sg_code: "COKELAT_BUBUK", ratio: "1", tier: "PREMIUM", is_default: true, note: Some("Aroma cokelat pekat") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-11").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_cocoa, sg_code: "COKELAT_BUBUK", ratio: "1", tier: "ECONOMY", is_default: true, note: Some("Cocok untuk varian ekonomis") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-03").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_fat, sg_code: "MENTEGA_MARGARIN", ratio: "1", tier: "PREMIUM", is_default: true, note: Some("Butter untuk roti & pastry") }).await?;
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_oil, sg_code: "LEMAK_CAIR_CAKE", ratio: "1", tier: "PREMIUM", is_default: false, note: Some("Khusus cake, bukan laminasi croissant") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-04").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_fat, sg_code: "MENTEGA_MARGARIN", ratio: "1", tier: "ECONOMY", is_default: true, note: Some("Margarin serbaguna bakery") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-02").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_oil, sg_code: "LEMAK_CAIR_CAKE", ratio: "0.8", tier: "ECONOMY", is_default: true, note: Some("80 gr minyak ≈ 100 gr butter pada cake") }).await?;
+        }
+        if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-13").await? {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_cheese, sg_code: "KEJU", ratio: "1", tier: "PREMIUM", is_default: true, note: Some("Cheddar gurih utama") }).await?;
+        }
+        if let Some(id) = cheese_eco_id {
+            ensure_pivot_membership(&mut tx, tid, PivotSeedSpec { item_id: id, sg_id: sg_cheese, sg_code: "KEJU", ratio: "1", tier: "ECONOMY", is_default: true, note: Some("Alternatif keju olahan ekonomis") }).await?;
         }
 
         let sup1 = ensure_supplier_id(&mut tx, tid, "SUP-01").await?;
@@ -208,24 +320,39 @@ pub async fn run_product_studio_seed(pool: &PgPool, tctx: &SeedTenantContext) ->
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-08").await? {
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "1000", pack_price: "12500", lead_days: 2, moq: Some("5"), days_valid: 90, notes: "Harga grosir sak kecil" }).await?;
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s3, item_id: id, pack_size: "1000", pack_price: "13500", lead_days: 1, moq: None, days_valid: 60, notes: "Ambil cepat toko lokal" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s3).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-01").await? {
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "76000", lead_days: 3, moq: Some("2"), days_valid: 90, notes: "Langsung distributor cokelat" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
+            }
+            if let Some(id) = dcc_eco_id {
+                ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "65000", lead_days: 2, moq: Some("1"), days_valid: 90, notes: "Compound ekonomis 1kg" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-03").await? {
                 q_butter_sup3 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s3, item_id: id, pack_size: "227", pack_price: "55000", lead_days: 1, moq: None, days_valid: 45, notes: "Pack 227gr Anchor" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "227", s3).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-04").await? {
                 q_marg_sup1 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "1000", pack_price: "42000", lead_days: 2, moq: None, days_valid: 90, notes: "Karton bakery 1kg" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s1).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-10").await? {
                 q_cocoa_vh_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "255000", lead_days: 3, moq: Some("1"), days_valid: 90, notes: "Kaleng 1kg Van Houten" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-11").await? {
                 q_cocoa_ben_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "105000", lead_days: 2, moq: Some("2"), days_valid: 90, notes: "Bensdorp grosir" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-06").await? {
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "1000", pack_price: "18500", lead_days: 2, moq: Some("10"), days_valid: 60, notes: "Gula pasir 10kg" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s1).await?;
+            }
+            if let Some(id) = cheese_eco_id {
+                ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "2000", pack_price: "92000", lead_days: 2, moq: None, days_valid: 60, notes: "Blok 2kg keju olahan" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "2000", s1).await?;
             }
         }
 
@@ -233,9 +360,7 @@ pub async fn run_product_studio_seed(pool: &PgPool, tctx: &SeedTenantContext) ->
             let existing_plan: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT id FROM product_plans WHERE tenant_id = $1 AND code = 'RND-BRW-01' AND deleted_at IS NULL",
             )
-            .bind(tid)
-            .fetch_optional(&mut *tx)
-            .await?;
+            .bind(tid).fetch_optional(&mut *tx).await?;
 
             if existing_plan.is_none() {
                 let plan_id = Uuid::now_v7();
@@ -259,7 +384,7 @@ pub async fn run_product_studio_seed(pool: &PgPool, tctx: &SeedTenantContext) ->
                 )
                 .bind(sc_eko).bind(tid).bind(plan_id).execute(&mut *tx).await?;
 
-                let common = [("BHN-01", "250", false, None), ("BHN-05", "4", false, None), ("BHN-06", "200", false, None), ("BHN-08", "140", false, None), ("KMS-02", "8", true, None)];
+                let common = [("BHN-01", "250", false, Some(sg_dcc)), ("BHN-05", "4", false, None), ("BHN-06", "200", false, None), ("BHN-08", "140", false, None), ("KMS-02", "8", true, None)];
                 for (i, (sku, qty, pkg, sg)) in common.iter().enumerate() {
                     if let Some(iid) = ensure_item_id(&mut tx, tid, sku).await? {
                         insert_plan_line_if_absent(&mut tx, tid, PlanLineSeed { scenario_id: sc_prem, item_id: iid, qty, is_pkg: *pkg, sg_id: *sg, quote_id: None, sort_order: i as i32 }).await?;

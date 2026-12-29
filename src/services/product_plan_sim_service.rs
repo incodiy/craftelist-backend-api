@@ -4,10 +4,10 @@
 
 use chrono::Utc;
 use craftelist_core::{
-    resolve_plan_line_unit_cost, resolve_weight_grams_per_unit, simulate_product_plan,
-    ComponentKind, FeeBearer, FeeCalcMode, OverheadPercentages, PlanCandidatePrice,
-    PlanChannelRuleInput, PlanLineInput, PlanSimulationInput, PlanSimulationOutput,
-    RecipeLineInput, SubRecipeSpec,
+    apply_substitution_ratio, resolve_plan_line_unit_cost, resolve_weight_grams_per_unit,
+    simulate_product_plan, ComponentKind, FeeBearer, FeeCalcMode, OverheadPercentages,
+    PlanCandidatePrice, PlanChannelRuleInput, PlanLineInput, PlanSimulationInput,
+    PlanSimulationOutput, RecipeLineInput, SubRecipeSpec,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -16,6 +16,9 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::services::item_substitution_service::{
+    fetch_group_siblings_with_ratio, resolve_effective_substitution_group,
+};
 use crate::services::product_plan_types::PlanLineInputDto;
 use crate::services::recipe_hpp_types::{map_db_err, parse_non_neg_dec, parse_opt_dec, parse_pos_dec};
 use crate::services::supplier_price_service::{convert_unit_cost, load_unit_conversions_map};
@@ -225,17 +228,19 @@ pub async fn simulate_plan_in_tx(
 
         let mut cands = Vec::new();
         if kind != ComponentKind::SubRecipe {
-            let sq_rows: Vec<(String, Decimal, Option<Decimal>)> = sqlx::query_as(
-                "SELECT sup.name, sip.unit_price_base, sip.moq_pack_qty FROM supplier_item_prices sip \
+            let sq_rows: Vec<(String, Decimal, Option<Decimal>, Decimal)> = sqlx::query_as(
+                "SELECT sup.name, sip.unit_price_base, sip.moq_pack_qty, sip.pack_size_base_qty \
+                 FROM supplier_item_prices sip \
                  JOIN suppliers sup ON sup.id = sip.supplier_id AND sup.tenant_id = sip.tenant_id \
                  WHERE sip.tenant_id = $1 AND sip.inventory_item_id = $2 AND sip.deleted_at IS NULL \
                    AND sip.is_active = TRUE AND (sip.expires_at IS NULL OR sip.expires_at >= $3)",
             )
             .bind(tenant_id).bind(ln.inventory_item_id).bind(today).fetch_all(&mut **tx).await.map_err(map_db_err)?;
-            for (sname, uprice, moq) in sq_rows {
+            for (sname, uprice, moq, psize) in sq_rows {
                 cands.push(PlanCandidatePrice {
                     source_label: format!("Quote {sname}"), supplier_name: Some(sname),
-                    item_code: sku.clone(), item_name: name.clone(), unit_cost: uprice, moq_pack_qty: moq, is_substitution: false,
+                    item_code: sku.clone(), item_name: name.clone(), unit_cost: uprice, moq_pack_qty: moq,
+                    pack_size_base_qty: Some(psize), quality_tier: None, is_substitution: false,
                 });
             }
             let po_mm: (Option<Decimal>, Option<Decimal>) = sqlx::query_as(
@@ -246,38 +251,47 @@ pub async fn simulate_plan_in_tx(
             )
             .bind(tenant_id).bind(ln.inventory_item_id).bind(cutoff).fetch_one(&mut **tx).await.map_err(map_db_err)?;
             if let Some(mn) = po_mm.0 {
-                cands.push(PlanCandidatePrice { source_label: "PO Min".to_owned(), supplier_name: None, item_code: sku.clone(), item_name: name.clone(), unit_cost: mn, moq_pack_qty: None, is_substitution: false });
+                cands.push(PlanCandidatePrice { source_label: "PO Min".to_owned(), supplier_name: None, item_code: sku.clone(), item_name: name.clone(), unit_cost: mn, moq_pack_qty: None, pack_size_base_qty: None, quality_tier: None, is_substitution: false });
             }
             if let Some(mx) = po_mm.1 {
-                cands.push(PlanCandidatePrice { source_label: "PO Max".to_owned(), supplier_name: None, item_code: sku.clone(), item_name: name.clone(), unit_cost: mx, moq_pack_qty: None, is_substitution: false });
+                cands.push(PlanCandidatePrice { source_label: "PO Max".to_owned(), supplier_name: None, item_code: sku.clone(), item_name: name.clone(), unit_cost: mx, moq_pack_qty: None, pack_size_base_qty: None, quality_tier: None, is_substitution: false });
             }
-            if let Some(sg_id) = ln.substitution_group_id.or(item_sg) {
-                let sibs: Vec<(Uuid, String, String, Uuid, String, Decimal)> = sqlx::query_as(
-                    "SELECT ii.id, ii.sku_code, ii.name, ii.base_unit_id, bu.code, ii.reference_unit_cost \
-                     FROM inventory_items ii JOIN units bu ON bu.id = ii.base_unit_id AND bu.tenant_id = ii.tenant_id \
-                     WHERE ii.tenant_id = $1 AND ii.substitution_group_id = $2 AND ii.id <> $3 AND ii.deleted_at IS NULL",
-                )
-                .bind(tenant_id).bind(sg_id).bind(ln.inventory_item_id).fetch_all(&mut **tx).await.map_err(map_db_err)?;
+            let disable_sub = ln.disable_substitution.unwrap_or(false);
+            if disable_sub && ln.substitution_group_id.is_some() {
+                return Err(AppError::validation(
+                    "disable_substitution",
+                    "Tidak dapat mengunci 'Tanpa Substitusi' sekaligus memilih grup substitusi",
+                ));
+            }
+            if let Some(sg_id) = resolve_effective_substitution_group(item_sg, ln.substitution_group_id, disable_sub) {
+                let sibs = fetch_group_siblings_with_ratio(tx, tenant_id, ln.inventory_item_id, sg_id).await?;
                 for sib in sibs {
-                    let Some((factor, norm_ref)) = convert_unit_cost(sib.5, sib.3, base_uid, &conv_map) else {
-                        skipped.push(format!("{sku} -> {}: tanpa konversi {} -> {}", sib.1, sib.4, base_ucode));
+                    let Some((factor, unit_norm_ref)) = convert_unit_cost(sib.reference_unit_cost, sib.base_unit_id, base_uid, &conv_map) else {
+                        skipped.push(format!("{sku} -> {}: tanpa konversi {} -> {}", sib.sku_code, sib.base_unit_code, base_ucode));
                         continue;
                     };
+                    let norm_ref = apply_substitution_ratio(unit_norm_ref, sib.sibling_ratio, sib.target_ratio)
+                        .unwrap_or(unit_norm_ref);
                     cands.push(PlanCandidatePrice {
-                        source_label: format!("Sub {}", sib.1), supplier_name: None, item_code: sib.1, item_name: sib.2,
-                        unit_cost: norm_ref, moq_pack_qty: None, is_substitution: true,
+                        source_label: format!("Sub {}", sib.name), supplier_name: None, item_code: sib.sku_code.clone(), item_name: sib.name.clone(),
+                        unit_cost: norm_ref, moq_pack_qty: None, pack_size_base_qty: None,
+                        quality_tier: Some(sib.quality_tier.clone()), is_substitution: true,
                     });
-                    let sib_q: Vec<(String, Decimal, Option<Decimal>)> = sqlx::query_as(
-                        "SELECT sup.name, sip.unit_price_base, sip.moq_pack_qty FROM supplier_item_prices sip \
+                    let sib_q: Vec<(String, Decimal, Option<Decimal>, Decimal)> = sqlx::query_as(
+                        "SELECT sup.name, sip.unit_price_base, sip.moq_pack_qty, sip.pack_size_base_qty \
+                         FROM supplier_item_prices sip \
                          JOIN suppliers sup ON sup.id = sip.supplier_id AND sup.tenant_id = sip.tenant_id \
                          WHERE sip.tenant_id = $1 AND sip.inventory_item_id = $2 AND sip.deleted_at IS NULL \
                            AND sip.is_active = TRUE AND (sip.expires_at IS NULL OR sip.expires_at >= $3)",
                     )
-                    .bind(tenant_id).bind(sib.0).bind(today).fetch_all(&mut **tx).await.map_err(map_db_err)?;
-                    for (sn, up, mq) in sib_q {
+                    .bind(tenant_id).bind(sib.inventory_item_id).bind(today).fetch_all(&mut **tx).await.map_err(map_db_err)?;
+                    for (sn, up, mq, ps) in sib_q {
+                        let eff_q = apply_substitution_ratio(up / factor, sib.sibling_ratio, sib.target_ratio)
+                            .unwrap_or(up / factor);
                         cands.push(PlanCandidatePrice {
-                            source_label: format!("Sub Quote {sn}"), supplier_name: Some(sn), item_code: sku.clone(),
-                            item_name: name.clone(), unit_cost: up / factor, moq_pack_qty: mq, is_substitution: true,
+                            source_label: format!("Sub {} ({sn})", sib.name), supplier_name: Some(sn), item_code: sib.sku_code.clone(),
+                            item_name: sib.name.clone(), unit_cost: eff_q, moq_pack_qty: mq,
+                            pack_size_base_qty: Some(ps), quality_tier: Some(sib.quality_tier.clone()), is_substitution: true,
                         });
                     }
                 }

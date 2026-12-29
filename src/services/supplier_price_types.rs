@@ -88,11 +88,15 @@ pub struct SubstitutionAlternativeDto {
     pub base_unit_id: Uuid,
     pub base_unit_code: String,
     pub conversion_factor_to_target: String,
+    pub substitution_ratio: String,
+    pub quality_tier: String,
+    pub compatibility_note: Option<String>,
     pub normalized_reference_cost: String,
     pub best_supplier_quote_cost: Option<String>,
     pub best_supplier_name: Option<String>,
     pub best_quote_id: Option<Uuid>,
     pub best_moq_pack_qty: Option<String>,
+    pub best_moq_exceeds_batch: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -107,6 +111,12 @@ pub struct ItemPriceIntelligenceDto {
     pub preferred_supplier_name: Option<String>,
     pub substitution_group_id: Option<Uuid>,
     pub substitution_group_code: Option<String>,
+    pub substitution_group_name: Option<String>,
+    pub effective_substitution_group_id: Option<Uuid>,
+    pub effective_substitution_group_code: Option<String>,
+    pub effective_substitution_group_name: Option<String>,
+    pub disable_substitution: bool,
+    pub group_member_count: i64,
     pub po_history: PoPriceStatsDto,
     pub supplier_quotes: Vec<SupplierItemPriceDto>,
     pub substitution_alternatives: Vec<SubstitutionAlternativeDto>,

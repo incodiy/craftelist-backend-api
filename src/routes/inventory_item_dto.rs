@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::services::item_substitution_service::{
+    ItemSubstitutionMembershipDto, ItemSubstitutionMembershipInput,
+};
+
 pub const VALID_ITEM_TYPES: &[&str] = &["RAW_MATERIAL", "PACKAGING", "SUB_RECIPE", "FINISHED_GOOD"];
 
 pub const SELECT_ITEM_SQL: &str =
@@ -12,14 +16,21 @@ pub const SELECT_ITEM_SQL: &str =
             ii.base_unit_id, ii.purchase_unit_id, ii.pack_size_base_qty, \
             ii.reference_unit_cost, ii.min_stock_alert, ii.default_shelf_life_days, \
             ii.default_storage_location_id, ii.substitution_group, ii.substitution_group_id, \
-            sg.code AS substitution_group_code, ii.grams_per_base_unit, \
-            ii.preferred_supplier_id, sup.name AS preferred_supplier_name, ii.image_asset_id, \
-            COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+            sg.code AS substitution_group_code, sg.name AS substitution_group_name, \
+            ii.grams_per_base_unit, ii.preferred_supplier_id, sup.name AS preferred_supplier_name, \
+            pq.pack_price AS preferred_supplier_pack_price, pq.pack_size_base_qty AS preferred_supplier_pack_size, \
+            ii.image_asset_id, COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
             u.code AS base_unit_code, u.name AS base_unit_name \
      FROM inventory_items ii \
      JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
      LEFT JOIN substitution_groups sg ON sg.id = ii.substitution_group_id AND sg.tenant_id = ii.tenant_id AND sg.deleted_at IS NULL \
      LEFT JOIN suppliers sup ON sup.id = ii.preferred_supplier_id AND sup.tenant_id = ii.tenant_id AND sup.deleted_at IS NULL \
+     LEFT JOIN LATERAL ( \
+         SELECT sip.pack_price, sip.pack_size_base_qty FROM supplier_item_prices sip \
+         WHERE sip.tenant_id = ii.tenant_id AND sip.inventory_item_id = ii.id \
+           AND sip.supplier_id = ii.preferred_supplier_id AND sip.deleted_at IS NULL AND sip.is_active = TRUE \
+         ORDER BY sip.quoted_at DESC, sip.created_at DESC LIMIT 1 \
+     ) pq ON ii.preferred_supplier_id IS NOT NULL \
      LEFT JOIN public_media_assets pma_item \
        ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
      LEFT JOIN LATERAL ( \
@@ -49,9 +60,12 @@ pub struct InventoryItemRow {
     pub substitution_group: Option<String>,
     pub substitution_group_id: Option<Uuid>,
     pub substitution_group_code: Option<String>,
+    pub substitution_group_name: Option<String>,
     pub grams_per_base_unit: Option<Decimal>,
     pub preferred_supplier_id: Option<Uuid>,
     pub preferred_supplier_name: Option<String>,
+    pub preferred_supplier_pack_price: Option<Decimal>,
+    pub preferred_supplier_pack_size: Option<Decimal>,
     pub image_asset_id: Option<Uuid>,
     pub image_url: Option<String>,
     pub base_unit_code: String,
@@ -84,9 +98,13 @@ pub struct InventoryItemDto {
     pub substitution_group: Option<String>,
     pub substitution_group_id: Option<Uuid>,
     pub substitution_group_code: Option<String>,
+    pub substitution_group_name: Option<String>,
+    pub substitution_groups: Vec<ItemSubstitutionMembershipDto>,
     pub grams_per_base_unit: Option<String>,
     pub preferred_supplier_id: Option<Uuid>,
     pub preferred_supplier_name: Option<String>,
+    pub preferred_supplier_pack_price: Option<String>,
+    pub preferred_supplier_pack_size: Option<String>,
     pub image_asset_id: Option<Uuid>,
     pub image_url: Option<String>,
 }
@@ -100,12 +118,16 @@ pub struct CreateInventoryItemRequest {
     pub base_unit_id: Uuid,
     pub purchase_unit_id: Option<Uuid>,
     pub pack_size_base_qty: Option<String>,
+    pub pack_price: Option<String>,
+    #[serde(default)]
+    pub sync_supplier_quote: Option<bool>,
     pub reference_unit_cost: String,
     pub min_stock_alert: Option<String>,
     pub default_shelf_life_days: Option<i32>,
     pub default_storage_location_id: Option<Uuid>,
     pub substitution_group: Option<String>,
     pub substitution_group_id: Option<Uuid>,
+    pub substitution_memberships: Option<Vec<ItemSubstitutionMembershipInput>>,
     pub grams_per_base_unit: Option<String>,
     pub preferred_supplier_id: Option<Uuid>,
     pub image_asset_id: Option<Uuid>,
@@ -120,12 +142,16 @@ pub struct UpdateInventoryItemRequest {
     pub base_unit_id: Option<Uuid>,
     pub purchase_unit_id: Option<Uuid>,
     pub pack_size_base_qty: Option<String>,
+    pub pack_price: Option<String>,
+    #[serde(default)]
+    pub sync_supplier_quote: Option<bool>,
     pub reference_unit_cost: Option<String>,
     pub min_stock_alert: Option<String>,
     pub default_shelf_life_days: Option<i32>,
     pub default_storage_location_id: Option<Uuid>,
     pub substitution_group: Option<String>,
     pub substitution_group_id: Option<Uuid>,
+    pub substitution_memberships: Option<Vec<ItemSubstitutionMembershipInput>>,
     #[serde(default)]
     pub clear_substitution_group: Option<bool>,
     pub grams_per_base_unit: Option<String>,
@@ -148,17 +174,21 @@ pub fn map_item_row(r: InventoryItemRow) -> InventoryItemDto {
         category_id: r.category_id,
         base_unit_id: r.base_unit_id,
         purchase_unit_id: r.purchase_unit_id,
-        pack_size_base_qty: r.pack_size_base_qty.to_string(),
-        reference_unit_cost: r.reference_unit_cost.to_string(),
-        min_stock_alert: r.min_stock_alert.to_string(),
+        pack_size_base_qty: r.pack_size_base_qty.normalize().to_string(),
+        reference_unit_cost: r.reference_unit_cost.normalize().to_string(),
+        min_stock_alert: r.min_stock_alert.normalize().to_string(),
         default_shelf_life_days: r.default_shelf_life_days,
         default_storage_location_id: r.default_storage_location_id,
         substitution_group: r.substitution_group,
         substitution_group_id: r.substitution_group_id,
         substitution_group_code: r.substitution_group_code,
+        substitution_group_name: r.substitution_group_name,
+        substitution_groups: Vec::new(),
         grams_per_base_unit: r.grams_per_base_unit.map(|v| v.normalize().to_string()),
         preferred_supplier_id: r.preferred_supplier_id,
         preferred_supplier_name: r.preferred_supplier_name,
+        preferred_supplier_pack_price: r.preferred_supplier_pack_price.map(|v| v.normalize().to_string()),
+        preferred_supplier_pack_size: r.preferred_supplier_pack_size.map(|v| v.normalize().to_string()),
         image_asset_id: r.image_asset_id,
         image_url: r.image_url,
         base_unit_code: r.base_unit_code,

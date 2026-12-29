@@ -12,7 +12,12 @@ use craftelist_api::middleware::rbac::{
     ROLE_KITCHEN_WAREHOUSE, ROLE_OWNER,
 };
 use craftelist_api::services::import_service::{load_lookup_sets, validate_import_against_db};
-use craftelist_api::services::price_intelligence_service::get_item_price_intelligence_in_tx;
+use craftelist_api::services::item_substitution_service::{
+    sync_item_memberships, ItemSubstitutionMembershipInput,
+};
+use craftelist_api::services::price_intelligence_service::{
+    get_item_price_intelligence_in_tx, PriceIntelParams,
+};
 use craftelist_api::services::product_plan_code_service::suggest_and_check_code_in_tx;
 use craftelist_api::services::product_plan_promote_service::{promote_plan_in_tx, PromotePlanRequest};
 use craftelist_api::services::product_plan_service::{
@@ -78,6 +83,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
         "SELECT 1 FROM product_plans LIMIT 1",
         "SELECT 1 FROM product_plan_scenarios LIMIT 1",
         "SELECT 1 FROM product_plan_lines LIMIT 1",
+        "SELECT 1 FROM inventory_item_substitution_groups LIMIT 1",
         "SELECT default_benchmark_margin_pct FROM tenants LIMIT 1",
         "SELECT grams_per_base_unit FROM inventory_items LIMIT 1",
         "SELECT bake_loss_pct FROM recipes LIMIT 1",
@@ -117,14 +123,68 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
             }).await.unwrap();
             assert_eq!(quote.unit_price_base, "12");
 
-            let intel = get_item_price_intelligence_in_tx(&mut tx, oven_id, raw_item_id, 180).await.unwrap();
+            let intel = get_item_price_intelligence_in_tx(
+                &mut tx,
+                oven_id,
+                raw_item_id,
+                PriceIntelParams {
+                    lookback_days: 180,
+                    substitution_group_id: None,
+                    disable_substitution: false,
+                    batch_qty: None,
+                },
+            )
+            .await
+            .unwrap();
             assert!(intel.supplier_quotes.iter().any(|q| q.id == quote.id));
+
+            // Verify M:N pivot, line override parity, and explicit opt-out (BUG-01 & BUG-02)
+            let (sg_b_id,): (Uuid,) = sqlx::query_as(
+                "SELECT id FROM substitution_groups WHERE tenant_id = $1 AND code = 'DARK_CHOCOLATE' AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(oven_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap()
+            .unwrap_or((sg.id,));
+            let _ = sync_item_memberships(
+                &mut tx,
+                oven_id,
+                raw_item_id,
+                &[ItemSubstitutionMembershipInput {
+                    substitution_group_id: sg.id,
+                    substitution_ratio: Some("1".to_owned()),
+                    quality_tier: Some("PREMIUM".to_owned()),
+                    is_default: Some(true),
+                    compatibility_note: Some("Uji pivot".to_owned()),
+                }],
+            )
+            .await
+            .unwrap();
+            let intel_opt_out = get_item_price_intelligence_in_tx(
+                &mut tx,
+                oven_id,
+                raw_item_id,
+                PriceIntelParams {
+                    lookback_days: 180,
+                    substitution_group_id: None,
+                    disable_substitution: true,
+                    batch_qty: Some("100".parse().unwrap()),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(intel_opt_out.disable_substitution);
+            assert!(intel_opt_out.effective_substitution_group_id.is_none());
+            assert!(intel_opt_out.substitution_alternatives.is_empty());
+            let _ = sg_b_id;
 
             // > 100 lines must be rejected (422)
             let too_many: Vec<PlanLineInputDto> = (0..101).map(|_| PlanLineInputDto {
                 inventory_item_id: raw_item_id, qty_per_base_recipe: "10".to_owned(),
                 scales_with_yield: Some(true), is_packaging: Some(false),
-                substitution_group_id: None, selected_supplier_price_id: None,
+                substitution_group_id: None, disable_substitution: None,
+                selected_supplier_price_id: None,
                 override_unit_cost: None, sort_order: None, notes: None,
             }).collect();
             let err_101 = simulate_plan_in_tx(&mut tx, oven_id, SimulatePlanRequest {
@@ -153,7 +213,8 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
                 lines: Some(vec![PlanLineInputDto {
                     inventory_item_id: raw_item_id, qty_per_base_recipe: "100".to_owned(),
                     scales_with_yield: Some(true), is_packaging: Some(false),
-                    substitution_group_id: Some(sg.id), selected_supplier_price_id: Some(quote.id),
+                    substitution_group_id: Some(sg.id), disable_substitution: None,
+                    selected_supplier_price_id: Some(quote.id),
                     override_unit_cost: None, sort_order: Some(0), notes: None,
                 }]),
             }).await.unwrap();
@@ -185,7 +246,8 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
                 lines: Some(vec![PlanLineInputDto {
                     inventory_item_id: raw_item_id, qty_per_base_recipe: "150".to_owned(),
                     scales_with_yield: Some(true), is_packaging: Some(false),
-                    substitution_group_id: None, selected_supplier_price_id: None,
+                    substitution_group_id: None, disable_substitution: None,
+                    selected_supplier_price_id: None,
                     override_unit_cost: None, sort_order: Some(0), notes: None,
                 }]),
             }).await.unwrap();
@@ -219,6 +281,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
             "SELECT COUNT(*) FROM substitution_groups WHERE id = $1",
             "SELECT COUNT(*) FROM supplier_item_prices WHERE id = $1",
             "SELECT COUNT(*) FROM product_plans WHERE id = $1",
+            "SELECT COUNT(*) FROM inventory_item_substitution_groups WHERE substitution_group_id = $1",
         ] {
             let bind_id = if sql.contains("substitution") { sg_id } else if sql.contains("supplier_item") { quote_id } else { plan_new_id };
             let (cnt,): (i64,) = sqlx::query_as(sql).bind(bind_id).fetch_one(&mut *tx).await.unwrap();
@@ -241,6 +304,8 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
         sqlx::query("DELETE FROM inventory_items WHERE tenant_id = $1 AND id = ANY($2)").bind(oven_id).bind(vec![launched_inv_id, var_inv_id]).execute(&mut *tx).await.unwrap();
         let _ = delete_quote(&mut tx, oven_id, quote_id).await;
         sqlx::query("DELETE FROM supplier_item_prices WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(quote_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("DELETE FROM inventory_item_substitution_groups WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE inventory_items SET substitution_group_id = NULL, substitution_group = NULL WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
         sqlx::query("DELETE FROM substitution_groups WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
         Ok(((), tx))
     }).await.unwrap();

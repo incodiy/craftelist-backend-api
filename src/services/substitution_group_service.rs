@@ -2,6 +2,10 @@
 //! Maintains dual-column sync with deprecated text `substitution_group` on
 //! `inventory_items` and `recipe_ingredients` inside the same database transaction.
 
+use std::collections::HashMap;
+
+use chrono::Utc;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use utoipa::ToSchema;
@@ -14,6 +18,20 @@ use crate::services::master_validation::{
 use crate::services::recipe_hpp_types::map_db_err;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SubstitutionGroupMemberPreviewDto {
+    pub inventory_item_id: Uuid,
+    pub sku_code: String,
+    pub name: String,
+    pub base_unit_code: String,
+    pub reference_unit_cost: String,
+    pub best_quote_unit_cost: Option<String>,
+    pub best_supplier_name: Option<String>,
+    pub quality_tier: String,
+    pub substitution_ratio: String,
+    pub compatibility_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SubstitutionGroupDto {
     pub id: Uuid,
     pub code: String,
@@ -21,6 +39,8 @@ pub struct SubstitutionGroupDto {
     pub description: Option<String>,
     pub is_active: bool,
     pub usage_count: i64,
+    pub member_count: i64,
+    pub members_preview: Vec<SubstitutionGroupMemberPreviewDto>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -59,7 +79,86 @@ fn map_row(r: SubGroupRow) -> SubstitutionGroupDto {
         description: r.description,
         is_active: r.is_active,
         usage_count: r.usage_count,
+        member_count: 0,
+        members_preview: Vec::new(),
     }
+}
+
+async fn attach_member_previews(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    groups: &mut [SubstitutionGroupDto],
+) -> AppResult<()> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
+    let today = Utc::now().date_naive();
+    #[derive(sqlx::FromRow)]
+    struct PreviewRow {
+        substitution_group_id: Uuid,
+        inventory_item_id: Uuid,
+        sku_code: String,
+        name: String,
+        base_unit_code: String,
+        reference_unit_cost: Decimal,
+        best_quote_unit_cost: Option<Decimal>,
+        best_supplier_name: Option<String>,
+        quality_tier: String,
+        substitution_ratio: Decimal,
+        compatibility_note: Option<String>,
+    }
+    let rows: Vec<PreviewRow> = sqlx::query_as(
+        "SELECT m.substitution_group_id, ii.id AS inventory_item_id, ii.sku_code, ii.name, \
+                bu.code AS base_unit_code, ii.reference_unit_cost, \
+                bq.unit_price_base AS best_quote_unit_cost, bq.supplier_name AS best_supplier_name, \
+                m.quality_tier::text AS quality_tier, m.substitution_ratio, m.compatibility_note \
+         FROM inventory_item_substitution_groups m \
+         JOIN inventory_items ii ON ii.id = m.inventory_item_id AND ii.tenant_id = m.tenant_id AND ii.deleted_at IS NULL \
+         JOIN units bu ON bu.id = ii.base_unit_id AND bu.tenant_id = ii.tenant_id \
+         LEFT JOIN LATERAL ( \
+             SELECT sip.unit_price_base, sup.name AS supplier_name \
+             FROM supplier_item_prices sip \
+             JOIN suppliers sup ON sup.id = sip.supplier_id AND sup.tenant_id = sip.tenant_id \
+             WHERE sip.tenant_id = ii.tenant_id AND sip.inventory_item_id = ii.id \
+               AND sip.deleted_at IS NULL AND sip.is_active = TRUE \
+               AND (sip.expires_at IS NULL OR sip.expires_at >= $3) \
+             ORDER BY sip.unit_price_base ASC LIMIT 1 \
+         ) bq ON TRUE \
+         WHERE m.tenant_id = $1 AND m.substitution_group_id = ANY($2) AND m.deleted_at IS NULL \
+         ORDER BY m.quality_tier ASC, ii.sku_code ASC",
+    )
+    .bind(tenant_id)
+    .bind(&ids)
+    .bind(today)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let mut by_group: HashMap<Uuid, Vec<SubstitutionGroupMemberPreviewDto>> = HashMap::new();
+    for r in rows {
+        by_group
+            .entry(r.substitution_group_id)
+            .or_default()
+            .push(SubstitutionGroupMemberPreviewDto {
+                inventory_item_id: r.inventory_item_id,
+                sku_code: r.sku_code,
+                name: r.name,
+                base_unit_code: r.base_unit_code,
+                reference_unit_cost: r.reference_unit_cost.normalize().to_string(),
+                best_quote_unit_cost: r.best_quote_unit_cost.map(|v| v.normalize().to_string()),
+                best_supplier_name: r.best_supplier_name,
+                quality_tier: r.quality_tier,
+                substitution_ratio: r.substitution_ratio.normalize().to_string(),
+                compatibility_note: r.compatibility_note,
+            });
+    }
+    for g in groups.iter_mut() {
+        let members = by_group.remove(&g.id).unwrap_or_default();
+        g.member_count = members.len() as i64;
+        g.members_preview = members;
+    }
+    Ok(())
 }
 
 pub fn normalize_code(raw: &str) -> AppResult<String> {
@@ -78,7 +177,13 @@ pub fn normalize_code(raw: &str) -> AppResult<String> {
 }
 
 const SEL_SUB_GROUP: &str = "SELECT sg.id, sg.code, sg.name, sg.description, sg.is_active, \
-    (SELECT COUNT(*) FROM inventory_items ii WHERE ii.tenant_id = sg.tenant_id AND ii.substitution_group_id = sg.id AND ii.deleted_at IS NULL) + \
+    (SELECT COUNT(DISTINCT x.item_id) FROM ( \
+        SELECT ii.id AS item_id FROM inventory_items ii WHERE ii.tenant_id = sg.tenant_id AND ii.substitution_group_id = sg.id AND ii.deleted_at IS NULL \
+        UNION \
+        SELECT m.inventory_item_id AS item_id FROM inventory_item_substitution_groups m \
+          JOIN inventory_items ii2 ON ii2.id = m.inventory_item_id AND ii2.tenant_id = m.tenant_id AND ii2.deleted_at IS NULL \
+          WHERE m.tenant_id = sg.tenant_id AND m.substitution_group_id = sg.id AND m.deleted_at IS NULL \
+    ) x) + \
     (SELECT COUNT(*) FROM recipe_ingredients ri WHERE ri.tenant_id = sg.tenant_id AND ri.substitution_group_id = sg.id AND ri.deleted_at IS NULL) + \
     (SELECT COUNT(*) FROM product_plan_lines ppl WHERE ppl.tenant_id = sg.tenant_id AND ppl.substitution_group_id = sg.id AND ppl.deleted_at IS NULL) AS usage_count \
     FROM substitution_groups sg";
@@ -116,7 +221,9 @@ pub async fn list_in_tx(
         .fetch_all(&mut **tx)
         .await
         .map_err(map_master_db_err)?;
-    Ok((rows.into_iter().map(map_row).collect(), tot.0))
+    let mut out: Vec<SubstitutionGroupDto> = rows.into_iter().map(map_row).collect();
+    attach_member_previews(tx, tenant_id, &mut out).await?;
+    Ok((out, tot.0))
 }
 
 pub async fn get_in_tx(
@@ -131,7 +238,12 @@ pub async fn get_in_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(map_master_db_err)?;
-    Ok(row.map(map_row))
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let mut dto = map_row(r);
+    attach_member_previews(tx, tenant_id, std::slice::from_mut(&mut dto)).await?;
+    Ok(Some(dto))
 }
 
 pub async fn create_in_tx(
@@ -244,7 +356,13 @@ pub async fn delete_in_tx(
     id: Uuid,
 ) -> AppResult<bool> {
     let usage: (i64,) = sqlx::query_as(
-        "SELECT (SELECT COUNT(*) FROM inventory_items WHERE tenant_id = $1 AND substitution_group_id = $2 AND deleted_at IS NULL) + \
+        "SELECT (SELECT COUNT(DISTINCT x.item_id) FROM ( \
+                    SELECT id AS item_id FROM inventory_items WHERE tenant_id = $1 AND substitution_group_id = $2 AND deleted_at IS NULL \
+                    UNION \
+                    SELECT m.inventory_item_id AS item_id FROM inventory_item_substitution_groups m \
+                      JOIN inventory_items ii2 ON ii2.id = m.inventory_item_id AND ii2.tenant_id = m.tenant_id AND ii2.deleted_at IS NULL \
+                      WHERE m.tenant_id = $1 AND m.substitution_group_id = $2 AND m.deleted_at IS NULL \
+                ) x) + \
                 (SELECT COUNT(*) FROM recipe_ingredients WHERE tenant_id = $1 AND substitution_group_id = $2 AND deleted_at IS NULL) + \
                 (SELECT COUNT(*) FROM product_plan_lines WHERE tenant_id = $1 AND substitution_group_id = $2 AND deleted_at IS NULL)",
     )

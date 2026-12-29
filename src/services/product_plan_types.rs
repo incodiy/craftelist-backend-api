@@ -19,6 +19,8 @@ pub struct ProductPlanLineDto {
     pub is_packaging: bool,
     pub substitution_group_id: Option<Uuid>,
     pub substitution_group_code: Option<String>,
+    pub substitution_group_name: Option<String>,
+    pub disable_substitution: bool,
     pub selected_supplier_price_id: Option<Uuid>,
     pub override_unit_cost: Option<String>,
     pub sort_order: i32,
@@ -98,6 +100,8 @@ pub struct PlanLineInputDto {
     pub scales_with_yield: Option<bool>,
     pub is_packaging: Option<bool>,
     pub substitution_group_id: Option<Uuid>,
+    #[serde(default)]
+    pub disable_substitution: Option<bool>,
     pub selected_supplier_price_id: Option<Uuid>,
     pub override_unit_cost: Option<String>,
     pub sort_order: Option<i32>,
