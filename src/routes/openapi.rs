@@ -161,6 +161,7 @@ use crate::services::transfer_service::{
     ReceiveTransferRequest, StockTransferDto, StockTransferItemDto,
 };
 use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBreakdownDto};
+use crate::services::product_plan_bep_service::{BepCapexAssetOptionDto, BepDefaultsDto, BepPreviewRequest};
 use crate::services::product_plan_promote_service::{PromotePlanRequest, PromotePlanResponseDto};
 use crate::services::product_plan_sim_service::SimulatePlanRequest;
 use crate::services::product_plan_types::{
@@ -486,9 +487,8 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         UpdateProductPlanRequest,
         UpsertScenarioRequest,
         CloneScenarioRequest,
-        SimulatePlanRequest,
-        PromotePlanRequest,
-        PromotePlanResponseDto
+        SimulatePlanRequest, PromotePlanRequest, PromotePlanResponseDto,
+        BepCapexAssetOptionDto, BepDefaultsDto, BepPreviewRequest
     ))
 )]
 pub struct ApiDoc;

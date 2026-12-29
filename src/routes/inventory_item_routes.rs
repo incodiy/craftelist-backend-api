@@ -10,10 +10,12 @@ use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 pub use crate::routes::inventory_item_dto::{
-    CreateInventoryItemRequest, InventoryItemDto, InventoryItemQuery, UpdateInventoryItemRequest,
+    CreateInventoryItemRequest, InventoryItemDto, InventoryItemFilter, InventoryItemQuery,
+    UpdateInventoryItemRequest,
 };
 use crate::routes::inventory_item_dto::{
-    map_item_row, InventoryItemRow, SELECT_ITEM_SQL, VALID_ITEM_TYPES,
+    map_item_row, parse_inventory_item_filter, validate_item_type_value, InventoryItemRow,
+    SELECT_ITEM_SQL,
 };
 use crate::routes::master_routes::{non_empty, page_meta};
 use crate::services::catalog_service::{
@@ -31,15 +33,45 @@ use crate::services::supplier_price_service::{
 use crate::AppState;
 
 fn validate_item_type(raw: &str) -> AppResult<String> {
-    let upper = raw.trim().to_ascii_uppercase();
-    if VALID_ITEM_TYPES.contains(&upper.as_str()) {
-        Ok(upper)
-    } else {
-        Err(AppError::validation(
-            "item_type",
-            "Tipe item harus RAW_MATERIAL, PACKAGING, SUB_RECIPE, atau FINISHED_GOOD",
-        ))
-    }
+    validate_item_type_value("item_type", raw)
+}
+
+pub async fn list_inventory_items_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    filter: &InventoryItemFilter,
+    page: u32,
+    per_page: u32,
+) -> AppResult<(Vec<InventoryItemDto>, i64)> {
+    let off = (page - 1) * per_page;
+    let where_clause = "WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL \
+        AND ($2::text IS NULL OR ii.item_type::text = $2) \
+        AND ($3::text IS NULL OR ii.item_type::text <> $3) \
+        AND ($4::uuid IS NULL OR ii.category_id = $4) \
+        AND ($5::text IS NULL OR ii.sku_code ILIKE $5 ESCAPE '\\' OR ii.name ILIKE $5 ESCAPE '\\') \
+        AND ($6::uuid[] IS NULL OR ii.id = ANY($6))";
+    let ids_slice = filter.ids.as_deref();
+    let count_sql = format!("SELECT COUNT(*) FROM inventory_items ii {where_clause}");
+    let tot: (i64,) = sqlx::query_as(&count_sql)
+        .bind(tenant_id).bind(filter.type_filter.as_deref()).bind(filter.exclude_type.as_deref())
+        .bind(filter.category_id).bind(filter.search_like.as_deref()).bind(ids_slice)
+        .fetch_one(&mut **tx).await.map_err(map_db_err)?;
+
+    let list_sql = format!("{SELECT_ITEM_SQL} {where_clause} ORDER BY ii.sku_code ASC LIMIT $7 OFFSET $8");
+    let rows: Vec<InventoryItemRow> = sqlx::query_as(&list_sql)
+        .bind(tenant_id).bind(filter.type_filter.as_deref()).bind(filter.exclude_type.as_deref())
+        .bind(filter.category_id).bind(filter.search_like.as_deref()).bind(ids_slice)
+        .bind(i64::from(per_page)).bind(i64::from(off))
+        .fetch_all(&mut **tx).await.map_err(map_db_err)?;
+    let row_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut ms_map = list_memberships_for_items(tx, tenant_id, &row_ids).await?;
+    let items = rows.into_iter().map(|r| {
+        let id = r.id;
+        let mut dto = map_item_row(r);
+        dto.substitution_groups = ms_map.remove(&id).unwrap_or_default();
+        dto
+    }).collect();
+    Ok((items, tot.0))
 }
 
 pub async fn list_inventory_items(
@@ -50,67 +82,15 @@ pub async fn list_inventory_items(
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
     let p = q.page.unwrap_or(1).max(1);
     let pp = q.per_page.unwrap_or(20).clamp(1, 100);
-    let off = (p - 1) * pp;
-    let type_filter = match q.item_type.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_item_type(raw)?),
-        _ => None,
-    };
-
-    let (rows, tot, memberships): (
-        Vec<InventoryItemRow>,
-        i64,
-        std::collections::HashMap<Uuid, Vec<crate::services::item_substitution_service::ItemSubstitutionMembershipDto>>,
-    ) = with_tenant_tx(
-        &st.pg,
-        ctx.tenant_id,
-        ctx.user.user_id,
+    let filter = parse_inventory_item_filter(&q)?;
+    let (items, tot) = with_tenant_tx(
+        &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
-            let tot: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM inventory_items \
-                 WHERE tenant_id = $1 AND deleted_at IS NULL \
-                   AND ($2::text IS NULL OR item_type::text = $2)",
-            )
-            .bind(ctx.tenant_id)
-            .bind(type_filter.as_deref())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-
-            let sql = format!(
-                "{SELECT_ITEM_SQL} WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL \
-                 AND ($2::text IS NULL OR ii.item_type::text = $2) \
-                 ORDER BY ii.sku_code ASC LIMIT $3 OFFSET $4"
-            );
-            let rows: Vec<InventoryItemRow> = sqlx::query_as(&sql)
-                .bind(ctx.tenant_id)
-                .bind(type_filter.as_deref())
-                .bind(i64::from(pp))
-                .bind(i64::from(off))
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-            let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-            let memberships = list_memberships_for_items(&mut tx, ctx.tenant_id, &ids).await?;
-            Ok(((rows, tot.0, memberships), tx))
+            let out = list_inventory_items_in_tx(&mut tx, ctx.tenant_id, &filter, p, pp).await?;
+            Ok((out, tx))
         },
-    )
-    .await?;
-
-    let mut ms_map = memberships;
-    let items: Vec<InventoryItemDto> = rows
-        .into_iter()
-        .map(|r| {
-            let id = r.id;
-            let mut dto = map_item_row(r);
-            dto.substitution_groups = ms_map.remove(&id).unwrap_or_default();
-            dto
-        })
-        .collect();
-    Ok(Json(ApiEnvelope::ok_paginated(
-        items,
-        page_meta(p, pp, tot),
-        "Daftar item persediaan",
-    )))
+    ).await?;
+    Ok(Json(ApiEnvelope::ok_paginated(items, page_meta(p, pp, tot), "Daftar item persediaan")))
 }
 
 pub async fn get_inventory_item(

@@ -11,7 +11,12 @@ use craftelist_api::middleware::rbac::{
     require_roles, ROLE_ADMIN_OUTLET, ROLE_CASHIER, ROLE_FINANCE_ADMIN, ROLE_HR_ADMIN,
     ROLE_KITCHEN_WAREHOUSE, ROLE_OWNER,
 };
+use craftelist_api::routes::inventory_item_dto::{parse_inventory_item_filter, InventoryItemQuery};
+use craftelist_api::routes::inventory_item_routes::list_inventory_items_in_tx;
 use craftelist_api::services::import_service::{load_lookup_sets, validate_import_against_db};
+use craftelist_api::services::product_plan_bep_service::{
+    load_bep_defaults_in_tx, normalize_recurring_to_monthly, preview_bep, BepPreviewRequest,
+};
 use craftelist_api::services::item_substitution_service::{
     sync_item_memberships, ItemSubstitutionMembershipInput,
 };
@@ -307,6 +312,104 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
         sqlx::query("DELETE FROM inventory_item_substitution_groups WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
         sqlx::query("UPDATE inventory_items SET substitution_group_id = NULL, substitution_group = NULL WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
         sqlx::query("DELETE FROM substitution_groups WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
+        Ok(((), tx))
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
+    let db_url = std::env::var("DATABASE_URL").expect("DATABASE_URL required");
+    let mig_url = std::env::var("MIGRATION_DATABASE_URL").expect("MIGRATION_DATABASE_URL required");
+    let pool = PgPoolOptions::new().max_connections(4).connect(&db_url).await.unwrap();
+    let mig_pool = PgPoolOptions::new().max_connections(2).connect(&mig_url).await.unwrap();
+
+    let (oven_id, oven_owner): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT t.id, tm.user_id FROM tenants t JOIN tenant_memberships tm ON tm.tenant_id = t.id \
+         WHERE t.slug = 'oven-ibu' AND tm.role = 'OWNER' AND tm.is_active = TRUE LIMIT 1",
+    ).fetch_one(&mig_pool).await.unwrap();
+    let (roti_id, roti_owner): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT t.id, tm.user_id FROM tenants t JOIN tenant_memberships tm ON tm.tenant_id = t.id \
+         WHERE t.slug = 'roti-nusantara' AND tm.role = 'OWNER' AND tm.is_active = TRUE LIMIT 1",
+    ).fetch_one(&mig_pool).await.unwrap();
+
+    // Filter validation guards (> 100 UUIDs and invalid UUID return 422)
+    let too_many_ids = (0..101).map(|_| Uuid::now_v7().to_string()).collect::<Vec<_>>().join(",");
+    assert!(matches!(parse_inventory_item_filter(&InventoryItemQuery { ids: Some(too_many_ids), ..Default::default() }), Err(AppError::Validation { .. })));
+    assert!(matches!(parse_inventory_item_filter(&InventoryItemQuery { ids: Some("not-a-uuid".to_owned()), ..Default::default() }), Err(AppError::Validation { .. })));
+    assert!(matches!(parse_inventory_item_filter(&InventoryItemQuery { exclude_type: Some("BOGUS".to_owned()), ..Default::default() }), Err(AppError::Validation { .. })));
+
+    // Preview validation & normalization checks
+    assert_eq!(normalize_recurring_to_monthly("300000".parse().unwrap(), "QUARTERLY").normalize().to_string(), "100000");
+    assert_eq!(normalize_recurring_to_monthly("1200000".parse().unwrap(), "YEARLY").normalize().to_string(), "100000");
+    let bad_bep = preview_bep(&BepPreviewRequest {
+        selling_price_unit: "-100".to_owned(), hpp_batch_high: "1000".to_owned(),
+        variable_cost_per_unit: "500".to_owned(), active_hpp_unit_high: "1000".to_owned(),
+        monthly_fixed_cost: "100000".to_owned(), expense_share_pct: Some("20".to_owned()),
+        capital_amount: "500000".to_owned(), capital_share_pct: Some("20".to_owned()),
+        daily_target_units: Some("10".to_owned()), target_payback_months: Some("3".to_owned()),
+    });
+    assert!(matches!(bad_bep, Err(AppError::Validation { .. })));
+    let ok_bep = preview_bep(&BepPreviewRequest {
+        selling_price_unit: "13711".to_owned(), hpp_batch_high: "10075".to_owned(),
+        variable_cost_per_unit: "6500".to_owned(), active_hpp_unit_high: "10075".to_owned(),
+        monthly_fixed_cost: "8500000".to_owned(), expense_share_pct: None,
+        capital_amount: "27700000".to_owned(), capital_share_pct: None,
+        daily_target_units: Some("30".to_owned()), target_payback_months: Some("3".to_owned()),
+    }).unwrap();
+    assert_eq!(ok_bep.bep_monthly_units, Some(236));
+    assert_eq!(ok_bep.payback_units, Some(1524));
+
+    let oven_ids = with_tenant_tx(&pool, oven_id, oven_owner, move |mut tx| async move {
+        let f_no_fg = parse_inventory_item_filter(&InventoryItemQuery {
+            exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
+        }).unwrap();
+        let (rows, tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_no_fg, 1, 10).await.unwrap();
+        assert!(rows.iter().all(|r| r.item_type != "FINISHED_GOOD"));
+        assert!(tot >= rows.len() as i64);
+
+        let f_search = parse_inventory_item_filter(&InventoryItemQuery {
+            search: Some("dcc".to_owned()), exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
+        }).unwrap();
+        let (s_rows, s_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_search, 1, 10).await.unwrap();
+        assert!(s_tot >= 1 && s_rows.iter().all(|r| r.name.to_ascii_lowercase().contains("dcc") || r.sku_code.to_ascii_lowercase().contains("dcc")));
+
+        let cat_id = s_rows[0].category_id;
+        let f_cat = parse_inventory_item_filter(&InventoryItemQuery {
+            category_id: Some(cat_id), exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
+        }).unwrap();
+        let (c_rows, c_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_cat, 1, 20).await.unwrap();
+        assert!(c_tot >= 1 && c_rows.iter().all(|r| r.category_id == cat_id && r.item_type != "FINISHED_GOOD"));
+
+        let target_ids = s_rows.iter().take(2).map(|r| r.id).collect::<Vec<_>>();
+        let f_ids = parse_inventory_item_filter(&InventoryItemQuery {
+            ids: Some(target_ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")),
+            ..Default::default()
+        }).unwrap();
+        let (h_rows, h_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_ids, 1, 10).await.unwrap();
+        assert_eq!(h_tot, target_ids.len() as i64);
+        assert_eq!(h_rows.len(), target_ids.len());
+
+        let bep_full = load_bep_defaults_in_tx(&mut tx, oven_id, true).await.unwrap();
+        assert!(bep_full.recurring_available);
+        assert_eq!(bep_full.default_expense_share_pct, "20");
+        assert!(!bep_full.capex_assets.is_empty());
+
+        let bep_lite = load_bep_defaults_in_tx(&mut tx, oven_id, false).await.unwrap();
+        assert!(!bep_lite.recurring_available);
+        assert_eq!(bep_lite.recurring_expenses_monthly, "0");
+        assert!(bep_lite.recurring_unavailable_reason.is_some());
+        Ok((target_ids, tx))
+    }).await.unwrap();
+
+    // Cross-tenant RLS: roti-nusantara must get 0 rows when hydrating oven-ibu item IDs
+    with_tenant_tx(&pool, roti_id, roti_owner, move |mut tx| async move {
+        let f_ids = parse_inventory_item_filter(&InventoryItemQuery {
+            ids: Some(oven_ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")),
+            ..Default::default()
+        }).unwrap();
+        let (rows, tot) = list_inventory_items_in_tx(&mut tx, roti_id, &f_ids, 1, 10).await.unwrap();
+        assert_eq!(tot, 0);
+        assert!(rows.is_empty());
         Ok(((), tx))
     }).await.unwrap();
 }

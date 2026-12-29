@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::error::{AppError, AppResult};
 use crate::services::item_substitution_service::{
     ItemSubstitutionMembershipDto, ItemSubstitutionMembershipInput,
 };
+use crate::services::master_validation::normalize_search;
 
 pub const VALID_ITEM_TYPES: &[&str] = &["RAW_MATERIAL", "PACKAGING", "SUB_RECIPE", "FINISHED_GOOD"];
 
@@ -72,11 +74,82 @@ pub struct InventoryItemRow {
     pub base_unit_name: String,
 }
 
-#[derive(Debug, Deserialize)]
+pub const MAX_HYDRATE_IDS: usize = 100;
+
+#[derive(Debug, Default, Deserialize)]
 pub struct InventoryItemQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
     pub item_type: Option<String>,
+    pub exclude_type: Option<String>,
+    pub category_id: Option<Uuid>,
+    pub search: Option<String>,
+    /// Comma-separated UUIDs (max 100) for batch label/unit/cost hydration.
+    pub ids: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InventoryItemFilter {
+    pub type_filter: Option<String>,
+    pub exclude_type: Option<String>,
+    pub category_id: Option<Uuid>,
+    pub search_like: Option<String>,
+    pub ids: Option<Vec<Uuid>>,
+}
+
+pub fn validate_item_type_value(field: &'static str, raw: &str) -> AppResult<String> {
+    let upper = raw.trim().to_ascii_uppercase();
+    if VALID_ITEM_TYPES.contains(&upper.as_str()) {
+        Ok(upper)
+    } else {
+        Err(AppError::validation(
+            field,
+            "Tipe item harus RAW_MATERIAL, PACKAGING, SUB_RECIPE, atau FINISHED_GOOD",
+        ))
+    }
+}
+
+pub fn parse_inventory_item_filter(q: &InventoryItemQuery) -> AppResult<InventoryItemFilter> {
+    let type_filter = match q.item_type.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(validate_item_type_value("item_type", raw)?)
+        }
+        _ => None,
+    };
+    let exclude_type = match q.exclude_type.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(validate_item_type_value("exclude_type", raw)?)
+        }
+        _ => None,
+    };
+    let ids = match q.ids.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let mut parsed = Vec::new();
+            for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let id = Uuid::parse_str(token).map_err(|_| {
+                    AppError::validation("ids", "Format daftar UUID pada parameter ids tidak valid")
+                })?;
+                if !parsed.contains(&id) {
+                    parsed.push(id);
+                }
+            }
+            if parsed.len() > MAX_HYDRATE_IDS {
+                return Err(AppError::validation(
+                    "ids",
+                    "Maksimal 100 UUID dapat dihidrasi dalam satu permintaan",
+                ));
+            }
+            Some(parsed)
+        }
+        _ => None,
+    };
+    Ok(InventoryItemFilter {
+        type_filter,
+        exclude_type,
+        category_id: q.category_id,
+        search_like: normalize_search(q.search.as_deref()),
+        ids,
+    })
 }
 
 #[derive(Debug, Serialize, ToSchema)]

@@ -1,0 +1,180 @@
+//! Product Studio 3-layer BEP defaults & server-authoritative preview service (`PRD-F-05`, Enh-13).
+
+use craftelist_core::{
+    check_entitlement_access, compute_bep_projection, round_scale4, AccessDecision,
+    BepProjectionInput, BepProjectionOutput, ModuleTier, ResolvedEntitlement,
+};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::services::entitlement_service::resolve_all_tenant_entitlements;
+use crate::services::recipe_hpp_types::{map_db_err, parse_non_neg_dec, parse_opt_dec};
+use crate::AppState;
+
+/// Compact CapEx asset option for the Product Studio BEP Payback picker.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BepCapexAssetOptionDto {
+    pub id: Uuid,
+    pub name: String,
+    pub acquisition_cost: String,
+    pub target_payback_months: Option<i32>,
+}
+
+/// Live DB-sourced defaults for the Product Studio BEP panel (honest entitlement degradation).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BepDefaultsDto {
+    pub capex_assets: Vec<BepCapexAssetOptionDto>,
+    pub total_capex_cost: String,
+    pub recurring_available: bool,
+    pub recurring_expenses_monthly: String,
+    pub recurring_unavailable_reason: Option<String>,
+    pub default_expense_share_pct: String,
+    pub default_capital_share_pct: String,
+}
+
+/// Request payload for `POST /api/v1/product-plans/bep-preview`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct BepPreviewRequest {
+    pub selling_price_unit: String,
+    pub hpp_batch_high: String,
+    pub variable_cost_per_unit: String,
+    pub active_hpp_unit_high: String,
+    pub monthly_fixed_cost: String,
+    pub expense_share_pct: Option<String>,
+    pub capital_amount: String,
+    pub capital_share_pct: Option<String>,
+    pub daily_target_units: Option<String>,
+    pub target_payback_months: Option<String>,
+}
+
+/// Normalizes a recurring expense amount to a monthly equivalent using exact `Decimal` math.
+pub fn normalize_recurring_to_monthly(amount: Decimal, cadence: &str) -> Decimal {
+    match cadence.trim().to_ascii_uppercase().as_str() {
+        "QUARTERLY" => round_scale4(amount / Decimal::from(3)),
+        "YEARLY" => round_scale4(amount / Decimal::from(12)),
+        _ => round_scale4(amount),
+    }
+}
+
+/// Loads active `capex_assets` and (only if `FINANCE FULL` is entitled) monthly `recurring_expenses`.
+pub async fn load_bep_defaults_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    has_finance_full_read: bool,
+) -> AppResult<BepDefaultsDto> {
+    let capex_rows: Vec<(Uuid, String, Decimal, Option<i32>)> = sqlx::query_as(
+        "SELECT id, name, acquisition_cost, target_payback_months \
+         FROM capex_assets \
+         WHERE tenant_id = $1 AND deleted_at IS NULL \
+         ORDER BY purchase_date DESC, created_at DESC \
+         LIMIT 200",
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let mut total_capex = Decimal::ZERO;
+    let capex_assets = capex_rows
+        .into_iter()
+        .map(|(id, name, cost, target_payback_months)| {
+            total_capex += cost;
+            BepCapexAssetOptionDto {
+                id,
+                name,
+                acquisition_cost: round_scale4(cost).normalize().to_string(),
+                target_payback_months,
+            }
+        })
+        .collect();
+
+    let (recurring_available, recurring_monthly, recurring_reason) = if has_finance_full_read {
+        let rec_rows: Vec<(Decimal, String)> = sqlx::query_as(
+            "SELECT amount, cadence::text FROM recurring_expenses \
+             WHERE tenant_id = $1 AND is_active = TRUE AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        let sum = rec_rows.into_iter().fold(Decimal::ZERO, |acc, (amt, cad)| {
+            acc + normalize_recurring_to_monthly(amt, &cad)
+        });
+        (true, round_scale4(sum), None)
+    } else {
+        (
+            false,
+            Decimal::ZERO,
+            Some(
+                "Memerlukan modul Finance FULL — isi biaya tetap bulanan secara manual atau aktifkan paket."
+                    .to_owned(),
+            ),
+        )
+    };
+
+    Ok(BepDefaultsDto {
+        capex_assets,
+        total_capex_cost: round_scale4(total_capex).normalize().to_string(),
+        recurring_available,
+        recurring_expenses_monthly: recurring_monthly.normalize().to_string(),
+        recurring_unavailable_reason: recurring_reason,
+        default_expense_share_pct: "20".to_owned(),
+        default_capital_share_pct: "20".to_owned(),
+    })
+}
+
+/// Checks whether the tenant may read `FINANCE FULL` records (active or archived read-only).
+pub async fn can_read_finance_full(
+    state: &AppState,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<bool> {
+    let all = resolve_all_tenant_entitlements(state, tenant_id, user_id).await?;
+    let Some(dto) = all.into_iter().find(|e| e.module_code == "finance") else {
+        return Ok(false);
+    };
+    let resolved = ResolvedEntitlement {
+        active_tier: ModuleTier::parse(&dto.active_tier).unwrap_or(ModuleTier::Off),
+        archived_tiers: dto
+            .archived_tiers
+            .iter()
+            .filter_map(|s| ModuleTier::parse(s).ok())
+            .collect(),
+        config: dto.config,
+        override_active: dto.override_active,
+    };
+    Ok(matches!(
+        check_entitlement_access(&resolved, ModuleTier::Full, false),
+        AccessDecision::Allow
+    ))
+}
+
+/// Validates request strings and runs pure Rust 3-layer BEP calculation.
+pub fn preview_bep(req: &BepPreviewRequest) -> AppResult<BepProjectionOutput> {
+    let default_share = Decimal::from(20);
+    let input = BepProjectionInput {
+        selling_price_unit: parse_non_neg_dec("selling_price_unit", &req.selling_price_unit)?,
+        hpp_batch_high: parse_non_neg_dec("hpp_batch_high", &req.hpp_batch_high)?,
+        variable_cost_per_unit: parse_non_neg_dec(
+            "variable_cost_per_unit",
+            &req.variable_cost_per_unit,
+        )?,
+        active_hpp_unit_high: parse_non_neg_dec("active_hpp_unit_high", &req.active_hpp_unit_high)?,
+        monthly_fixed_cost: parse_non_neg_dec("monthly_fixed_cost", &req.monthly_fixed_cost)?,
+        expense_share_pct: parse_opt_dec("expense_share_pct", req.expense_share_pct.as_deref())?
+            .unwrap_or(default_share),
+        capital_amount: parse_non_neg_dec("capital_amount", &req.capital_amount)?,
+        capital_share_pct: parse_opt_dec("capital_share_pct", req.capital_share_pct.as_deref())?
+            .unwrap_or(default_share),
+        daily_target_units: parse_opt_dec("daily_target_units", req.daily_target_units.as_deref())?,
+        target_payback_months: parse_opt_dec(
+            "target_payback_months",
+            req.target_payback_months.as_deref(),
+        )?,
+    };
+    compute_bep_projection(&input).map_err(|e| AppError::validation("bep", e.to_string()))
+}

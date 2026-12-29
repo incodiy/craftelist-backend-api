@@ -19,6 +19,9 @@ use crate::services::price_intelligence_service::{
     get_item_price_intelligence_in_tx, PriceIntelParams,
 };
 use crate::services::recipe_hpp_types::parse_opt_dec;
+use crate::services::product_plan_bep_service::{
+    can_read_finance_full, load_bep_defaults_in_tx, preview_bep, BepDefaultsDto, BepPreviewRequest,
+};
 use crate::services::product_plan_code_service::{suggest_and_check_code_in_tx, CodeSuggestionDto};
 use crate::services::product_plan_promote_service::{
     promote_plan_in_tx, PromotePlanRequest, PromotePlanResponseDto,
@@ -87,6 +90,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/inventory-items/{id}/price-intelligence", get(get_price_intelligence))
         .route("/api/v1/product-plans", get(list_plans).post(create_plan))
         .route("/api/v1/product-plans/code-suggestion", get(suggest_plan_code))
+        .route("/api/v1/product-plans/bep-defaults", get(get_bep_defaults))
+        .route("/api/v1/product-plans/bep-preview", post(post_bep_preview))
         .route("/api/v1/product-plans/simulate", post(simulate_plan))
         .route("/api/v1/product-plans/from-recipe/{recipe_id}", post(create_plan_from_recipe))
         .route("/api/v1/product-plans/{id}", get(get_plan).patch(update_plan).delete(delete_plan))
@@ -269,6 +274,28 @@ async fn suggest_plan_code(
     })
     .await?;
     Ok(Json(ApiEnvelope::ok(dto, "Rekomendasi & validasi keunikan kode produk")))
+}
+
+async fn get_bep_defaults(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+) -> AppResult<Json<ApiEnvelope<BepDefaultsDto>>> {
+    ctx.require_roles(&[ROLE_OWNER])?;
+    let has_fin_full = can_read_finance_full(&st, ctx.tenant_id, ctx.user.user_id).await?;
+    let dto = with_tenant_readonly_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, 5000, move |mut tx| async move {
+        Ok((load_bep_defaults_in_tx(&mut tx, ctx.tenant_id, has_fin_full).await?, tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(dto, "Sumber default BEP Product Studio")))
+}
+
+async fn post_bep_preview(
+    _ctx: TenantContext,
+    Json(req): Json<BepPreviewRequest>,
+) -> AppResult<Json<ApiEnvelope<craftelist_core::BepProjectionOutput>>> {
+    _ctx.require_roles(&[ROLE_OWNER])?;
+    let out = preview_bep(&req)?;
+    Ok(Json(ApiEnvelope::ok(out, "Proyeksi BEP 3-lapis")))
 }
 
 async fn simulate_plan(State(st): State<AppState>, ctx: TenantContext, Json(req): Json<SimulatePlanRequest>) -> AppResult<Json<ApiEnvelope<craftelist_core::PlanSimulationOutput>>> {
