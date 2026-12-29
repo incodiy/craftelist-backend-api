@@ -59,6 +59,7 @@ pub mod pos_sync_service;
 pub mod pos_sync_types;
 pub mod price_intelligence_service;
 pub mod privacy_service;
+pub mod product_plan_code_service;
 pub mod product_plan_promote_service;
 pub mod product_plan_scenario_service;
 pub mod product_plan_service;

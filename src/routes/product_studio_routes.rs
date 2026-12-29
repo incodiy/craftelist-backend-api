@@ -16,6 +16,7 @@ use crate::response::ApiEnvelope;
 use crate::routes::master_routes::page_meta;
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
 use crate::services::price_intelligence_service::get_item_price_intelligence_in_tx;
+use crate::services::product_plan_code_service::{suggest_and_check_code_in_tx, CodeSuggestionDto};
 use crate::services::product_plan_promote_service::{
     promote_plan_in_tx, PromotePlanRequest, PromotePlanResponseDto,
 };
@@ -56,6 +57,13 @@ pub struct IntelQuery { pub lookback_days: Option<i32> }
 #[derive(Debug, Deserialize)]
 pub struct PlanListQuery { pub page: Option<u32>, pub per_page: Option<u32>, pub status: Option<String> }
 
+#[derive(Debug, Deserialize)]
+pub struct CodeSuggestionQuery {
+    pub name: Option<String>,
+    pub code: Option<String>,
+    pub exclude_id: Option<Uuid>,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/masters/substitution-groups", get(list_sub_groups).post(create_sub_group))
@@ -70,6 +78,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/inventory-items/{id}/price-intelligence", get(get_price_intelligence))
         .route("/api/v1/product-plans", get(list_plans).post(create_plan))
+        .route("/api/v1/product-plans/code-suggestion", get(suggest_plan_code))
         .route("/api/v1/product-plans/simulate", post(simulate_plan))
         .route("/api/v1/product-plans/from-recipe/{recipe_id}", post(create_plan_from_recipe))
         .route("/api/v1/product-plans/{id}", get(get_plan).patch(update_plan).delete(delete_plan))
@@ -225,6 +234,19 @@ async fn create_plan_from_recipe(State(st): State<AppState>, ctx: TenantContext,
         Ok((create_plan_from_recipe_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, recipe_id).await?, tx))
     }).await?;
     Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(dto, "Rencana produk dikloning dari resep"))))
+}
+
+async fn suggest_plan_code(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Query(q): Query<CodeSuggestionQuery>,
+) -> AppResult<Json<ApiEnvelope<CodeSuggestionDto>>> {
+    ctx.require_roles(&[ROLE_OWNER])?;
+    let dto = with_tenant_readonly_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, 3000, move |mut tx| async move {
+        Ok((suggest_and_check_code_in_tx(&mut tx, ctx.tenant_id, q.name.as_deref(), q.code.as_deref(), q.exclude_id).await?, tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(dto, "Rekomendasi & validasi keunikan kode produk")))
 }
 
 async fn simulate_plan(State(st): State<AppState>, ctx: TenantContext, Json(req): Json<SimulatePlanRequest>) -> AppResult<Json<ApiEnvelope<craftelist_core::PlanSimulationOutput>>> {

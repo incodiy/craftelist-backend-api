@@ -13,6 +13,7 @@ use craftelist_api::middleware::rbac::{
 };
 use craftelist_api::services::import_service::{load_lookup_sets, validate_import_against_db};
 use craftelist_api::services::price_intelligence_service::get_item_price_intelligence_in_tx;
+use craftelist_api::services::product_plan_code_service::suggest_and_check_code_in_tx;
 use craftelist_api::services::product_plan_promote_service::{promote_plan_in_tx, PromotePlanRequest};
 use craftelist_api::services::product_plan_service::{
     create_plan_from_recipe_in_tx, create_plan_in_tx, delete_plan_in_tx,
@@ -194,6 +195,14 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
                 description_html: None, variant_name: "Jumbo".to_owned(), sku_code: sku_var.clone(),
                 chosen_selling_price: "55000".to_owned(), image_asset_id: None, is_published_storefront: None,
             }).await.unwrap();
+
+            // Verify DB-backed code suggestion & uniqueness conflict checks
+            let sug_ok = suggest_and_check_code_in_tx(&mut tx, oven_id, Some("Test Produk Brownies"), None, None).await.unwrap();
+            assert!(sug_ok.suggested_code.starts_with("RND-BRO-"));
+            assert!(sug_ok.is_available);
+            let sug_dup = suggest_and_check_code_in_tx(&mut tx, oven_id, Some("Brownies"), Some("BHN-08"), None).await.unwrap();
+            assert!(!sug_dup.is_available);
+            assert_eq!(sug_dup.conflict_source.as_deref(), Some("INVENTORY_ITEM"));
 
             // Strict CSV validation: unknown preferred_supplier_code must fail validation
             let _lk = load_lookup_sets(&mut tx, oven_id).await.unwrap();

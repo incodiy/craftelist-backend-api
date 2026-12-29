@@ -3908,6 +3908,17 @@ paths:
       operationId: createProductPlan
       responses:
         '201': { description: Created, content: { application/json: { schema: { type: object } } } }
+  /product-plans/code-suggestion:
+    get:
+      tags: [Product Studio]
+      summary: Rekomendasi kode unik RND-<INISIAL>-NN dan cek ketersediaan DB (OWNER only)
+      operationId: suggestProductPlanCode
+      parameters:
+        - { name: name, in: query, required: false, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: exclude_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
   /product-plans/simulate:
     post:
       tags: [Product Studio]
@@ -7755,3 +7766,12 @@ components:
         launched_recipe_id: { type: string, format: uuid, nullable: true }
         launched_scenario_id: { type: string, format: uuid, nullable: true }
         updated_at: { type: string, format: date-time }
+    CodeSuggestionDto:
+      type: object
+      required: [suggested_code, candidate_code, is_available]
+      properties:
+        suggested_code: { type: string }
+        candidate_code: { type: string }
+        is_available: { type: boolean }
+        conflict_source: { type: string, nullable: true, enum: [PRODUCT_PLAN, INVENTORY_ITEM, PRODUCT_VARIANT] }
+        conflict_label: { type: string, nullable: true }
