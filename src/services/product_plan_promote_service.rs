@@ -47,12 +47,12 @@ pub async fn promote_plan_in_tx(
     plan_id: Uuid,
     req: PromotePlanRequest,
 ) -> AppResult<PromotePlanResponseDto> {
-    let plan: Option<(String, String, Uuid, Uuid, i32)> = sqlx::query_as(
-        "SELECT status::text, name, category_id, output_unit_id, estimated_prep_minutes \
+    let plan: Option<(String, String, Uuid, Uuid, i32, Option<Uuid>)> = sqlx::query_as(
+        "SELECT status::text, name, category_id, output_unit_id, estimated_prep_minutes, image_asset_id \
          FROM product_plans WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(plan_id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_db_err)?;
-    let Some((status, plan_name, category_id, output_unit_id, est_prep)) = plan else {
+    let Some((status, plan_name, category_id, output_unit_id, est_prep, plan_image_id)) = plan else {
         return Err(AppError::NotFound("Rencana produk tidak ditemukan".to_owned()));
     };
     if status == "LAUNCHED" {
@@ -72,7 +72,8 @@ pub async fn promote_plan_in_tx(
         return Err(AppError::validation("sku_code", "SKU dan nama varian wajib diisi"));
     }
     let selling_price = parse_pos_dec("chosen_selling_price", &req.chosen_selling_price)?;
-    ensure_media_asset_owned(tx, tenant_id, req.image_asset_id).await?;
+    let effective_image_id = req.image_asset_id.or(plan_image_id);
+    ensure_media_asset_owned(tx, tenant_id, effective_image_id).await?;
 
     let sku_exists_inv: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM inventory_items WHERE tenant_id = $1 AND UPPER(sku_code) = $2 AND deleted_at IS NULL",
@@ -152,7 +153,7 @@ pub async fn promote_plan_in_tx(
              VALUES ($1,$2,$3,$4,$5,$6,TRUE,TRUE,$7,$8)",
         )
         .bind(pid).bind(tenant_id).bind(category_id).bind(pname).bind(&slug)
-        .bind(&clean_html).bind(req.is_published_storefront.unwrap_or(false)).bind(req.image_asset_id)
+        .bind(&clean_html).bind(req.is_published_storefront.unwrap_or(false)).bind(effective_image_id)
         .execute(&mut **tx).await.map_err(map_db_err)?;
         pid
     };
@@ -167,7 +168,7 @@ pub async fn promote_plan_in_tx(
           reference_unit_cost, min_stock_alert, image_asset_id) \
          VALUES ($1,$2,$3,$4,'FINISHED_GOOD'::inventory_item_type,$5,$6,1,0,0,$7)",
     )
-    .bind(inv_id).bind(tenant_id).bind(&sku).bind(&fg_name).bind(category_id).bind(output_unit_id).bind(req.image_asset_id)
+    .bind(inv_id).bind(tenant_id).bind(&sku).bind(&fg_name).bind(category_id).bind(output_unit_id).bind(effective_image_id)
     .execute(&mut **tx).await.map_err(map_db_err)?;
 
     sqlx::query(

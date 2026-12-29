@@ -5,7 +5,9 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::services::catalog_service::{ensure_category_owned, ensure_unit_owned};
+use crate::services::catalog_service::{
+    ensure_category_owned, ensure_media_asset_owned, ensure_unit_owned,
+};
 use crate::services::master_validation::validate_opt_text_len;
 use crate::services::product_plan_bep_service::BepScenarioConfigDto;
 use crate::services::product_plan_scenario_service::{
@@ -38,6 +40,7 @@ pub async fn list_plans_in_tx(
     struct Row {
         id: Uuid, code: Option<String>, name: String, category_id: Uuid, category_name: String,
         output_unit_id: Uuid, output_unit_code: String, status: String, estimated_prep_minutes: i32,
+        image_asset_id: Option<Uuid>, image_url: Option<String>,
         scenario_count: i64, launched_product_id: Option<Uuid>, launched_variant_id: Option<Uuid>,
         launched_recipe_id: Option<Uuid>, launched_scenario_id: Option<Uuid>,
         updated_at: chrono::DateTime<chrono::Utc>,
@@ -45,11 +48,13 @@ pub async fn list_plans_in_tx(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT pp.id, pp.code, pp.name, pp.category_id, c.name AS category_name, pp.output_unit_id, \
                 u.code AS output_unit_code, pp.status::text AS status, pp.estimated_prep_minutes, \
+                pp.image_asset_id, pma.public_url AS image_url, \
                 (SELECT COUNT(*) FROM product_plan_scenarios s WHERE s.tenant_id = pp.tenant_id AND s.plan_id = pp.id AND s.deleted_at IS NULL) AS scenario_count, \
                 pp.launched_product_id, pp.launched_variant_id, pp.launched_recipe_id, pp.launched_scenario_id, pp.updated_at \
          FROM product_plans pp \
          JOIN categories c ON c.id = pp.category_id AND c.tenant_id = pp.tenant_id \
          JOIN units u ON u.id = pp.output_unit_id AND u.tenant_id = pp.tenant_id \
+         LEFT JOIN public_media_assets pma ON pma.id = pp.image_asset_id AND pma.tenant_id = pp.tenant_id \
          WHERE pp.tenant_id = $1 AND pp.deleted_at IS NULL AND ($2::text IS NULL OR pp.status::text = $2) \
          ORDER BY pp.updated_at DESC LIMIT $3 OFFSET $4",
     )
@@ -58,7 +63,8 @@ pub async fn list_plans_in_tx(
     Ok((rows.into_iter().map(|r| ProductPlanSummaryDto {
         id: r.id, code: r.code, name: r.name, category_id: r.category_id, category_name: r.category_name,
         output_unit_id: r.output_unit_id, output_unit_code: r.output_unit_code, status: r.status,
-        estimated_prep_minutes: r.estimated_prep_minutes, scenario_count: r.scenario_count,
+        estimated_prep_minutes: r.estimated_prep_minutes, image_asset_id: r.image_asset_id,
+        image_url: r.image_url, scenario_count: r.scenario_count,
         launched_product_id: r.launched_product_id, launched_variant_id: r.launched_variant_id,
         launched_recipe_id: r.launched_recipe_id, launched_scenario_id: r.launched_scenario_id,
         updated_at: r.updated_at,
@@ -74,18 +80,21 @@ pub async fn get_plan_detail_in_tx(
     struct Hdr {
         id: Uuid, code: Option<String>, name: String, category_id: Uuid, category_name: String,
         output_unit_id: Uuid, output_unit_code: String, status: String, estimated_prep_minutes: i32,
+        image_asset_id: Option<Uuid>, image_url: Option<String>,
         notes: Option<String>, launched_product_id: Option<Uuid>, launched_variant_id: Option<Uuid>,
         launched_recipe_id: Option<Uuid>, launched_scenario_id: Option<Uuid>,
         created_at: chrono::DateTime<chrono::Utc>, updated_at: chrono::DateTime<chrono::Utc>,
     }
     let hdr: Option<Hdr> = sqlx::query_as(
         "SELECT pp.id, pp.code, pp.name, pp.category_id, c.name AS category_name, pp.output_unit_id, \
-                u.code AS output_unit_code, pp.status::text AS status, pp.estimated_prep_minutes, pp.notes, \
+                u.code AS output_unit_code, pp.status::text AS status, pp.estimated_prep_minutes, \
+                pp.image_asset_id, pma.public_url AS image_url, pp.notes, \
                 pp.launched_product_id, pp.launched_variant_id, pp.launched_recipe_id, pp.launched_scenario_id, \
                 pp.created_at, pp.updated_at \
          FROM product_plans pp \
          JOIN categories c ON c.id = pp.category_id AND c.tenant_id = pp.tenant_id \
          JOIN units u ON u.id = pp.output_unit_id AND u.tenant_id = pp.tenant_id \
+         LEFT JOIN public_media_assets pma ON pma.id = pp.image_asset_id AND pma.tenant_id = pp.tenant_id \
          WHERE pp.id = $1 AND pp.tenant_id = $2 AND pp.deleted_at IS NULL",
     )
     .bind(plan_id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_db_err)?;
@@ -137,7 +146,8 @@ pub async fn get_plan_detail_in_tx(
     Ok(Some(ProductPlanDetailDto {
         id: h.id, code: h.code, name: h.name, category_id: h.category_id, category_name: h.category_name,
         output_unit_id: h.output_unit_id, output_unit_code: h.output_unit_code, status: h.status,
-        estimated_prep_minutes: h.estimated_prep_minutes, notes: h.notes,
+        estimated_prep_minutes: h.estimated_prep_minutes,
+        image_asset_id: h.image_asset_id, image_url: h.image_url, notes: h.notes,
         launched_product_id: h.launched_product_id, launched_variant_id: h.launched_variant_id,
         launched_recipe_id: h.launched_recipe_id, launched_scenario_id: h.launched_scenario_id,
         created_at: h.created_at, updated_at: h.updated_at, scenarios: scen_dtos,
@@ -162,15 +172,16 @@ pub async fn create_plan_in_tx(
     }
     ensure_category_owned(tx, tenant_id, req.category_id).await?;
     ensure_unit_owned(tx, tenant_id, req.output_unit_id, "output_unit_id").await?;
+    ensure_media_asset_owned(tx, tenant_id, req.image_asset_id).await?;
     let plan_id = Uuid::now_v7();
     let scen_id = Uuid::now_v7();
     let scen_name = req.initial_scenario_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Standar");
     sqlx::query(
-        "INSERT INTO product_plans (id, tenant_id, category_id, output_unit_id, code, name, status, estimated_prep_minutes, notes, created_by_user_id) \
-         VALUES ($1,$2,$3,$4,$5,$6,'DRAFT'::product_plan_status,$7,$8,$9)",
+        "INSERT INTO product_plans (id, tenant_id, category_id, output_unit_id, code, name, status, estimated_prep_minutes, image_asset_id, notes, created_by_user_id) \
+         VALUES ($1,$2,$3,$4,$5,$6,'DRAFT'::product_plan_status,$7,$8,$9,$10)",
     )
     .bind(plan_id).bind(tenant_id).bind(req.category_id).bind(req.output_unit_id)
-    .bind(&code).bind(&name).bind(prep).bind(&notes).bind(actor_user_id)
+    .bind(&code).bind(&name).bind(prep).bind(req.image_asset_id).bind(&notes).bind(actor_user_id)
     .execute(&mut **tx).await.map_err(map_db_err)?;
     sqlx::query("INSERT INTO product_plan_scenarios (id, tenant_id, plan_id, name, is_default) VALUES ($1,$2,$3,$4,TRUE)")
         .bind(scen_id).bind(tenant_id).bind(plan_id).bind(scen_name)
@@ -195,6 +206,10 @@ pub async fn update_plan_in_tx(
 ) -> AppResult<Option<ProductPlanDetailDto>> {
     if let Some(cid) = req.category_id { ensure_category_owned(tx, tenant_id, cid).await?; }
     if let Some(uid) = req.output_unit_id { ensure_unit_owned(tx, tenant_id, uid, "output_unit_id").await?; }
+    let clear_img = req.clear_image.unwrap_or(false);
+    if !clear_img && req.image_asset_id.is_some() {
+        ensure_media_asset_owned(tx, tenant_id, req.image_asset_id).await?;
+    }
     let next_status = match req.status.as_deref() {
         Some(s) => {
             let up = s.trim().to_ascii_uppercase();
@@ -216,11 +231,14 @@ pub async fn update_plan_in_tx(
            category_id = COALESCE($5, category_id), output_unit_id = COALESCE($6, output_unit_id), \
            status = COALESCE($7::product_plan_status, status), \
            estimated_prep_minutes = COALESCE($8, estimated_prep_minutes), \
-           notes = CASE WHEN $9 THEN NULL ELSE COALESCE($10, notes) END, updated_at = NOW() \
+           notes = CASE WHEN $9 THEN NULL ELSE COALESCE($10, notes) END, \
+           image_asset_id = CASE WHEN $11 THEN NULL ELSE COALESCE($12, image_asset_id) END, \
+           updated_at = NOW() \
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
     )
     .bind(plan_id).bind(tenant_id).bind(&code).bind(&name).bind(req.category_id).bind(req.output_unit_id)
     .bind(&next_status).bind(req.estimated_prep_minutes).bind(req.clear_notes.unwrap_or(false)).bind(&notes)
+    .bind(clear_img).bind(req.image_asset_id)
     .execute(&mut **tx).await.map_err(map_db_err)?;
     if res.rows_affected() == 0 { return Ok(None); }
     get_plan_detail_in_tx(tx, tenant_id, plan_id).await

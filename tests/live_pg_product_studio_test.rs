@@ -220,6 +220,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
             let plan = create_plan_in_tx(&mut tx, oven_id, oven_owner, CreateProductPlanRequest {
                 code: Some(format!("TST-P-{suffix}")), name: format!("Test Plan {suffix}"),
                 category_id: cat_id, output_unit_id: unit_id, estimated_prep_minutes: Some(60),
+                image_asset_id: None,
                 notes: None, initial_scenario_name: Some("Base".to_owned()),
                 initial_scenario: None,
                 lines: Some(vec![PlanLineInputDto {
@@ -254,6 +255,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
             let plan2 = create_plan_in_tx(&mut tx, oven_id, oven_owner, CreateProductPlanRequest {
                 code: Some(format!("TST-V-{suffix}")), name: format!("Test Var Plan {suffix}"),
                 category_id: cat_id, output_unit_id: unit_id, estimated_prep_minutes: Some(45),
+                image_asset_id: None,
                 notes: None, initial_scenario_name: Some("Jumbo".to_owned()),
                 initial_scenario: None,
                 lines: Some(vec![PlanLineInputDto {
@@ -440,7 +442,7 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
         let created = create_plan_in_tx(&mut tx, oven_id, oven_owner, CreateProductPlanRequest {
             code: Some(format!("TST-E14-{}", &Uuid::now_v7().simple().to_string()[..6].to_uppercase())),
             name: "Enh14 Atomic Test".to_owned(), category_id: cat_id, output_unit_id: unit_id,
-            estimated_prep_minutes: Some(45), notes: None, initial_scenario_name: Some("Utama".to_owned()),
+            estimated_prep_minutes: Some(45), image_asset_id: None, notes: None, initial_scenario_name: Some("Utama".to_owned()),
             initial_scenario: Some(UpsertScenarioRequest {
                 name: Some("Utama".to_owned()), is_default: Some(true), recipe_multiplier: Some("2".to_owned()),
                 expected_yield_qty: Some("8".to_owned()), bake_loss_pct: Some("10".to_owned()),
@@ -472,6 +474,34 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
         let cloned = clone_scenario_in_tx(&mut tx, oven_id, created.id, sc.id, "Clone E14").await.unwrap();
         let c_sc = cloned.scenarios.iter().find(|x| x.name == "Clone E14").unwrap();
         assert_eq!(c_sc.bep_config_json.as_ref().and_then(|c| c.expense_share_pct.as_deref()), Some("15"));
+
+        // Enh-14.1: Verify image_asset_id update & clear_image anti-silent-reset on product_plans
+        let media_opt: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, public_url FROM public_media_assets WHERE tenant_id = $1 AND media_kind = 'PRODUCT_IMAGE' LIMIT 1",
+        ).bind(oven_id).fetch_optional(&mut *tx).await.unwrap();
+        if let Some((mid, murl)) = media_opt {
+            use craftelist_api::services::product_plan_service::update_plan_in_tx;
+            use craftelist_api::services::product_plan_types::UpdateProductPlanRequest;
+            let with_img = update_plan_in_tx(&mut tx, oven_id, created.id, UpdateProductPlanRequest {
+                code: None, name: None, category_id: None, output_unit_id: None, status: None,
+                estimated_prep_minutes: None, image_asset_id: Some(mid), clear_image: None,
+                notes: None, clear_notes: None,
+            }).await.unwrap().unwrap();
+            assert_eq!(with_img.image_asset_id, Some(mid));
+            assert_eq!(with_img.image_url.as_deref(), Some(murl.as_str()));
+            let keep_img = update_plan_in_tx(&mut tx, oven_id, created.id, UpdateProductPlanRequest {
+                code: None, name: Some("Enh14 Img Keep".to_owned()), category_id: None, output_unit_id: None,
+                status: None, estimated_prep_minutes: None, image_asset_id: None, clear_image: None,
+                notes: None, clear_notes: None,
+            }).await.unwrap().unwrap();
+            assert_eq!(keep_img.image_asset_id, Some(mid));
+            let cleared = update_plan_in_tx(&mut tx, oven_id, created.id, UpdateProductPlanRequest {
+                code: None, name: None, category_id: None, output_unit_id: None, status: None,
+                estimated_prep_minutes: None, image_asset_id: None, clear_image: Some(true),
+                notes: None, clear_notes: None,
+            }).await.unwrap().unwrap();
+            assert_eq!(cleared.image_asset_id, None);
+        }
 
         // Cleanup synthetic Enh-14 plan
         sqlx::query("DELETE FROM product_plan_scenarios WHERE tenant_id = $1 AND plan_id = $2").bind(oven_id).bind(created.id).execute(&mut *tx).await.unwrap();
