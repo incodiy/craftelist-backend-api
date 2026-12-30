@@ -143,9 +143,32 @@ pub async fn process_void_or_refund_in_tx(
     )
     .map_err(|e| AppError::Conflict(e.to_string()))?;
 
+    // P0-12: Do not allow VOID INPUT_ERROR_UNHANDLED when stock was consumed and shift is CLOSED
+    // (otherwise order becomes VOIDED while FEFO stock is never returned).
+    if action == "VOID" && reason_kind == "INPUT_ERROR_UNHANDLED" && !is_shift_open {
+        let (has_consumed,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM stock_movements \
+               WHERE tenant_id=$1 AND ref_table='orders' AND ref_id=$2 \
+                 AND movement_type IN ('SALE_CONSUME','MODIFIER_CONSUME') \
+             )",
+        )
+        .bind(tenant_id)
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if has_consumed {
+            return Err(AppError::Conflict(
+                "Shift kasir asal sudah CLOSED; pesanan yang sudah memotong stok tidak bisa di-VOID agar stok FEFO tetap sinkron. Gunakan REFUND."
+                    .to_owned(),
+            ));
+        }
+    }
+
     // Restore stock ONLY on INPUT_ERROR_UNHANDLED while shift is OPEN (never DAMAGED_FOOD_RETURN per SP-09)
     if reason_kind == "INPUT_ERROR_UNHANDLED" && is_shift_open {
-        restore_order_stock_in_tx(tx, tenant_id, outlet_id, order_id, idem_key, actor_user_id)
+        restore_order_stock_in_tx(tx, tenant_id, outlet_id, order_id, idem_key, Some(actor_user_id))
             .await?;
     }
 
@@ -168,7 +191,27 @@ pub async fn process_void_or_refund_in_tx(
         } else {
             paid
         });
-        record_void_payment_in_tx(tx, tenant_id, order_id, idem_key, action, amt).await?;
+        let active_shift_id: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM cashier_shifts \
+             WHERE tenant_id=$1 AND outlet_id=$2 AND cashier_user_id=$3 AND status='OPEN' LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(outlet_id)
+        .bind(actor_user_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        record_void_payment_in_tx(
+            tx,
+            tenant_id,
+            order_id,
+            idem_key,
+            action,
+            amt,
+            req.refund_payment_method_id,
+            active_shift_id.map(|(sid,)| sid),
+        )
+        .await?;
     }
 
     let clean_reason = ammonia::clean(req.reason.trim());
@@ -232,13 +275,13 @@ async fn check_shift_open_in_tx(
     Ok(s.map(|x| x.0 == "OPEN").unwrap_or(false))
 }
 
-async fn restore_order_stock_in_tx(
+pub(crate) async fn restore_order_stock_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     outlet_id: Uuid,
     order_id: Uuid,
     idem_key: &str,
-    user_id: Uuid,
+    user_id: Option<Uuid>,
 ) -> AppResult<()> {
     type MoveRow = (Uuid, Uuid, Decimal, Decimal);
     let consumed: Vec<MoveRow> = sqlx::query_as(
@@ -296,6 +339,7 @@ async fn restore_order_stock_in_tx(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn record_void_payment_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -303,39 +347,101 @@ async fn record_void_payment_in_tx(
     idem_key: &str,
     action: &str,
     amt: Decimal,
+    explicit_pm_id: Option<Uuid>,
+    cashier_shift_id: Option<Uuid>,
 ) -> AppResult<()> {
     if amt <= Decimal::ZERO {
         return Ok(());
     }
-    let pm: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT payment_method_id FROM order_payments \
-         WHERE tenant_id=$1 AND order_id=$2 ORDER BY paid_at DESC LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(order_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    if let Some((pm_id,)) = pm {
-        let pkind = if action == "DP_FORFEIT" {
-            "DP_FORFEIT"
-        } else {
-            "REFUND"
-        };
+    let pkind = if action == "DP_FORFEIT" {
+        "DP_FORFEIT"
+    } else {
+        "REFUND"
+    };
+
+    if let Some(pm_id) = explicit_pm_id {
+        let pm_ok: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM payment_methods WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(pm_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if pm_ok.is_none() {
+            return Err(AppError::NotFound(
+                "Metode pembayaran refund tidak ditemukan".to_owned(),
+            ));
+        }
         sqlx::query(
             "INSERT INTO order_payments \
-                (id, tenant_id, order_id, payment_method_id, payment_kind, \
+                (id, tenant_id, order_id, payment_method_id, cashier_shift_id, payment_kind, \
                  verification_status, amount, idempotency_key, paid_at) \
-             VALUES ($1,$2,$3,$4,$5::order_payment_kind,'AUTO_VERIFIED'::payment_verification_status,\
-                     $6,$7,NOW())",
+             VALUES ($1,$2,$3,$4,$5,$6::order_payment_kind,'AUTO_VERIFIED'::payment_verification_status,\
+                     $7,$8,NOW())",
         )
         .bind(Uuid::now_v7())
         .bind(tenant_id)
         .bind(order_id)
         .bind(pm_id)
+        .bind(cashier_shift_id)
         .bind(pkind)
         .bind(round_scale4(amt))
         .bind(format!("{idem_key}:pay"))
+        .execute(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        return Ok(());
+    }
+
+    // Proportional allocation across verified incoming payment methods so SPLIT refunds stay accurate (P0-12).
+    let paid_by_pm: Vec<(Uuid, Decimal)> = sqlx::query_as(
+        "SELECT payment_method_id, COALESCE(SUM(amount), 0) AS sum_amt \
+         FROM order_payments \
+         WHERE tenant_id=$1 AND order_id=$2 \
+           AND payment_kind IN ('FULL','DEPOSIT_DP','BALANCE_SETTLEMENT') \
+           AND verification_status IN ('AUTO_VERIFIED','VERIFIED') \
+         GROUP BY payment_method_id \
+         ORDER BY MAX(paid_at) ASC",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let total_in: Decimal = paid_by_pm.iter().map(|(_, s)| *s).sum();
+    if paid_by_pm.is_empty() || total_in <= Decimal::ZERO {
+        return Ok(());
+    }
+    let target = round_scale4(amt);
+    let mut allocated = Decimal::ZERO;
+    let last_idx = paid_by_pm.len() - 1;
+    for (idx, (pm_id, leg_in)) in paid_by_pm.into_iter().enumerate() {
+        let share = if idx == last_idx {
+            round_scale4(target - allocated)
+        } else {
+            round_scale4(target * leg_in / total_in)
+        };
+        if share <= Decimal::ZERO {
+            continue;
+        }
+        allocated = round_scale4(allocated + share);
+        sqlx::query(
+            "INSERT INTO order_payments \
+                (id, tenant_id, order_id, payment_method_id, cashier_shift_id, payment_kind, \
+                 verification_status, amount, idempotency_key, paid_at) \
+             VALUES ($1,$2,$3,$4,$5,$6::order_payment_kind,'AUTO_VERIFIED'::payment_verification_status,\
+                     $7,$8,NOW())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(order_id)
+        .bind(pm_id)
+        .bind(cashier_shift_id)
+        .bind(pkind)
+        .bind(share)
+        .bind(format!("{idem_key}:pay:{idx}"))
         .execute(&mut **tx)
         .await
         .map_err(map_db_err)?;

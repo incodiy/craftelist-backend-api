@@ -13,8 +13,7 @@ use crate::routes::order_dto::AddOrderPaymentRequest;
 use crate::security::crypto::decrypt_secret;
 use crate::services::order_payment_service::{record_order_payment_in_tx, RecordPaymentParams};
 use crate::services::payment_gateway_service::{
-    hash_webhook_token, verify_sha256_signature_ct, verify_sha512_signature_ct,
-    verify_token_constant_time, verify_webhook_signature,
+    hash_webhook_token, verify_sha256_signature_ct, verify_sha512_signature_ct, verify_token_constant_time, verify_webhook_signature,
 };
 use crate::services::payment_gateway_vault::insert_gateway_log_in_tx;
 use crate::services::recipe_hpp_types::{map_db_err, parse_pos_dec};
@@ -211,15 +210,18 @@ pub async fn settle_order_from_webhook(
         if let Some(resolved_pm) = pm_id {
             let req = AddOrderPaymentRequest {
                 payment_method_id: resolved_pm,
-                payment_kind: if amt < balance { "DP".to_owned() } else { "FULL".to_owned() },
+                payment_kind: if amt < balance { "DEPOSIT_DP".to_owned() } else { "FULL".to_owned() },
                 amount: amt.to_string(),
                 proof_asset_id: None,
+                cashier_shift_id: None,
+                counter_confirmed: None,
             };
             let _ = record_order_payment_in_tx(
                 &mut tx,
                 RecordPaymentParams {
                     tenant_id,
                     user_id: Uuid::nil(),
+                    role: "WEBHOOK",
                     order_id,
                     idem_key: &idem_owned,
                     req: &req,

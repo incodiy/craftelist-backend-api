@@ -14,7 +14,7 @@ SELECT o.id, o.tenant_id, o.code, o.name, COALESCE(o.address, '') AS address, \
        COALESCE(o.city, '') AS city, o.district, o.latitude, o.longitude, \
        o.is_open, o.operating_hours_json, o.directory_opt_in, o.whatsapp_number, \
        o.production_source_warehouse_id, w.name AS production_source_warehouse_name, \
-       o.strict_po_material_check, o.daily_po_quota, o.po_cutoff_time, \
+       o.strict_po_material_check, o.auto_complete_walk_in_ready, o.daily_po_quota, o.po_cutoff_time, \
        o.po_reservation_ttl_minutes, o.qr_token, \
        (SELECT COUNT(*) FROM warehouses ww WHERE ww.outlet_id = o.id AND ww.tenant_id = o.tenant_id AND ww.deleted_at IS NULL) AS warehouse_count, \
        (SELECT COUNT(*) FROM outlet_member_assignments oma WHERE oma.outlet_id = o.id AND oma.tenant_id = o.tenant_id AND oma.deleted_at IS NULL) AS staff_count, \
@@ -43,6 +43,7 @@ pub struct OutletDbRow {
     pub production_source_warehouse_id: Option<Uuid>,
     pub production_source_warehouse_name: Option<String>,
     pub strict_po_material_check: bool,
+    pub auto_complete_walk_in_ready: bool,
     pub daily_po_quota: i32,
     pub po_cutoff_time: Option<NaiveTime>,
     pub po_reservation_ttl_minutes: i32,
@@ -84,6 +85,7 @@ pub struct OutletDto {
     pub production_source_warehouse_id: Option<Uuid>,
     pub production_source_warehouse_name: Option<String>,
     pub strict_po_material_check: bool,
+    pub auto_complete_walk_in_ready: bool,
     pub daily_po_quota: i32,
     pub po_cutoff_time: Option<String>,
     pub po_reservation_ttl_minutes: i32,
@@ -135,6 +137,7 @@ pub struct CreateOutletRequest {
     pub whatsapp_number: Option<String>,
     pub production_source_warehouse_id: Option<Uuid>,
     pub strict_po_material_check: Option<bool>,
+    pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
     pub po_cutoff_time: Option<String>,
     pub po_reservation_ttl_minutes: Option<i32>,
@@ -158,6 +161,7 @@ pub struct UpdateOutletRequest {
     pub production_source_warehouse_id: Option<Uuid>,
     pub clear_warehouse: Option<bool>,
     pub strict_po_material_check: Option<bool>,
+    pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
     pub po_cutoff_time: Option<String>,
     pub clear_cutoff_time: Option<bool>,
@@ -169,6 +173,7 @@ pub struct UpdateOutletStatusRequest {
     pub is_open: Option<bool>,
     pub directory_opt_in: Option<bool>,
     pub strict_po_material_check: Option<bool>,
+    pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
     pub po_cutoff_time: Option<String>,
     pub clear_cutoff_time: Option<bool>,
@@ -193,6 +198,7 @@ pub fn map_row(r: OutletDbRow) -> OutletDto {
         production_source_warehouse_id: r.production_source_warehouse_id,
         production_source_warehouse_name: r.production_source_warehouse_name,
         strict_po_material_check: r.strict_po_material_check,
+        auto_complete_walk_in_ready: r.auto_complete_walk_in_ready,
         daily_po_quota: r.daily_po_quota,
         po_cutoff_time: r.po_cutoff_time.map(|t| t.format("%H:%M").to_string()),
         po_reservation_ttl_minutes: r.po_reservation_ttl_minutes,

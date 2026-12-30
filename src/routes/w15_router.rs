@@ -6,7 +6,9 @@ use crate::routes::{
     opname_routes, payable_routes, promotion_routes, public_order_routes, shift_routes,
     transfer_routes,
 };
+use crate::services::catalog_availability_service;
 use crate::services::order_delivery_service;
+use crate::routes::tenant_customer_routes;
 use crate::AppState;
 
 /// Wave 1.5 (*Should Have*) sub-router (`Phase 6`, Tasks `6a` & `6b`).
@@ -120,5 +122,13 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/orders/{order_id}/delivery",
             patch(order_delivery_service::update_order_delivery),
+        )
+        .route(
+            "/api/v1/products/check-availability",
+            post(catalog_availability_service::check_variants_availability),
+        )
+        .route(
+            "/api/v1/customers",
+            get(tenant_customer_routes::list_tenant_customers),
         )
 }

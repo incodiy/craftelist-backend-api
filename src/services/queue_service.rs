@@ -34,6 +34,7 @@ pub struct PublicQueueItemDto {
 pub struct PublicQueueBoardDto {
     pub outlet_id: Uuid,
     pub outlet_name: String,
+    pub timezone: String,
     pub queue_date: NaiveDate,
     pub preparing: Vec<PublicQueueItemDto>,
     pub ready: Vec<PublicQueueItemDto>,
@@ -271,6 +272,7 @@ pub async fn get_public_queue_board(
     Ok(PublicQueueBoardDto {
         outlet_id,
         outlet_name,
+        timezone: tz,
         queue_date: today,
         preparing,
         ready,

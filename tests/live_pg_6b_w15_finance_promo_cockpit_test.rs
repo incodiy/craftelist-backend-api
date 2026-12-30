@@ -39,6 +39,7 @@ fn test_config() -> AppConfig {
         s3_public_media_bucket: "craftelist-public".to_owned(),
         s3_private_bucket: "craftelist-private".to_owned(),
         s3_signed_url_ttl_seconds: 300,
+        walk_in_reservation_ttl_minutes: 15,
     }
 }
 
@@ -357,6 +358,19 @@ async fn t_6b_02_tax_service_promo_pos_storefront_and_cockpit_rbac() {
     )
     .await;
     assert_eq!(st_pay, StatusCode::CREATED);
+
+    // Handover ready-stock WALK_IN order (`READY -> COMPLETED`) before asserting Owner Cockpit revenue.
+    let (st_cmp, _) = json_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/orders/{oid}/status"),
+        Some(&tok_own),
+        Some(fx.ta),
+        None,
+        Some(json!({ "target_status": "COMPLETED" })),
+    )
+    .await;
+    assert_eq!(st_cmp, StatusCode::OK);
 
     // Exhausted quota SAVE10 => 409 on public checkout
     let (st_exh, body_exh) = json_req(

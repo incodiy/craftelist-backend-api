@@ -2,31 +2,17 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use crate::response::PaginationMeta;
-use crate::routes::catalog_links_routes::{
-    ProductModifierGroupLinksDto, SetProductModifierGroupsRequest,
-};
-use crate::routes::catalog_routes::{
-    CreateProductRequest, CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto,
-    UpdateProductRequest,
-};
-use crate::routes::catalog_variant_routes::{
-    CreateProductVariantRequest, ProductVariantDto, UpdateProductVariantRequest,
-};
-use crate::routes::inventory_item_routes::{
-    CreateInventoryItemRequest, InventoryItemDto, UpdateInventoryItemRequest,
-};
+use crate::routes::catalog_links_routes::{ProductModifierGroupLinksDto, SetProductModifierGroupsRequest};
+use crate::routes::catalog_routes::{CreateProductRequest, CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto, UpdateProductRequest};
+use crate::routes::catalog_variant_routes::{CreateProductVariantRequest, ProductVariantDto, UpdateProductVariantRequest};
+use crate::routes::inventory_item_routes::{CreateInventoryItemRequest, InventoryItemDto, UpdateInventoryItemRequest};
 use crate::routes::inventory_lot_routes::{InventoryLotDto, LotWriteOffDto, LotWriteOffRequest};
-use crate::routes::master_courier_routes::{
-    CourierDto, CreateCourierRequest, UpdateCourierRequest,
-};
+use crate::routes::master_courier_routes::{CourierDto, CreateCourierRequest, UpdateCourierRequest};
 use crate::routes::master_extra_routes::{ExpenseCategoryDto, SupplierDto, WasteReasonDto};
 use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
 use crate::routes::master_payment_routes::PaymentMethodDto;
 use crate::routes::master_routes::{CategoryDto, StorageLocationDto, UnitDto, WarehouseDto};
-use crate::routes::modifier_routes::{
-    CreateModifierGroupRequest, ModifierDto, ModifierGroupDto, UpdateModifierGroupRequest,
-    UpsertModifierRequest,
-};
+use crate::routes::modifier_routes::{CreateModifierGroupRequest, ModifierDto, ModifierGroupDto, UpdateModifierGroupRequest, UpsertModifierRequest};
 use crate::routes::order_dto::{
     AddOrderPaymentRequest, CreateOrderRequest, OrderDto, OrderItemDto, OrderItemInput,
     OrderItemModifierDto, OrderPaymentDto, TransitionOrderStatusRequest,
@@ -52,6 +38,7 @@ use crate::routes::recipe_dto::{
     CloneRecipeRequest, RecipeDto, RecipeIngredientDto, UpsertRecipeRequest,
 };
 use crate::routes::shift_routes::{CashierShiftDto, CloseShiftRequest, OpenShiftRequest};
+use crate::routes::tenant_customer_routes::TenantCustomerRefDto;
 use crate::routes::{auth, health, media};
 use crate::services::alerts_service::{InventoryAlertItemDto, InventoryAlertsDto};
 use crate::services::auth_service::{
@@ -60,6 +47,9 @@ use crate::services::auth_service::{
 };
 use crate::services::billing_service::{BillingCheckoutDto, SubscriptionPlanDto};
 use crate::services::capex_service::{CapexAssetDto, CreateCapexRequest, UpdateCapexRequest};
+use crate::services::catalog_availability_service::{
+    CheckAvailabilityRequest, VariantAvailabilityDto,
+};
 use crate::services::cockpit_analytics_types::{
     CashOutSegmentDto, ChannelMixItemDto, CockpitPeriodDto, LastCompletedOrderHintDto,
     LotHealthSegmentDto, NextPayableDueDto, PaymentMethodMixItemDto, PoPipelineStageDto,
@@ -367,6 +357,9 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         ShiftSummaryDto,
         PublicQueueItemDto,
         PublicQueueBoardDto,
+        CheckAvailabilityRequest,
+        VariantAvailabilityDto,
+        TenantCustomerRefDto,
         DirectoryOutletDto,
         SaveCustomerTenantRequest,
         CustomerSavedTenantDto,

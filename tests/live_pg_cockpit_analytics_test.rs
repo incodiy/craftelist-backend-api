@@ -40,6 +40,7 @@ fn test_config() -> AppConfig {
         s3_public_media_bucket: "craftelist-public".to_owned(),
         s3_private_bucket: "craftelist-private".to_owned(),
         s3_signed_url_ttl_seconds: 300,
+        walk_in_reservation_ttl_minutes: 15,
     }
 }
 

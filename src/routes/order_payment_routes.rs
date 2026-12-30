@@ -47,6 +47,7 @@ pub async fn add_order_payment(
                 RecordPaymentParams {
                     tenant_id: t.tenant_id,
                     user_id: t.user.user_id,
+                    role: &t.role,
                     order_id,
                     idem_key: &idem_key,
                     req: &req,

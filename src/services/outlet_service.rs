@@ -207,9 +207,9 @@ pub async fn create_outlet(
         validate_warehouse_owned(&mut tx, tid, req.production_source_warehouse_id).await?;
         sqlx::query(
             "INSERT INTO outlets (id, tenant_id, code, name, address, city, district, latitude, longitude, \
-             operating_hours_json, directory_opt_in, whatsapp_number, production_source_warehouse_id, strict_po_material_check, \
+             operating_hours_json, directory_opt_in, whatsapp_number, production_source_warehouse_id, strict_po_material_check, auto_complete_walk_in_ready, \
              daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes, qr_token) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
         )
         .bind(outlet_id)
         .bind(tid)
@@ -225,6 +225,7 @@ pub async fn create_outlet(
         .bind(&whatsapp_number)
         .bind(req.production_source_warehouse_id)
         .bind(req.strict_po_material_check.unwrap_or(false))
+        .bind(req.auto_complete_walk_in_ready.unwrap_or(false))
         .bind(req.daily_po_quota.unwrap_or(0))
         .bind(cutoff)
         .bind(req.po_reservation_ttl_minutes.unwrap_or(45))
@@ -299,6 +300,7 @@ pub async fn update_outlet(
                whatsapp_number = CASE WHEN $21::text IS NOT NULL THEN NULLIF($21, '') ELSE whatsapp_number END, \
                production_source_warehouse_id = CASE WHEN $14 THEN NULL ELSE COALESCE($13, production_source_warehouse_id) END, \
                strict_po_material_check = COALESCE($15, strict_po_material_check), \
+               auto_complete_walk_in_ready = COALESCE($22, auto_complete_walk_in_ready), \
                daily_po_quota = COALESCE($16, daily_po_quota), \
                po_cutoff_time = CASE WHEN $18 THEN NULL WHEN $19 THEN $17 ELSE po_cutoff_time END, \
                po_reservation_ttl_minutes = COALESCE($20, po_reservation_ttl_minutes), \
@@ -326,6 +328,7 @@ pub async fn update_outlet(
         .bind(cutoff.is_some())
         .bind(req.po_reservation_ttl_minutes)
         .bind(&whatsapp_number)
+        .bind(req.auto_complete_walk_in_ready)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
@@ -347,6 +350,7 @@ pub async fn update_outlet_status(
     if req.is_open.is_none()
         && req.directory_opt_in.is_none()
         && req.strict_po_material_check.is_none()
+        && req.auto_complete_walk_in_ready.is_none()
         && req.daily_po_quota.is_none()
         && req.po_cutoff_time.is_none()
         && !clear_cut
@@ -371,6 +375,7 @@ pub async fn update_outlet_status(
                is_open = COALESCE($3, is_open), \
                directory_opt_in = COALESCE($4, directory_opt_in), \
                strict_po_material_check = COALESCE($5, strict_po_material_check), \
+               auto_complete_walk_in_ready = COALESCE($11, auto_complete_walk_in_ready), \
                daily_po_quota = COALESCE($6, daily_po_quota), \
                po_cutoff_time = CASE WHEN $8 THEN NULL WHEN $9 THEN $7 ELSE po_cutoff_time END, \
                po_reservation_ttl_minutes = COALESCE($10, po_reservation_ttl_minutes), \
@@ -387,6 +392,7 @@ pub async fn update_outlet_status(
         .bind(clear_cut)
         .bind(cutoff.is_some())
         .bind(req.po_reservation_ttl_minutes)
+        .bind(req.auto_complete_walk_in_ready)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;

@@ -26,6 +26,7 @@ use crate::services::order_delivery_service::{
 use crate::services::order_lines_service::{
     fulfill_preorder_fefo_in_tx, insert_order_items_in_tx, LineInsertCtx,
 };
+use crate::services::order_payment_guards::resolve_open_shift_in_tx;
 use crate::services::order_service::{
     can_view_order_cost, generate_order_no, load_order_detail_in_tx, map_order_header,
     parse_order_status, reserve_po_quota_in_tx, tenant_local_now_in_tx,
@@ -186,39 +187,20 @@ pub async fn create_order(
                 return Err(AppError::Conflict("Outlet sedang tutup dan tidak menerima pesanan Walk-In".to_owned()));
             }
 
-            let mut resolved_shift_id = req.cashier_shift_id;
-            if channel == "WEB_POS" || order_type == "WALK_IN" {
-                let shift_row: Option<(Uuid,)> = if let Some(sid) = req.cashier_shift_id {
-                    sqlx::query_as(
-                        "SELECT id FROM cashier_shifts \
-                     WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND status='OPEN'",
-                    )
-                    .bind(sid)
-                    .bind(t.tenant_id)
-                    .bind(req.outlet_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(map_db_err)?
-                } else {
-                    sqlx::query_as(
-                        "SELECT id FROM cashier_shifts \
-                     WHERE tenant_id=$1 AND outlet_id=$2 AND cashier_user_id=$3 AND status='OPEN'",
-                    )
-                    .bind(t.tenant_id)
-                    .bind(req.outlet_id)
-                    .bind(t.user.user_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(map_db_err)?
-                };
-                let Some((sid,)) = shift_row else {
-                    return Err(AppError::Conflict(
-                    "Shift kasir berstatus OPEN wajib dibuka terlebih dahulu sebelum transaksi POS"
-                        .to_owned(),
-                ));
-                };
-                resolved_shift_id = Some(sid);
-            }
+            let resolved_shift_id = if channel == "WEB_POS" || order_type == "WALK_IN" {
+                resolve_open_shift_in_tx(
+                    &mut tx,
+                    t.tenant_id,
+                    req.outlet_id,
+                    t.user.user_id,
+                    &t.role,
+                    req.cashier_shift_id,
+                    true,
+                )
+                .await?
+            } else {
+                req.cashier_shift_id
+            };
 
             let (tax_enabled, tax_pct, svc_pct, tenant_tz): (bool, Decimal, Decimal, String) =
                 sqlx::query_as("SELECT tax_enabled, tax_rate_pct, service_charge_pct, timezone FROM tenants WHERE id=$1")
@@ -227,7 +209,21 @@ pub async fn create_order(
             let (local_today, local_now_time) =
                 tenant_local_now_in_tx(&mut tx, t.tenant_id).await?;
             let today = local_today;
-            let eff_pickup_date = req.pickup_date.or_else(|| req.serving_at.map(|dt| dt.date_naive()));
+            let serving_local_date = if let Some(dt) = req.serving_at {
+                let tz_eff = if tenant_tz.trim().is_empty() { "Asia/Jakarta" } else { tenant_tz.trim() };
+                let (d,): (chrono::NaiveDate,) = sqlx::query_as(
+                    "SELECT ($1::timestamptz AT TIME ZONE $2)::date",
+                )
+                .bind(dt)
+                .bind(tz_eff)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+                Some(d)
+            } else {
+                None
+            };
+            let eff_pickup_date = req.pickup_date.or(serving_local_date);
             validate_po_schedule(req.production_start_date, req.serving_at, eff_pickup_date)?;
             if order_type == "PRE_ORDER" {
                 if let Some(pd) = eff_pickup_date {
@@ -256,8 +252,12 @@ pub async fn create_order(
             let delivery_fee = deliv.fee;
 
             let order_no = generate_order_no(if order_type == "PRE_ORDER" { "PO" } else { "POS" }, order_id);
-            let reservation_expires_at = (order_type == "PRE_ORDER")
-                .then(|| Utc::now() + Duration::minutes(i64::from(ttl_minutes)));
+            let walk_in_ttl = st.config.walk_in_reservation_ttl_minutes;
+            let reservation_expires_at = Some(if order_type == "PRE_ORDER" {
+                Utc::now() + Duration::minutes(i64::from(ttl_minutes))
+            } else {
+                Utc::now() + Duration::minutes(walk_in_ttl)
+            });
 
             sqlx::query(
                 "INSERT INTO orders \
@@ -442,12 +442,13 @@ pub async fn transition_order_status(
             }
 
             let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
-            Ok((detail, tx))
+            Ok(((detail, outlet_id), tx))
         },
     )
     .await?;
 
-    let mut dto = dto;
+    let (mut dto, outlet_id) = dto;
     if !include_cost { dto.total_direct_cogs_snapshot = None; }
+    invalidate_alerts_cache(&st.redis, t.tenant_id, Some(outlet_id)).await;
     Ok(Json(ApiEnvelope::ok(dto, "Status pesanan diperbarui")))
 }

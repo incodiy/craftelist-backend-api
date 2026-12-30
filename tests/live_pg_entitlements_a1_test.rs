@@ -45,6 +45,7 @@ async fn setup() -> (Router, PgPool, String) {
             .expect("S3_PUBLIC_MEDIA_BUCKET required"),
         s3_private_bucket: env::var("S3_PRIVATE_BUCKET").expect("S3_PRIVATE_BUCKET required"),
         s3_signed_url_ttl_seconds: 300,
+        walk_in_reservation_ttl_minutes: 15,
     };
     let pg = PgPoolOptions::new()
         .max_connections(5)

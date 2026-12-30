@@ -81,7 +81,7 @@ pub async fn load_shift_metrics_in_tx(
          FROM order_payments op \
          JOIN orders o ON o.id = op.order_id AND o.tenant_id = op.tenant_id \
          JOIN payment_methods pm ON pm.id = op.payment_method_id AND pm.tenant_id = op.tenant_id \
-         WHERE op.tenant_id=$1 AND o.cashier_shift_id=$2",
+         WHERE op.tenant_id=$1 AND COALESCE(op.cashier_shift_id, o.cashier_shift_id)=$2",
     )
     .bind(tenant_id)
     .bind(shift_id)

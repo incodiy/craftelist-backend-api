@@ -321,6 +321,8 @@ pub async fn load_order_detail_in_tx(
     type PayRow = (
         Uuid,
         Uuid,
+        Option<Uuid>,
+        Option<Uuid>,
         String,
         String,
         Decimal,
@@ -328,7 +330,8 @@ pub async fn load_order_detail_in_tx(
         DateTime<Utc>,
     );
     let pays: Vec<PayRow> = sqlx::query_as(
-        "SELECT id, payment_method_id, payment_kind::text, verification_status::text, \
+        "SELECT id, payment_method_id, cashier_shift_id, confirmed_by_user_id, \
+                payment_kind::text, verification_status::text, \
                 amount, proof_asset_id, paid_at \
          FROM order_payments WHERE tenant_id=$1 AND order_id=$2 ORDER BY paid_at ASC",
     )
@@ -343,11 +346,13 @@ pub async fn load_order_detail_in_tx(
         .map(|p| OrderPaymentDto {
             id: p.0,
             payment_method_id: p.1,
-            payment_kind: p.2,
-            verification_status: p.3,
-            amount: round_scale4(p.4).to_string(),
-            proof_asset_id: p.5,
-            paid_at: p.6,
+            cashier_shift_id: p.2,
+            confirmed_by_user_id: p.3,
+            payment_kind: p.4,
+            verification_status: p.5,
+            amount: round_scale4(p.6).to_string(),
+            proof_asset_id: p.7,
+            paid_at: p.8,
         })
         .collect();
 

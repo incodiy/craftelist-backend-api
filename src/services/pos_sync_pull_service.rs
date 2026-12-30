@@ -137,6 +137,7 @@ pub async fn pull_pos_catalog(
                 is_published_storefront: r.7,
                 image_asset_id: r.8,
                 image_public_url: r.9,
+                source_plan_id: None,
                 variants,
             });
         }

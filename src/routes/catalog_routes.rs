@@ -52,6 +52,8 @@ pub struct ProductDto {
     pub is_published_storefront: bool,
     pub image_asset_id: Option<Uuid>,
     pub image_public_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_plan_id: Option<Uuid>,
     pub variants: Vec<ProductVariantDto>,
 }
 
@@ -125,6 +127,7 @@ pub(crate) fn map_product(r: ProductRow, variants: Vec<ProductVariantDto>) -> Pr
         is_published_storefront: r.7,
         image_asset_id: r.8,
         image_public_url: r.9,
+        source_plan_id: None,
         variants,
     }
 }

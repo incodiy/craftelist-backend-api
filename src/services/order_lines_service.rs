@@ -39,10 +39,13 @@ pub async fn insert_order_items_in_tx(
     for (i, item) in items.iter().enumerate() {
         let qty = round_scale4(parse_pos_dec("items.qty", &item.qty)?);
         total_item_qty += qty;
-        type VarRow = (String, String, Uuid, i32, Decimal);
+        type VarRow = (Uuid, String, String, Uuid, i32, Decimal, String, bool, bool);
         let var: Option<VarRow> = sqlx::query_as(
-            "SELECT pv.sku_code, pv.name, pv.linked_inventory_item_id, pv.po_quota_weight, pv.selling_price \
+            "SELECT pv.product_id, pv.sku_code, pv.name, pv.linked_inventory_item_id, \
+                    pv.po_quota_weight, pv.selling_price, pv.product_fulfillment_mode::text, \
+                    p.is_ready_stock_enabled, p.is_preorder_enabled \
              FROM product_variants pv \
+             JOIN products p ON p.id=pv.product_id AND p.tenant_id=pv.tenant_id AND p.deleted_at IS NULL \
              WHERE pv.id=$1 AND pv.tenant_id=$2 AND pv.is_active=TRUE AND pv.deleted_at IS NULL",
         )
         .bind(item.product_variant_id)
@@ -50,15 +53,50 @@ pub async fn insert_order_items_in_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(map_db_err)?;
-        let Some((sku, vname, fg_item_id, quota_w, unit_price)) = var else {
+        let Some((
+            product_id,
+            sku,
+            vname,
+            fg_item_id,
+            quota_w,
+            unit_price,
+            fulfillment_mode,
+            ready_enabled,
+            po_enabled,
+        )) = var
+        else {
             return Err(AppError::NotFound(
                 "Varian produk tidak ditemukan".to_owned(),
             ));
         };
 
+        // P0-11: Server-side fulfillment mode guard preventing PO_ONLY in WALK_IN or READY_ONLY in PRE_ORDER.
+        let mode_ok = match ctx.order_type {
+            "WALK_IN" => ready_enabled && matches!(fulfillment_mode.as_str(), "MADE_TO_STOCK" | "HYBRID"),
+            "PRE_ORDER" => po_enabled && matches!(fulfillment_mode.as_str(), "MADE_TO_ORDER_PO" | "HYBRID"),
+            _ => true,
+        };
+        if !mode_ok {
+            return Err(AppError::Conflict(format!(
+                "Varian \"{vname}\" ({sku}) tidak tersedia untuk mode pesanan {}",
+                ctx.order_type
+            )));
+        }
+
+        // P0-6: Verify every modifier belongs to a group linked to `product_id`,
+        // and enforce group required / min_select / max_select constraints.
         let mut mod_price_sum = Decimal::ZERO;
         let mut mod_rows = Vec::new();
+        let mut count_by_group: std::collections::HashMap<Uuid, i32> =
+            std::collections::HashMap::new();
+        let mut seen_mods: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         for mid in &item.modifier_ids {
+            if !seen_mods.insert(*mid) {
+                return Err(AppError::validation(
+                    "modifier_ids",
+                    "Modifier duplikat tidak diperbolehkan pada satu item",
+                ));
+            }
             type ModInfo = (
                 Uuid,
                 String,
@@ -66,22 +104,64 @@ pub async fn insert_order_items_in_tx(
                 Option<Uuid>,
                 Option<Decimal>,
                 Option<String>,
+                Uuid,
             );
             let m: Option<ModInfo> = sqlx::query_as(
-                "SELECT id, name, price_delta, linked_inventory_item_id, linked_qty_base, \
-                        deduction_trigger::text \
-                 FROM product_modifiers WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+                "SELECT pm.id, pm.name, pm.price_delta, pm.linked_inventory_item_id, \
+                        pm.linked_qty_base, pm.deduction_trigger::text, pm.modifier_group_id \
+                 FROM product_modifiers pm \
+                 JOIN product_modifier_group_links gl \
+                   ON gl.tenant_id=pm.tenant_id AND gl.modifier_group_id=pm.modifier_group_id \
+                  AND gl.product_id=$3 AND gl.deleted_at IS NULL \
+                 JOIN modifier_groups mg \
+                   ON mg.tenant_id=pm.tenant_id AND mg.id=pm.modifier_group_id \
+                  AND mg.deleted_at IS NULL \
+                 WHERE pm.id=$1 AND pm.tenant_id=$2 AND pm.deleted_at IS NULL",
             )
             .bind(*mid)
             .bind(ctx.tenant_id)
+            .bind(product_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(map_db_err)?;
             let Some(minfo) = m else {
-                return Err(AppError::NotFound("Modifier tidak ditemukan".to_owned()));
+                return Err(AppError::validation(
+                    "modifier_ids",
+                    "Modifier tidak ditemukan atau tidak tertaut pada produk ini",
+                ));
             };
+            *count_by_group.entry(minfo.6).or_insert(0) += 1;
             mod_price_sum += minfo.2;
-            mod_rows.push(minfo);
+            mod_rows.push((minfo.0, minfo.1, minfo.2, minfo.3, minfo.4, minfo.5));
+        }
+
+        let linked_groups: Vec<(Uuid, String, bool, i32, i32)> = sqlx::query_as(
+            "SELECT mg.id, mg.name, mg.is_required, mg.min_select, mg.max_select \
+             FROM product_modifier_group_links gl \
+             JOIN modifier_groups mg ON mg.tenant_id=gl.tenant_id AND mg.id=gl.modifier_group_id \
+             WHERE gl.tenant_id=$1 AND gl.product_id=$2 \
+               AND gl.deleted_at IS NULL AND mg.deleted_at IS NULL",
+        )
+        .bind(ctx.tenant_id)
+        .bind(product_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        for (gid, gname, is_req, min_sel, max_sel) in linked_groups {
+            let picked = count_by_group.get(&gid).copied().unwrap_or(0);
+            let eff_min = if is_req { min_sel.max(1) } else { min_sel };
+            if picked < eff_min {
+                return Err(AppError::validation(
+                    "modifier_ids",
+                    format!("Grup modifier \"{gname}\" minimal pilih {eff_min} opsi"),
+                ));
+            }
+            if max_sel > 0 && picked > max_sel {
+                return Err(AppError::validation(
+                    "modifier_ids",
+                    format!("Grup modifier \"{gname}\" maksimal pilih {max_sel} opsi"),
+                ));
+            }
         }
 
         let line_total = round_scale4((unit_price + mod_price_sum) * qty);

@@ -314,7 +314,7 @@ pub async fn close_shift(
              FROM order_payments op \
              JOIN orders o ON o.id = op.order_id AND o.tenant_id = op.tenant_id \
              JOIN payment_methods pm ON pm.id = op.payment_method_id AND pm.tenant_id = op.tenant_id \
-             WHERE op.tenant_id=$1 AND o.cashier_shift_id=$2 \
+             WHERE op.tenant_id=$1 AND COALESCE(op.cashier_shift_id, o.cashier_shift_id)=$2 \
                AND o.status <> 'VOIDED'::order_status \
                AND pm.channel_type='CASH'::payment_channel_type \
                AND op.payment_kind IN ('FULL','DEPOSIT_DP','BALANCE_SETTLEMENT') \
@@ -331,7 +331,7 @@ pub async fn close_shift(
              FROM order_payments op \
              JOIN orders o ON o.id = op.order_id AND o.tenant_id = op.tenant_id \
              JOIN payment_methods pm ON pm.id = op.payment_method_id AND pm.tenant_id = op.tenant_id \
-             WHERE op.tenant_id=$1 AND o.cashier_shift_id=$2 \
+             WHERE op.tenant_id=$1 AND COALESCE(op.cashier_shift_id, o.cashier_shift_id)=$2 \
                AND pm.channel_type='CASH'::payment_channel_type \
                AND op.payment_kind = 'REFUND'",
         )

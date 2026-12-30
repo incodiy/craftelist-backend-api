@@ -72,6 +72,8 @@ pub struct OrderItemDto {
 pub struct OrderPaymentDto {
     pub id: Uuid,
     pub payment_method_id: Uuid,
+    pub cashier_shift_id: Option<Uuid>,
+    pub confirmed_by_user_id: Option<Uuid>,
     pub payment_kind: String,
     pub verification_status: String,
     pub amount: String,
@@ -135,6 +137,10 @@ pub struct AddOrderPaymentRequest {
     pub payment_kind: String,
     pub amount: String,
     pub proof_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub cashier_shift_id: Option<Uuid>,
+    #[serde(default)]
+    pub counter_confirmed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -153,6 +159,8 @@ pub struct VoidOrRefundOrderRequest {
     pub action: String,
     pub void_reason_kind: String,
     pub refund_amount: Option<String>,
+    #[serde(default)]
+    pub refund_payment_method_id: Option<Uuid>,
     pub reason: String,
 }
 

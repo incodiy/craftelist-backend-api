@@ -61,6 +61,8 @@ pub struct ProductVariantDto {
     pub is_margin_eroded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_qty: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_stock_alert: Option<String>,
     pub has_expiring_soon: bool,
 }
 
@@ -173,6 +175,7 @@ async fn map_variant_with_recipe(
         live_hpp_murni_low: live_hpp,
         is_margin_eroded: eroded,
         available_qty: None,
+        min_stock_alert: None,
         has_expiring_soon: false,
     })
 }

@@ -2461,6 +2461,29 @@ paths:
       operationId: deleteInventoryItem
       parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /products/check-availability:
+    post:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Cek ulang ketersediaan stok, kompatibilitas mode (WALK_IN/PRE_ORDER), harga, min_stock_alert, dan tautan R&D
+      operationId: checkVariantsAvailability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CheckAvailabilityRequest' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/VariantAvailabilityDto' } } } } } } }
+  /customers:
+    get:
+      tags: [Orders & Pre-Orders]
+      summary: Daftar referensi pelanggan tenant (bebas kolom NPWP terenkripsi) untuk pencarian kasir POS
+      operationId: listTenantCustomers
+      parameters:
+        - { $ref: '#/components/parameters/PageParam' }
+        - { $ref: '#/components/parameters/PerPageParam' }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TenantCustomerRefDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } } } } }
   /products:
     get:
       tags: [Catalog, Modifiers & Recipes]
@@ -4409,6 +4432,7 @@ components:
         whatsapp_number: { type: string, nullable: true }
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         strict_po_material_check: { type: boolean }
+        auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
         po_cutoff_time: { type: string, nullable: true }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
@@ -4429,6 +4453,7 @@ components:
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         clear_warehouse: { type: boolean }
         strict_po_material_check: { type: boolean }
+        auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
         po_cutoff_time: { type: string, nullable: true }
         clear_cutoff_time: { type: boolean }
@@ -4439,13 +4464,14 @@ components:
         is_open: { type: boolean }
         directory_opt_in: { type: boolean }
         strict_po_material_check: { type: boolean }
+        auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
         po_cutoff_time: { type: string, nullable: true }
         clear_cutoff_time: { type: boolean }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
     OutletDto:
       type: object
-      required: [id, tenant_id, code, name, address, city, is_open, directory_opt_in, strict_po_material_check, daily_po_quota, po_reservation_ttl_minutes, qr_token, warehouse_count, staff_count, delivery_zone_count, open_shift_count, active_order_count, created_at, updated_at]
+      required: [id, tenant_id, code, name, address, city, is_open, directory_opt_in, strict_po_material_check, auto_complete_walk_in_ready, daily_po_quota, po_reservation_ttl_minutes, qr_token, warehouse_count, staff_count, delivery_zone_count, open_shift_count, active_order_count, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
@@ -4463,6 +4489,7 @@ components:
         production_source_warehouse_id: { type: string, format: uuid, nullable: true }
         production_source_warehouse_name: { type: string, nullable: true }
         strict_po_material_check: { type: boolean }
+        auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer }
         po_cutoff_time: { type: string, nullable: true }
         po_reservation_ttl_minutes: { type: integer }
@@ -5681,12 +5708,50 @@ components:
         payments: { type: array, items: { $ref: '#/components/schemas/OrderPaymentDto' } }
     OrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderDto' } } }
     OrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    AddOrderPaymentRequest: { type: object, required: [payment_method_id, payment_kind, amount], properties: { payment_method_id: { type: string, format: uuid }, payment_kind: { type: string, enum: [FULL, DEPOSIT_DP, BALANCE_SETTLEMENT, REFUND, DP_FORFEIT] }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid } } }
-    OrderPaymentDto: { allOf: [{ $ref: '#/components/schemas/AddOrderPaymentRequest' }, { type: object, required: [id, verification_status, paid_at], properties: { id: { type: string, format: uuid }, verification_status: { type: string, enum: [AUTO_VERIFIED, PENDING_MANUAL, VERIFIED, REJECTED] }, paid_at: { type: string, format: date-time } } }] }
+    AddOrderPaymentRequest: { type: object, required: [payment_method_id, payment_kind, amount], properties: { payment_method_id: { type: string, format: uuid }, payment_kind: { type: string, enum: [FULL, DEPOSIT_DP, BALANCE_SETTLEMENT, REFUND, DP_FORFEIT] }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid }, cashier_shift_id: { type: string, format: uuid, nullable: true }, counter_confirmed: { type: boolean } } }
+    OrderPaymentDto: { allOf: [{ $ref: '#/components/schemas/AddOrderPaymentRequest' }, { type: object, required: [id, verification_status, paid_at], properties: { id: { type: string, format: uuid }, cashier_shift_id: { type: string, format: uuid, nullable: true }, confirmed_by_user_id: { type: string, format: uuid, nullable: true }, verification_status: { type: string, enum: [AUTO_VERIFIED, PENDING_MANUAL, VERIFIED, REJECTED] }, paid_at: { type: string, format: date-time } } }] }
     OrderPaymentEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderPaymentDto' } } }
     VerifyPaymentRequest: { type: object, required: [decision], properties: { decision: { type: string, enum: [APPROVE, REJECT] }, notes: { type: string } } }
     TransitionOrderStatusRequest: { type: object, required: [target_status], properties: { target_status: { type: string, enum: [CONFIRMED, IN_PRODUCTION, READY, COMPLETED] } } }
-    VoidOrRefundOrderRequest: { type: object, required: [action, void_reason_kind, reason], properties: { action: { type: string, enum: [VOID, REFUND, DP_FORFEIT] }, void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO] }, refund_amount: { $ref: '#/components/schemas/DecimalString' }, reason: { type: string } } }
+    VoidOrRefundOrderRequest: { type: object, required: [action, void_reason_kind, reason], properties: { action: { type: string, enum: [VOID, REFUND, DP_FORFEIT] }, void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO] }, refund_amount: { $ref: '#/components/schemas/DecimalString' }, refund_payment_method_id: { type: string, format: uuid, nullable: true }, reason: { type: string } } }
+    CheckAvailabilityRequest:
+      type: object
+      required: [outlet_id, order_type, variant_ids]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
+        variant_ids: { type: array, items: { type: string, format: uuid } }
+    VariantAvailabilityDto:
+      type: object
+      required: [variant_id, product_id, linked_inventory_item_id, product_name, variant_name, sku_code, product_fulfillment_mode, is_ready_stock_enabled, is_preorder_enabled, is_active, product_available, mode_compatible, selling_price, available_qty, has_expiring_soon]
+      properties:
+        variant_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        linked_inventory_item_id: { type: string, format: uuid }
+        product_name: { type: string }
+        variant_name: { type: string }
+        sku_code: { type: string }
+        product_fulfillment_mode: { type: string }
+        is_ready_stock_enabled: { type: boolean }
+        is_preorder_enabled: { type: boolean }
+        is_active: { type: boolean }
+        product_available: { type: boolean }
+        mode_compatible: { type: boolean }
+        selling_price: { $ref: '#/components/schemas/DecimalString' }
+        available_qty: { $ref: '#/components/schemas/DecimalString' }
+        has_expiring_soon: { type: boolean }
+        min_stock_alert: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        source_plan_id: { type: string, format: uuid, nullable: true }
+    TenantCustomerRefDto:
+      type: object
+      required: [id, display_name, total_orders_count, is_b2b]
+      properties:
+        id: { type: string, format: uuid }
+        display_name: { type: string }
+        phone: { type: string, nullable: true }
+        email: { type: string, nullable: true }
+        total_orders_count: { type: integer }
+        is_b2b: { type: boolean }
     UpdateOrderDeliveryRequest:
       type: object
       properties:
@@ -5712,7 +5777,7 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [date_from, date_to, gross_revenue_completed, refund_contra_revenue, net_revenue, direct_cogs_actual, gross_profit, business_operational_expense, waste_spoilage_expense, dp_forfeit_other_income, net_business_profit, personal_cash_out, po_deposit_liability_balance]
+          required: [date_from, date_to, gross_revenue_completed, refund_contra_revenue, net_revenue, direct_cogs_actual, gross_profit, business_operational_expense, payroll_expense, waste_spoilage_expense, dp_forfeit_other_income, net_business_profit, personal_cash_out, po_deposit_liability_balance]
           properties:
             date_from: { type: string, format: date }
             date_to: { type: string, format: date }
@@ -5723,6 +5788,7 @@ components:
             direct_cogs_actual: { $ref: '#/components/schemas/DecimalString' }
             gross_profit: { $ref: '#/components/schemas/DecimalString' }
             business_operational_expense: { $ref: '#/components/schemas/DecimalString' }
+            payroll_expense: { $ref: '#/components/schemas/DecimalString' }
             waste_spoilage_expense: { $ref: '#/components/schemas/DecimalString' }
             dp_forfeit_other_income: { $ref: '#/components/schemas/DecimalString' }
             net_business_profit: { $ref: '#/components/schemas/DecimalString' }
@@ -6223,10 +6289,11 @@ components:
         estimated_ready_at: { type: string, format: date-time, nullable: true }
     PublicQueueBoardDto:
       type: object
-      required: [outlet_id, outlet_name, queue_date, preparing, ready]
+      required: [outlet_id, outlet_name, timezone, queue_date, preparing, ready]
       properties:
         outlet_id: { type: string, format: uuid }
         outlet_name: { type: string }
+        timezone: { type: string }
         queue_date: { type: string, format: date }
         preparing: { type: array, items: { $ref: '#/components/schemas/PublicQueueItemDto' } }
         ready: { type: array, items: { $ref: '#/components/schemas/PublicQueueItemDto' } }

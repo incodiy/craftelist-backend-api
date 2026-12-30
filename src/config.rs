@@ -35,6 +35,7 @@ pub struct AppConfig {
     pub s3_public_media_bucket: String,
     pub s3_private_bucket: String,
     pub s3_signed_url_ttl_seconds: u64,
+    pub walk_in_reservation_ttl_minutes: i64,
 }
 
 impl AppConfig {
@@ -103,6 +104,14 @@ impl AppConfig {
                 reason: format!("must be between 1 and {MAX_SIGNED_URL_TTL_SECONDS}"),
             });
         }
+        let walk_in_reservation_ttl_minutes =
+            parse_i64_default(&get, "WALK_IN_RESERVATION_TTL_MINUTES", 15)?;
+        if !(1..=240).contains(&walk_in_reservation_ttl_minutes) {
+            return Err(ConfigError::Invalid {
+                name: "WALK_IN_RESERVATION_TTL_MINUTES",
+                reason: "must be between 1 and 240".to_owned(),
+            });
+        }
 
         Ok(Self {
             app_host,
@@ -124,6 +133,7 @@ impl AppConfig {
             s3_public_media_bucket,
             s3_private_bucket,
             s3_signed_url_ttl_seconds,
+            walk_in_reservation_ttl_minutes,
         })
     }
 }

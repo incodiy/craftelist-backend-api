@@ -250,7 +250,41 @@ pub async fn list_products_filtered_in_tx(
 
     if let Some(oid) = outlet_id {
         let stock_map = load_outlet_stock_map_in_tx(tx, tenant_id, oid, &item_ids, today).await?;
+        let min_rows: Vec<(Uuid, Option<Decimal>)> = if item_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT id, min_stock_alert FROM inventory_items \
+                 WHERE tenant_id=$1 AND id = ANY($2)",
+            )
+            .bind(tenant_id)
+            .bind(&item_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(map_db_err)?
+        };
+        let min_map: HashMap<Uuid, Option<Decimal>> = min_rows.into_iter().collect();
+
+        let prod_ids: Vec<Uuid> = out.iter().map(|p| p.id).collect();
+        let plan_rows: Vec<(Uuid, Uuid)> = if prod_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT DISTINCT ON (launched_product_id) launched_product_id, id \
+                 FROM product_plans \
+                 WHERE tenant_id=$1 AND launched_product_id = ANY($2) AND deleted_at IS NULL \
+                 ORDER BY launched_product_id, updated_at DESC",
+            )
+            .bind(tenant_id)
+            .bind(&prod_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(map_db_err)?
+        };
+        let plan_map: HashMap<Uuid, Uuid> = plan_rows.into_iter().collect();
+
         for prod in &mut out {
+            prod.source_plan_id = plan_map.get(&prod.id).copied();
             for v in &mut prod.variants {
                 if let Some((qty, exp)) = stock_map.get(&v.linked_inventory_item_id) {
                     v.available_qty = Some(round_scale4(*qty).to_string());
@@ -258,6 +292,9 @@ pub async fn list_products_filtered_in_tx(
                 } else {
                     v.available_qty = Some("0.0000".to_owned());
                     v.has_expiring_soon = false;
+                }
+                if let Some(Some(min_alert)) = min_map.get(&v.linked_inventory_item_id) {
+                    v.min_stock_alert = Some(round_scale4(*min_alert).to_string());
                 }
             }
         }

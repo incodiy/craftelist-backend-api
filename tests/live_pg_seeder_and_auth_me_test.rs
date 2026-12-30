@@ -39,6 +39,7 @@ async fn setup_app() -> (axum::Router, sqlx::PgPool) {
         s3_public_media_bucket: "craftelist-public-media".to_owned(),
         s3_private_bucket: "craftelist-private-assets".to_owned(),
         s3_signed_url_ttl_seconds: 300,
+        walk_in_reservation_ttl_minutes: 15,
     };
     let pg = PgPoolOptions::new()
         .max_connections(5)

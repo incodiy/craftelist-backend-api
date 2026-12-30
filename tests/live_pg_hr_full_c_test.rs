@@ -47,6 +47,7 @@ async fn setup() -> (Router, PgPool, String) {
         s3_public_media_bucket: env::var("S3_PUBLIC_MEDIA_BUCKET").expect("S3_PUBLIC_MEDIA_BUCKET required"),
         s3_private_bucket: env::var("S3_PRIVATE_BUCKET").expect("S3_PRIVATE_BUCKET required"),
         s3_signed_url_ttl_seconds: 300,
+        walk_in_reservation_ttl_minutes: 15,
     };
     let pg = PgPoolOptions::new().max_connections(5).connect(&db_url).await.expect("pg");
     let redis = redis::Client::open(redis_url.as_str()).expect("redis").get_connection_manager().await.expect("redis conn");
