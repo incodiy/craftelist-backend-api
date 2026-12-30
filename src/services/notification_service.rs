@@ -12,6 +12,7 @@ use crate::services::recipe_hpp_types::map_db_err;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct NotificationLogDto {
     pub id: Uuid,
+    pub order_id: Option<Uuid>,
     pub channel: String,
     pub event_type: String,
     pub dedup_key: Option<String>,
@@ -27,6 +28,8 @@ pub struct SendOrderNotificationRequest {
     pub channel: String,
     pub event_type: String,
     pub recipient: Option<String>,
+    #[serde(default)]
+    pub force_resend: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -42,6 +45,7 @@ pub struct OrderNotificationResultDto {
 
 type LogRow = (
     Uuid,
+    Option<Uuid>,
     String,
     String,
     Option<String>,
@@ -55,14 +59,15 @@ type LogRow = (
 fn map_log_row(r: LogRow) -> NotificationLogDto {
     NotificationLogDto {
         id: r.0,
-        channel: r.1,
-        event_type: r.2,
-        dedup_key: r.3,
-        recipient_masked: r.4,
-        status: r.5,
-        error_summary: r.6,
-        sent_at: r.7,
-        created_at: r.8,
+        order_id: r.1,
+        channel: r.2,
+        event_type: r.3,
+        dedup_key: r.4,
+        recipient_masked: r.5,
+        status: r.6,
+        error_summary: r.7,
+        sent_at: r.8,
+        created_at: r.9,
     }
 }
 
@@ -194,6 +199,7 @@ pub fn build_order_notification_message(
 pub async fn enqueue_with_24h_dedup_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    order_id: Option<Uuid>,
     channel: &str,
     event_type: &str,
     dedup_key: &str,
@@ -217,11 +223,12 @@ pub async fn enqueue_with_24h_dedup_in_tx(
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO notification_logs \
-            (id, tenant_id, channel, event_type, dedup_key, recipient_masked, status) \
-         VALUES ($1, $2, $3::notification_channel, $4, $5, $6, 'QUEUED'::notification_status)",
+            (id, tenant_id, order_id, channel, event_type, dedup_key, recipient_masked, status) \
+         VALUES ($1, $2, $3, $4::notification_channel, $5, $6, $7, 'QUEUED'::notification_status)",
     )
     .bind(id)
     .bind(tenant_id)
+    .bind(order_id)
     .bind(channel)
     .bind(event_type)
     .bind(dedup_key)
@@ -233,6 +240,7 @@ pub async fn enqueue_with_24h_dedup_in_tx(
 }
 
 pub struct NotificationLogFilter {
+    pub order_id: Option<Uuid>,
     pub channel: Option<String>,
     pub status: Option<String>,
     pub event_type: Option<String>,
@@ -251,11 +259,13 @@ pub async fn list_notification_logs_in_tx(
     let (total,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM notification_logs \
          WHERE tenant_id = $1 \
-           AND ($2::text IS NULL OR channel::text = $2) \
-           AND ($3::text IS NULL OR status::text = $3) \
-           AND ($4::text IS NULL OR event_type = $4)",
+           AND ($2::uuid IS NULL OR order_id = $2) \
+           AND ($3::text IS NULL OR channel::text = $3) \
+           AND ($4::text IS NULL OR status::text = $4) \
+           AND ($5::text IS NULL OR event_type = $5)",
     )
     .bind(tenant_id)
+    .bind(f.order_id)
     .bind(f.channel.as_deref())
     .bind(f.status.as_deref())
     .bind(f.event_type.as_deref())
@@ -264,17 +274,19 @@ pub async fn list_notification_logs_in_tx(
     .map_err(map_db_err)?;
 
     let rows: Vec<LogRow> = sqlx::query_as(
-        "SELECT id, channel::text, event_type, dedup_key, recipient_masked, \
+        "SELECT id, order_id, channel::text, event_type, dedup_key, recipient_masked, \
                 status::text, error_summary, sent_at, created_at \
          FROM notification_logs \
          WHERE tenant_id = $1 \
-           AND ($2::text IS NULL OR channel::text = $2) \
-           AND ($3::text IS NULL OR status::text = $3) \
-           AND ($4::text IS NULL OR event_type = $4) \
+           AND ($2::uuid IS NULL OR order_id = $2) \
+           AND ($3::text IS NULL OR channel::text = $3) \
+           AND ($4::text IS NULL OR status::text = $4) \
+           AND ($5::text IS NULL OR event_type = $5) \
          ORDER BY created_at DESC \
-         LIMIT $5 OFFSET $6",
+         LIMIT $6 OFFSET $7",
     )
     .bind(tenant_id)
+    .bind(f.order_id)
     .bind(f.channel.as_deref())
     .bind(f.status.as_deref())
     .bind(f.event_type.as_deref())

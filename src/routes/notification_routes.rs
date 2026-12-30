@@ -22,6 +22,7 @@ use crate::AppState;
 pub struct ListNotificationLogsQuery {
     pub page: Option<i64>,
     pub per_page: Option<i64>,
+    pub order_id: Option<Uuid>,
     pub channel: Option<String>,
     pub status: Option<String>,
     pub event_type: Option<String>,
@@ -37,6 +38,7 @@ pub async fn list_notification_logs(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let filter = NotificationLogFilter {
+        order_id: q.order_id,
         channel: q
             .channel
             .filter(|s| !s.trim().is_empty())
@@ -110,7 +112,7 @@ pub async fn send_order_notification(
                     if channel == "WHATSAPP" {
                         order.customer_phone.clone()
                     } else {
-                        None
+                        order.customer_email.clone()
                     }
                 })
                 .ok_or_else(|| {
@@ -134,15 +136,34 @@ pub async fn send_order_notification(
                 None
             };
 
-            let log_id = Uuid::now_v7();
             let dedup = format!("ORDER_MSG:{event_type}:{order_id}:{channel}");
+            if !req.force_resend.unwrap_or(false) {
+                let recent: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM notification_logs \
+                     WHERE tenant_id=$1 AND dedup_key=$2 \
+                       AND created_at >= NOW() - INTERVAL '15 minutes' LIMIT 1",
+                )
+                .bind(ctx.tenant_id)
+                .bind(&dedup)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_db_err)?;
+                if recent.is_some() {
+                    return Err(AppError::Conflict(
+                        "Notifikasi serupa baru saja diantrekan (< 15 menit). Aktifkan Kirim Ulang jika memang perlu mengirim kembali.".to_owned(),
+                    ));
+                }
+            }
+
+            let log_id = Uuid::now_v7();
             sqlx::query(
                 "INSERT INTO notification_logs \
-                    (id, tenant_id, channel, event_type, dedup_key, recipient_masked, status) \
-                 VALUES ($1, $2, $3::notification_channel, $4, $5, $6, 'QUEUED'::notification_status)",
+                    (id, tenant_id, order_id, channel, event_type, dedup_key, recipient_masked, status) \
+                 VALUES ($1, $2, $3, $4::notification_channel, $5, $6, $7, 'QUEUED'::notification_status)",
             )
             .bind(log_id)
             .bind(ctx.tenant_id)
+            .bind(order_id)
             .bind(channel)
             .bind(event_type)
             .bind(&dedup)

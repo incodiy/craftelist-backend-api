@@ -3,12 +3,10 @@ use axum::Router;
 
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
-    opname_routes, payable_routes, promotion_routes, public_order_routes, shift_routes,
-    transfer_routes,
+    opname_routes, payable_routes, po_quota_routes, promotion_routes, public_order_routes,
+    shift_routes, tenant_customer_routes, transfer_routes,
 };
-use crate::services::catalog_availability_service;
-use crate::services::order_delivery_service;
-use crate::routes::tenant_customer_routes;
+use crate::services::{catalog_availability_service, order_delivery_service, order_query_service};
 use crate::AppState;
 
 /// Wave 1.5 (*Should Have*) sub-router (`Phase 6`, Tasks `6a` & `6b`).
@@ -130,5 +128,17 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/customers",
             get(tenant_customer_routes::list_tenant_customers),
+        )
+        .route(
+            "/api/v1/orders/summary",
+            get(order_query_service::get_orders_summary),
+        )
+        .route(
+            "/api/v1/po-quotas/bulk",
+            post(po_quota_routes::bulk_upsert_po_quotas),
+        )
+        .route(
+            "/api/v1/po-quotas/{quota_id}",
+            patch(po_quota_routes::update_po_quota),
         )
 }

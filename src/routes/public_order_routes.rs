@@ -426,20 +426,13 @@ pub async fn upload_guest_payment_proof(
             ));
         }
 
-        let pm_ok: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM payment_methods \
-             WHERE id=$1 AND tenant_id=$2 AND is_active=TRUE AND deleted_at IS NULL",
+        crate::services::order_payment_guards::ensure_payment_method_allowed(
+            &mut tx,
+            tenant.id,
+            req.payment_method_id,
+            false,
         )
-        .bind(req.payment_method_id)
-        .bind(tenant.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
-        if pm_ok.is_none() {
-            return Err(AppError::NotFound(
-                "Metode pembayaran tidak ditemukan".to_owned(),
-            ));
-        }
+        .await?;
 
         let idem_key = format!("guest-proof:{order_id}:{}", req.proof_asset_id);
         sqlx::query(
@@ -448,7 +441,7 @@ pub async fn upload_guest_payment_proof(
                  verification_status, amount, proof_asset_id, idempotency_key, paid_at) \
              VALUES ($1,$2,$3,$4,'DEPOSIT_DP'::order_payment_kind,\
                      'PENDING_MANUAL'::payment_verification_status,$5,$6,$7,NOW()) \
-             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+             ON CONFLICT DO NOTHING",
         )
         .bind(Uuid::now_v7())
         .bind(tenant.id)
@@ -461,15 +454,17 @@ pub async fn upload_guest_payment_proof(
         .await
         .map_err(map_db_err)?;
 
-        sqlx::query(
-            "UPDATE orders SET status='AWAITING_VERIFICATION'::order_status, updated_at=NOW() \
-             WHERE id=$1 AND tenant_id=$2",
-        )
-        .bind(order_id)
-        .bind(tenant.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
+        if status == "PENDING_PAYMENT" {
+            sqlx::query(
+                "UPDATE orders SET status='AWAITING_VERIFICATION'::order_status, updated_at=NOW() \
+                 WHERE id=$1 AND tenant_id=$2",
+            )
+            .bind(order_id)
+            .bind(tenant.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+        }
 
         let status_dto = load_public_order_status_in_tx(&mut tx, tenant.id, &order_no_ret).await?;
         Ok((status_dto, tx))

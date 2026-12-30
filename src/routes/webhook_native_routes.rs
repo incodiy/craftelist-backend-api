@@ -212,9 +212,8 @@ pub async fn settle_order_from_webhook(
                 payment_method_id: resolved_pm,
                 payment_kind: if amt < balance { "DEPOSIT_DP".to_owned() } else { "FULL".to_owned() },
                 amount: amt.to_string(),
-                proof_asset_id: None,
-                cashier_shift_id: None,
-                counter_confirmed: None,
+                proof_asset_id: None, cashier_shift_id: None,
+                counter_confirmed: None, complete_if_paid: None,
             };
             let _ = record_order_payment_in_tx(
                 &mut tx,

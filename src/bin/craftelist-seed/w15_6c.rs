@@ -70,7 +70,7 @@ pub async fn run_w15_6c(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()
             .await?;
             if exists.is_none() {
                 let _ = enqueue_with_24h_dedup_in_tx(
-                    &mut tx, oven_tid, channel, event_type, dedup_key, masked,
+                    &mut tx, oven_tid, None, channel, event_type, dedup_key, masked,
                 )
                 .await?;
             }

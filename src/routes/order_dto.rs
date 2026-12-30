@@ -7,10 +7,42 @@ use uuid::Uuid;
 pub struct ListOrdersQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
+    pub q: Option<String>,
     pub outlet_id: Option<Uuid>,
     pub status: Option<String>,
     pub order_type: Option<String>,
+    pub fulfillment_type: Option<String>,
     pub pickup_date: Option<NaiveDate>,
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub has_balance_due: Option<bool>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderProductionBatchDto {
+    pub batch_id: Uuid,
+    pub batch_code: String,
+    pub status: String,
+    pub allocated_qty: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderSummaryDto {
+    pub total: i64,
+    pub po_count: i64,
+    pub walk_in_count: i64,
+    pub awaiting_count: i64,
+    pub confirmed_count: i64,
+    pub in_prod_count: i64,
+    pub ready_count: i64,
+    pub completed_count: i64,
+    pub terminal_count: i64,
+    pub outstanding_count: i64,
+    pub gross_total: String,
+    pub paid_total: String,
+    pub outstanding_total: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_direct_cogs: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -86,6 +118,7 @@ pub struct OrderDto {
     pub id: Uuid,
     pub order_no: String,
     pub outlet_id: Uuid,
+    pub outlet_name: Option<String>,
     pub cashier_shift_id: Option<Uuid>,
     pub channel: String,
     pub order_type: String,
@@ -112,6 +145,7 @@ pub struct OrderDto {
     pub estimated_ready_at: Option<DateTime<Utc>>,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
+    pub customer_email: Option<String>,
     pub delivery_address: Option<String>,
     pub courier_id: Option<Uuid>,
     pub courier_name: Option<String>,
@@ -121,6 +155,8 @@ pub struct OrderDto {
     pub delivery_tracking_ref: Option<String>,
     pub delivery_status: String,
     pub void_reason_kind: Option<String>,
+    pub voided_at: Option<DateTime<Utc>>,
+    pub refunded_at: Option<DateTime<Utc>>,
     pub offline_stock_conflict: bool,
     pub notes: Option<String>,
     pub completed_at: Option<DateTime<Utc>>,
@@ -129,6 +165,8 @@ pub struct OrderDto {
     pub items: Vec<OrderItemDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub payments: Vec<OrderPaymentDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub production_batches: Vec<OrderProductionBatchDto>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -141,6 +179,8 @@ pub struct AddOrderPaymentRequest {
     pub cashier_shift_id: Option<Uuid>,
     #[serde(default)]
     pub counter_confirmed: Option<bool>,
+    #[serde(default)]
+    pub complete_if_paid: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -152,6 +192,8 @@ pub struct VerifyPaymentRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct TransitionOrderStatusRequest {
     pub target_status: String,
+    #[serde(default)]
+    pub mark_delivered: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

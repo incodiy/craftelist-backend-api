@@ -55,8 +55,8 @@ pub async fn sweep_expired_reservations(pool: &PgPool) -> AppResult<u64> {
             let dedup = format!("ORDER_TTL_EXPIRED:{order_id}");
             sqlx::query(
                 "INSERT INTO notification_logs \
-                    (id, tenant_id, channel, event_type, dedup_key, recipient_masked, status) \
-                 SELECT $1, $2, 'EMAIL'::notification_channel, 'ORDER_TTL_EXPIRED', $3, $4, \
+                    (id, tenant_id, order_id, channel, event_type, dedup_key, recipient_masked, status) \
+                 SELECT $1, $2, $5, 'EMAIL'::notification_channel, 'ORDER_TTL_EXPIRED', $3, $4, \
                         'QUEUED'::notification_status \
                  WHERE NOT EXISTS ( \
                      SELECT 1 FROM notification_logs WHERE tenant_id = $2 AND dedup_key = $3 \
@@ -66,6 +66,7 @@ pub async fn sweep_expired_reservations(pool: &PgPool) -> AppResult<u64> {
             .bind(tenant_id)
             .bind(&dedup)
             .bind(&order_no)
+            .bind(order_id)
             .execute(&mut *tx)
             .await
             .map_err(map_db_err)?;

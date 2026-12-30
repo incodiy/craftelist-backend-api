@@ -49,6 +49,7 @@ pub mod order_lines_service;
 pub mod order_payment_guards;
 pub mod order_payment_service;
 pub mod order_payment_verify_service;
+pub mod order_query_service;
 pub mod order_service;
 pub mod order_void_service;
 pub mod outlet_service;

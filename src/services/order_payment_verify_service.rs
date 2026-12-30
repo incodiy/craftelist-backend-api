@@ -56,6 +56,7 @@ pub async fn verify_manual_payment_in_tx(
     let clean_note = notes
         .map(|s| ammonia::clean(s.trim()))
         .filter(|s| !s.is_empty());
+    let ttl_expired_at_approval = expires_at.map(|e| e < Utc::now()).unwrap_or(false);
 
     if decision == "APPROVE" {
         sqlx::query(
@@ -154,7 +155,11 @@ pub async fn verify_manual_payment_in_tx(
         "ORDER_PAYMENT_REJECT"
     })
     .bind(payment_id)
-    .bind(serde_json::json!({ "order_id": order_id, "notes": clean_note }))
+    .bind(serde_json::json!({
+        "order_id": order_id,
+        "notes": clean_note,
+        "ttl_expired_at_approval": ttl_expired_at_approval
+    }))
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;

@@ -21,6 +21,7 @@ pub struct OrderHeaderRow {
     pub id: Uuid,
     pub order_no: String,
     pub outlet_id: Uuid,
+    pub outlet_name: Option<String>,
     pub cashier_shift_id: Option<Uuid>,
     pub channel: String,
     pub order_type: String,
@@ -44,6 +45,7 @@ pub struct OrderHeaderRow {
     pub estimated_ready_at: Option<DateTime<Utc>>,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
+    pub customer_email: Option<String>,
     pub delivery_address: Option<String>,
     pub courier_id: Option<Uuid>,
     pub courier_name: Option<String>,
@@ -53,6 +55,8 @@ pub struct OrderHeaderRow {
     pub delivery_tracking_ref: Option<String>,
     pub delivery_status: String,
     pub void_reason_kind: Option<String>,
+    pub voided_at: Option<DateTime<Utc>>,
+    pub refunded_at: Option<DateTime<Utc>>,
     pub offline_stock_conflict: bool,
     pub notes: Option<String>,
     pub completed_at: Option<DateTime<Utc>>,
@@ -66,6 +70,7 @@ pub fn map_order_header(r: OrderHeaderRow, include_cost: bool) -> OrderDto {
         id: r.id,
         order_no: r.order_no,
         outlet_id: r.outlet_id,
+        outlet_name: r.outlet_name,
         cashier_shift_id: r.cashier_shift_id,
         channel: r.channel,
         order_type: r.order_type,
@@ -85,13 +90,15 @@ pub fn map_order_header(r: OrderHeaderRow, include_cost: bool) -> OrderDto {
         queue_prefix: r.queue_prefix, queue_no: r.queue_no, queue_label,
         estimated_ready_at: r.estimated_ready_at,
         customer_name: r.customer_name, customer_phone: r.customer_phone,
+        customer_email: r.customer_email,
         delivery_address: r.delivery_address, courier_id: r.courier_id,
         courier_name: r.courier_name, courier_kind: r.courier_kind,
         delivery_driver_name: r.delivery_driver_name, delivery_driver_phone: r.delivery_driver_phone,
         delivery_tracking_ref: r.delivery_tracking_ref, delivery_status: r.delivery_status,
-        void_reason_kind: r.void_reason_kind, offline_stock_conflict: r.offline_stock_conflict,
+        void_reason_kind: r.void_reason_kind, voided_at: r.voided_at, refunded_at: r.refunded_at,
+        offline_stock_conflict: r.offline_stock_conflict,
         notes: r.notes, completed_at: r.completed_at, created_at: r.created_at,
-        items: Vec::new(), payments: Vec::new(),
+        items: Vec::new(), payments: Vec::new(), production_batches: Vec::new(),
     }
 }
 
@@ -169,8 +176,8 @@ pub async fn reserve_po_quota_in_tx(
     .await
     .map_err(map_db_err)?;
 
-    let (qid, qlimit, qres, qconf): (Uuid, i32, i32, i32) = sqlx::query_as(
-        "SELECT id, quota_limit, quota_reserved, quota_confirmed \
+    let (qid, qlimit, qres, qconf, is_closed): (Uuid, i32, i32, i32, bool) = sqlx::query_as(
+        "SELECT id, quota_limit, quota_reserved, quota_confirmed, is_closed \
          FROM po_daily_quotas \
          WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
     )
@@ -181,6 +188,12 @@ pub async fn reserve_po_quota_in_tx(
     .await
     .map_err(map_db_err)?;
 
+    if is_closed {
+        let msg = err_msg_override.map(str::to_owned).unwrap_or_else(|| {
+            format!("Tanggal {pickup_date} ditutup untuk pemesanan Pre-Order (hari libur)")
+        });
+        return Err(AppError::Conflict(msg));
+    }
     if qlimit > 0 && qres + qconf + weight > qlimit {
         let msg = err_msg_override.map(str::to_owned).unwrap_or_else(|| {
             format!(
@@ -233,19 +246,20 @@ pub async fn load_order_detail_in_tx(
     order_id: Uuid,
 ) -> AppResult<OrderDto> {
     let row: Option<OrderHeaderRow> = sqlx::query_as(
-        "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
+        "SELECT o.id, o.order_no, o.outlet_id, out.name AS outlet_name, o.cashier_shift_id, o.channel::text AS channel, \
                 o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
                 o.status::text AS status, o.pickup_date, o.production_start_date, o.serving_at, o.reservation_expires_at, \
                 o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
                 o.total_amount, o.paid_amount, o.deposit_liability_amount, \
                 o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
-                tc.display_name AS customer_name, tc.phone AS customer_phone, o.delivery_address, \
+                tc.display_name AS customer_name, tc.phone AS customer_phone, tc.email AS customer_email, o.delivery_address, \
                 o.courier_id, c.name AS courier_name, c.courier_kind::text AS courier_kind, \
                 o.delivery_driver_name, o.delivery_driver_phone, o.delivery_tracking_ref, \
                 o.delivery_status::text AS delivery_status, \
-                o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
+                o.void_reason_kind::text AS void_reason_kind, o.voided_at, o.refunded_at, o.offline_stock_conflict, o.notes, \
                 o.completed_at, o.created_at \
          FROM orders o \
+         LEFT JOIN outlets out ON out.id = o.outlet_id AND out.tenant_id = o.tenant_id \
          LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
          LEFT JOIN couriers c ON c.id = o.courier_id AND c.tenant_id = o.tenant_id \
          WHERE o.id=$1 AND o.tenant_id=$2",
@@ -341,25 +355,21 @@ pub async fn load_order_detail_in_tx(
     .await
     .map_err(map_db_err)?;
 
-    dto.payments = pays
-        .into_iter()
-        .map(|p| OrderPaymentDto {
-            id: p.0,
-            payment_method_id: p.1,
-            cashier_shift_id: p.2,
-            confirmed_by_user_id: p.3,
-            payment_kind: p.4,
-            verification_status: p.5,
-            amount: round_scale4(p.6).to_string(),
-            proof_asset_id: p.7,
-            paid_at: p.8,
-        })
-        .collect();
-
+    dto.payments = pays.into_iter().map(|p| OrderPaymentDto {
+        id: p.0, payment_method_id: p.1, cashier_shift_id: p.2, confirmed_by_user_id: p.3,
+        payment_kind: p.4, verification_status: p.5, amount: round_scale4(p.6).to_string(),
+        proof_asset_id: p.7, paid_at: p.8,
+    }).collect();
+    dto.production_batches =
+        crate::services::order_query_service::load_order_production_batches_in_tx(
+            tx, tenant_id, order_id,
+        )
+        .await?;
     Ok(dto)
 }
 
 /// Converts reserved PO quota into confirmed quota when payment is verified/settled.
+/// Guards against overbooking if TTL had previously released `quota_reserved` (`P0-7`).
 pub async fn confirm_po_quota_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -367,36 +377,37 @@ pub async fn confirm_po_quota_in_tx(
     pickup_date: Option<NaiveDate>,
     order_id: Uuid,
 ) -> AppResult<()> {
-    let Some(target_date) = pickup_date else {
-        return Ok(());
-    };
+    let Some(target_date) = pickup_date else { return Ok(()); };
     let (total_weight,): (i64,) = sqlx::query_as(
         "SELECT COALESCE(SUM(qty * po_quota_weight_snapshot), 0)::bigint \
          FROM order_items WHERE tenant_id=$1 AND order_id=$2",
     )
-    .bind(tenant_id)
-    .bind(order_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(tenant_id).bind(order_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
     let w = total_weight.max(0) as i32;
-    if w == 0 {
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE po_daily_quotas \
-         SET quota_reserved = GREATEST(quota_reserved - $4, 0), \
-             quota_confirmed = quota_confirmed + $4, \
-             updated_at = NOW() \
-         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+    if w == 0 { return Ok(()); }
+    let qrow: Option<(i32, i32, i32, bool)> = sqlx::query_as(
+        "SELECT quota_limit, quota_reserved, quota_confirmed, is_closed FROM po_daily_quotas \
+         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
     )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .bind(target_date)
-    .bind(w)
-    .execute(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(tenant_id).bind(outlet_id).bind(target_date)
+    .fetch_optional(&mut **tx).await.map_err(map_db_err)?;
+    if let Some((qlimit, qres, qconf, is_closed)) = qrow {
+        if qres < w {
+            if is_closed {
+                return Err(AppError::Conflict(format!("Tanggal {target_date} sudah ditutup; kuota tidak dapat dikonfirmasi ulang")));
+            }
+            if qlimit > 0 && qconf + w > qlimit {
+                return Err(AppError::Conflict(format!("Kuota PO tanggal {target_date} tidak mencukupi untuk konfirmasi terlambat (sisa {}, butuh {w})", (qlimit - qconf).max(0))));
+            }
+        }
+        sqlx::query(
+            "UPDATE po_daily_quotas SET quota_reserved = GREATEST(quota_reserved - $4, 0), \
+             quota_confirmed = quota_confirmed + $4, updated_at = NOW() \
+             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+        )
+        .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w)
+        .execute(&mut **tx).await.map_err(map_db_err)?;
+    }
     Ok(())
 }
 

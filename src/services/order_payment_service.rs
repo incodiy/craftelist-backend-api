@@ -258,6 +258,7 @@ pub async fn record_order_payment_in_tx(
             paid,
             deposit_liab,
             amount,
+            req.complete_if_paid.unwrap_or(false),
         )
         .await?;
     }
@@ -292,6 +293,7 @@ async fn apply_verified_payment_in_tx(
     paid: Decimal,
     deposit_liab: Decimal,
     amount: Decimal,
+    complete_if_paid: bool,
 ) -> AppResult<()> {
     let new_paid = round_scale4(paid + amount);
     // All PRE_ORDER prepayments (DP or FULL before handover) stay in deposit_liability_amount.
@@ -300,7 +302,9 @@ async fn apply_verified_payment_in_tx(
     } else {
         deposit_liab
     };
-    let next_status = if order_type == "WALK_IN" && new_paid >= total {
+    let next_status = if complete_if_paid && new_paid >= total && status == "READY" {
+        "COMPLETED"
+    } else if order_type == "WALK_IN" && new_paid >= total {
         let (max_prep,): (i32,) = sqlx::query_as(
             "SELECT COALESCE(MAX(pv.prep_time_minutes), 0) FROM order_items oi \
              JOIN product_variants pv ON pv.id=oi.product_variant_id AND pv.tenant_id=oi.tenant_id \
@@ -335,6 +339,7 @@ async fn apply_verified_payment_in_tx(
             sqlx::query(
                 "UPDATE orders \
                  SET paid_amount=$3, deposit_liability_amount=0, \
+                     delivery_status = CASE WHEN fulfillment_type='DELIVERY' THEN 'DELIVERED'::delivery_status_enum ELSE delivery_status END, \
                      total_direct_cogs_snapshot = CASE WHEN total_direct_cogs_snapshot = 0 THEN $4 ELSE total_direct_cogs_snapshot END, \
                      status='COMPLETED'::order_status, completed_at=NOW(), updated_at=NOW() \
                  WHERE id=$1 AND tenant_id=$2",

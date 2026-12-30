@@ -41,6 +41,18 @@ async fn ensure_order(
             .fetch_optional(&mut **tx)
             .await?;
     if let Some((oid,)) = exists {
+        // Refresh expired demo reservation TTL on SEED-PO-ORD-001 when still awaiting manual review.
+        if s.order_no == "SEED-PO-ORD-001" && s.status == "AWAITING_VERIFICATION" {
+            sqlx::query(
+                "UPDATE orders SET reservation_expires_at = NOW() + INTERVAL '2 hours' \
+                 WHERE tenant_id=$1 AND id=$2 AND status='AWAITING_VERIFICATION'::order_status \
+                   AND (reservation_expires_at IS NULL OR reservation_expires_at < NOW())",
+            )
+            .bind(tctx.oven_tenant_id)
+            .bind(oid)
+            .execute(&mut **tx)
+            .await?;
+        }
         if let Some(pid) = s.proof_asset_id {
             sqlx::query(
                 "UPDATE order_payments SET proof_asset_id=$3 \

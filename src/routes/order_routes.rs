@@ -18,8 +18,8 @@ use crate::routes::order_dto::{
     CreateOrderRequest, ListOrdersQuery, OrderDto, TransitionOrderStatusRequest,
 };
 use crate::services::inventory_fefo_service::{invalidate_alerts_cache, require_idempotency_key};
-use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
-use crate::services::notification_service::enqueue_with_24h_dedup_in_tx;
+use crate::services::notification_service::{enqueue_with_24h_dedup_in_tx, mask_phone};
+use crate::services::order_query_service::list_orders_filtered_in_tx;
 use crate::services::order_delivery_service::{
     resolve_delivery_with_courier_in_tx, DeliveryResolveInput, validate_po_schedule,
 };
@@ -30,7 +30,7 @@ use crate::services::order_payment_guards::resolve_open_shift_in_tx;
 use crate::services::order_service::{
     can_view_order_cost, generate_order_no, load_order_detail_in_tx, map_order_header,
     parse_order_status, reserve_po_quota_in_tx, tenant_local_now_in_tx,
-    validate_create_order_input, OrderHeaderRow,
+    validate_create_order_input,
 };
 use crate::services::promotion_service::redeem_promo_and_price_order_in_tx;
 use crate::services::queue_service::{
@@ -46,63 +46,14 @@ pub async fn list_orders(
     Query(q): Query<ListOrdersQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<OrderDto>>>> {
     t.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_CASHIER, ROLE_KITCHEN])?;
-    let (page, per_page, offset) = normalize_pagination(&MasterPaginationQuery {
-        page: q.page,
-        per_page: q.per_page,
-    });
     let include_cost = can_view_order_cost(&t.role, t.user.is_superadmin);
-    let outlet_id = q.outlet_id;
-    let status = q.status.map(|s| s.trim().to_ascii_uppercase());
-    let order_type = q.order_type.map(|s| s.trim().to_ascii_uppercase());
-    let pickup_date = q.pickup_date;
-
-    let (rows, total) = with_tenant_tx(
+    let (rows, total, page, per_page) = with_tenant_tx(
         &st.pg,
         t.tenant_id,
         t.user.user_id,
         move |mut tx| async move {
-            let total: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM orders \
-             WHERE tenant_id=$1 \
-               AND ($2::uuid IS NULL OR outlet_id=$2) \
-               AND ($3::text IS NULL OR status::text=$3) \
-               AND ($4::text IS NULL OR order_type::text=$4) \
-               AND ($5::date IS NULL OR pickup_date=$5)",
-            )
-            .bind(t.tenant_id)
-            .bind(outlet_id)
-            .bind(&status)
-            .bind(&order_type)
-            .bind(pickup_date)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-
-            let list: Vec<OrderHeaderRow> = sqlx::query_as(
-                "SELECT o.id, o.order_no, o.outlet_id, o.cashier_shift_id, o.channel::text AS channel, \
-                    o.order_type::text AS order_type, o.fulfillment_type::text AS fulfillment_type, \
-                    o.status::text AS status, o.pickup_date, o.production_start_date, o.serving_at, o.reservation_expires_at, \
-                    o.subtotal_amount, o.discount_amount, o.tax_amount, o.service_charge_amount, o.delivery_fee_amount, \
-                    o.total_amount, o.paid_amount, o.deposit_liability_amount, \
-                    o.total_direct_cogs_snapshot, o.queue_prefix, o.queue_no, o.estimated_ready_at, \
-                    tc.display_name AS customer_name, tc.phone AS customer_phone, o.delivery_address, \
-                    o.courier_id, c.name AS courier_name, c.courier_kind::text AS courier_kind, \
-                    o.delivery_driver_name, o.delivery_driver_phone, o.delivery_tracking_ref, \
-                    o.delivery_status::text AS delivery_status, \
-                    o.void_reason_kind::text AS void_reason_kind, o.offline_stock_conflict, o.notes, \
-                    o.completed_at, o.created_at \
-             FROM orders o \
-             LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
-             LEFT JOIN couriers c ON c.id = o.courier_id AND c.tenant_id = o.tenant_id \
-             WHERE o.tenant_id=$1 AND ($2::uuid IS NULL OR o.outlet_id=$2) AND ($3::text IS NULL OR o.status::text=$3) \
-               AND ($4::text IS NULL OR o.order_type::text=$4) AND ($5::date IS NULL OR o.pickup_date=$5) \
-             ORDER BY o.created_at DESC LIMIT $6 OFFSET $7",
-            )
-            .bind(t.tenant_id).bind(outlet_id).bind(&status).bind(&order_type)
-            .bind(pickup_date).bind(i64::from(per_page)).bind(i64::from(offset))
-            .fetch_all(&mut *tx).await.map_err(map_db_err)?;
-
-            Ok(((list, total.0), tx))
+            let res = list_orders_filtered_in_tx(&mut tx, t.tenant_id, &q).await?;
+            Ok((res, tx))
         },
     )
     .await?;
@@ -354,8 +305,8 @@ pub async fn transition_order_status(
         t.tenant_id,
         t.user.user_id,
         move |mut tx| async move {
-            let locked: Option<(Uuid, String, String, Decimal, Decimal)> = sqlx::query_as(
-                "SELECT outlet_id, order_type::text, status::text, total_amount, paid_amount FROM orders \
+            let locked: Option<(Uuid, String, String, String, Decimal, Decimal)> = sqlx::query_as(
+                "SELECT outlet_id, order_type::text, fulfillment_type::text, status::text, total_amount, paid_amount FROM orders \
              WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
             )
             .bind(order_id)
@@ -363,7 +314,7 @@ pub async fn transition_order_status(
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let Some((outlet_id, order_type, cur_raw, total, paid)) = locked else {
+            let Some((outlet_id, order_type, fulfillment_type, cur_raw, total, paid)) = locked else {
                 return Err(AppError::NotFound("Pesanan tidak ditemukan".to_owned()));
             };
             let cur_enum = parse_order_status(&cur_raw)?;
@@ -392,9 +343,11 @@ pub async fn transition_order_status(
                 } else {
                     Decimal::ZERO
                 };
+                let mark_deliv = fulfillment_type == "DELIVERY" && req.mark_delivered.unwrap_or(true);
                 sqlx::query(
                     "UPDATE orders \
                  SET status='COMPLETED'::order_status, deposit_liability_amount=0, \
+                     delivery_status = CASE WHEN $4 THEN 'DELIVERED'::delivery_status_enum ELSE delivery_status END, \
                      total_direct_cogs_snapshot = CASE WHEN $3 > 0 THEN $3 ELSE total_direct_cogs_snapshot END, \
                      completed_at=NOW(), updated_at=NOW() \
                  WHERE id=$1 AND tenant_id=$2",
@@ -402,6 +355,7 @@ pub async fn transition_order_status(
                 .bind(order_id)
                 .bind(t.tenant_id)
                 .bind(cogs_snapshot)
+                .bind(mark_deliv)
                 .execute(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -423,21 +377,36 @@ pub async fn transition_order_status(
                         "CONFIRMED" | "IN_PRODUCTION" | "READY"
                     )
                 {
-                    let event_type = match target_raw.as_str() {
-                        "CONFIRMED" => "PO_CONFIRMED",
-                        "IN_PRODUCTION" => "PO_IN_PRODUCTION",
-                        _ => "PO_READY",
-                    };
-                    let dedup = format!("ORDER_STATUS:{event_type}:{order_id}");
-                    let _ = enqueue_with_24h_dedup_in_tx(
-                        &mut tx,
-                        t.tenant_id,
-                        "WHATSAPP",
-                        event_type,
-                        &dedup,
-                        &order_id.to_string(),
+                    let cust_phone: Option<(Option<String>,)> = sqlx::query_as(
+                        "SELECT tc.phone FROM orders o \
+                         LEFT JOIN tenant_customers tc ON tc.id=o.customer_id AND tc.tenant_id=o.tenant_id \
+                         WHERE o.id=$1 AND o.tenant_id=$2",
                     )
-                    .await?;
+                    .bind(order_id)
+                    .bind(t.tenant_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_db_err)?;
+                    if let Some((Some(phone),)) = cust_phone {
+                        if !phone.trim().is_empty() {
+                            let event_type = match target_raw.as_str() {
+                                "CONFIRMED" => "PO_CONFIRMED",
+                                "IN_PRODUCTION" => "PO_IN_PRODUCTION",
+                                _ => "PO_READY",
+                            };
+                            let dedup = format!("ORDER_STATUS:{event_type}:{order_id}");
+                            let _ = enqueue_with_24h_dedup_in_tx(
+                                &mut tx,
+                                t.tenant_id,
+                                Some(order_id),
+                                "WHATSAPP",
+                                event_type,
+                                &dedup,
+                                &mask_phone(&phone),
+                            )
+                            .await?;
+                        }
+                    }
                 }
             }
 

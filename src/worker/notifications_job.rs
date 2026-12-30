@@ -40,7 +40,7 @@ pub async fn enqueue_inventory_alerts(pool: &PgPool) -> AppResult<u64> {
 
         for (tid, item_id, sku, _min_q, _avail) in low_rows {
             let dedup = format!("LOW_STOCK:{item_id}");
-            if enqueue_with_24h_dedup_in_tx(&mut tx, tid, "FCM_PUSH", "LOW_STOCK", &dedup, &sku)
+            if enqueue_with_24h_dedup_in_tx(&mut tx, tid, None, "FCM_PUSH", "LOW_STOCK", &dedup, &sku)
                 .await?
                 .is_some()
             {
@@ -72,7 +72,7 @@ pub async fn enqueue_inventory_alerts(pool: &PgPool) -> AppResult<u64> {
                 "EXPIRING_SOON_H7"
             };
             let dedup = format!("{event_type}:{lot_id}");
-            if enqueue_with_24h_dedup_in_tx(&mut tx, tid, "EMAIL", event_type, &dedup, &lot_code)
+            if enqueue_with_24h_dedup_in_tx(&mut tx, tid, None, "EMAIL", event_type, &dedup, &lot_code)
                 .await?
                 .is_some()
             {

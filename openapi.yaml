@@ -3189,6 +3189,37 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpsertPoQuotaRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaEnvelope' } } } }
+  /po-quotas/bulk:
+    post:
+      tags: [Orders, PO & Payments]
+      summary: Generator massal kuota harian PO (maksimal 90 hari, opsi lewati hari libur)
+      operationId: bulkUpsertPoQuotas
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BulkUpsertPoQuotaRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/BulkPoQuotaResultEnvelope' } } } }
+  /po-quotas/{quota_id}:
+    patch:
+      tags: [Orders, PO & Payments]
+      summary: Perbarui batas kuota atau status tutup hari libur (is_closed) jadwal PO
+      operationId: updatePoQuota
+      parameters: [{ name: quota_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePoQuotaRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaEnvelope' } } } }
+  /orders/summary:
+    get:
+      tags: [Orders, PO & Payments]
+      summary: Ringkasan KPI pesanan server-authoritative lintas seluruh data terfilter
+      operationId: getOrdersSummary
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: order_type, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: fulfillment_type, in: query, schema: { type: string, enum: [PICKUP, DELIVERY] } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderSummaryEnvelope' } } } }
   /orders:
     get:
       tags: [Orders, PO & Payments]
@@ -3197,10 +3228,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
+        - { name: q, in: query, schema: { type: string } }
         - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string } }
         - { name: order_type, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
+        - { name: fulfillment_type, in: query, schema: { type: string, enum: [PICKUP, DELIVERY] } }
         - { name: pickup_date, in: query, schema: { type: string, format: date } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: has_balance_due, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderListEnvelope' } } } }
     post:
@@ -3293,6 +3329,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
+        - { name: order_id, in: query, schema: { type: string, format: uuid } }
         - { name: channel, in: query, schema: { type: string, enum: [FCM_PUSH, EMAIL, WHATSAPP] } }
         - { name: status, in: query, schema: { type: string, enum: [QUEUED, SENT, FAILED] } }
         - { name: event_type, in: query, schema: { type: string } }
@@ -5606,8 +5643,12 @@ components:
             service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
             promotions: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } }
 
-    UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 } } }
-    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer } } }] }
+    UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean } } }
+    UpdatePoQuotaRequest: { type: object, properties: { quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean } } }
+    BulkUpsertPoQuotaRequest: { type: object, required: [outlet_id, date_from, date_to, quota_limit], properties: { outlet_id: { type: string, format: uuid }, date_from: { type: string, format: date }, date_to: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, skip_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, overwrite_existing: { type: boolean } } }
+    BulkPoQuotaResultDto: { type: object, required: [affected_count, skipped_count], properties: { affected_count: { type: integer }, skipped_count: { type: integer } } }
+    BulkPoQuotaResultEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/BulkPoQuotaResultDto' } } }
+    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available, is_closed], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer }, is_closed: { type: boolean } } }] }
     PoQuotaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PoQuotaDto' } } }
     PoQuotaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoQuotaDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -5659,6 +5700,33 @@ components:
         promo_code: { type: string }
         privacy_consent_accepted: { type: boolean, nullable: true }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemInput' } }
+    OrderProductionBatchDto:
+      type: object
+      required: [batch_id, batch_code, status, allocated_qty]
+      properties:
+        batch_id: { type: string, format: uuid }
+        batch_code: { type: string }
+        status: { type: string }
+        allocated_qty: { $ref: '#/components/schemas/DecimalString' }
+    OrderSummaryDto:
+      type: object
+      required: [total, po_count, walk_in_count, awaiting_count, confirmed_count, in_prod_count, ready_count, completed_count, terminal_count, outstanding_count, gross_total, paid_total, outstanding_total]
+      properties:
+        total: { type: integer }
+        po_count: { type: integer }
+        walk_in_count: { type: integer }
+        awaiting_count: { type: integer }
+        confirmed_count: { type: integer }
+        in_prod_count: { type: integer }
+        ready_count: { type: integer }
+        completed_count: { type: integer }
+        terminal_count: { type: integer }
+        outstanding_count: { type: integer }
+        gross_total: { $ref: '#/components/schemas/DecimalString' }
+        paid_total: { $ref: '#/components/schemas/DecimalString' }
+        outstanding_total: { $ref: '#/components/schemas/DecimalString' }
+        total_direct_cogs: { $ref: '#/components/schemas/DecimalString', nullable: true }
+    OrderSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderSummaryDto' } } }
     OrderDto:
       type: object
       required: [id, order_no, outlet_id, channel, order_type, fulfillment_type, status, delivery_status, subtotal_amount, discount_amount, tax_amount, service_charge_amount, delivery_fee_amount, total_amount, paid_amount, balance_due, deposit_liability_amount, offline_stock_conflict, created_at]
@@ -5666,6 +5734,7 @@ components:
         id: { type: string, format: uuid }
         order_no: { type: string }
         outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string, nullable: true }
         cashier_shift_id: { type: string, format: uuid, nullable: true }
         channel: { type: string, enum: [WEB_POS, DESKTOP_POS, MOBILE_POS, STOREFRONT_WEB, CUSTOMER_APP] }
         order_type: { type: string, enum: [WALK_IN, PRE_ORDER] }
@@ -5691,6 +5760,7 @@ components:
         estimated_ready_at: { type: string, format: date-time, nullable: true }
         customer_name: { type: string, nullable: true }
         customer_phone: { type: string, nullable: true }
+        customer_email: { type: string, nullable: true }
         delivery_address: { type: string, nullable: true }
         courier_id: { type: string, format: uuid, nullable: true }
         courier_name: { type: string, nullable: true }
@@ -5700,19 +5770,22 @@ components:
         delivery_tracking_ref: { type: string, nullable: true }
         delivery_status: { type: string, enum: [NOT_REQUIRED, PENDING_DISPATCH, OUT_FOR_DELIVERY, DELIVERED] }
         void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO], nullable: true }
+        voided_at: { type: string, format: date-time, nullable: true }
+        refunded_at: { type: string, format: date-time, nullable: true }
         offline_stock_conflict: { type: boolean }
         notes: { type: string, nullable: true }
         completed_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItemDto' } }
         payments: { type: array, items: { $ref: '#/components/schemas/OrderPaymentDto' } }
+        production_batches: { type: array, items: { $ref: '#/components/schemas/OrderProductionBatchDto' } }
     OrderEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderDto' } } }
     OrderListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/OrderDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    AddOrderPaymentRequest: { type: object, required: [payment_method_id, payment_kind, amount], properties: { payment_method_id: { type: string, format: uuid }, payment_kind: { type: string, enum: [FULL, DEPOSIT_DP, BALANCE_SETTLEMENT, REFUND, DP_FORFEIT] }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid }, cashier_shift_id: { type: string, format: uuid, nullable: true }, counter_confirmed: { type: boolean } } }
+    AddOrderPaymentRequest: { type: object, required: [payment_method_id, payment_kind, amount], properties: { payment_method_id: { type: string, format: uuid }, payment_kind: { type: string, enum: [FULL, DEPOSIT_DP, BALANCE_SETTLEMENT, REFUND, DP_FORFEIT] }, amount: { $ref: '#/components/schemas/DecimalString' }, proof_asset_id: { type: string, format: uuid }, cashier_shift_id: { type: string, format: uuid, nullable: true }, counter_confirmed: { type: boolean }, complete_if_paid: { type: boolean } } }
     OrderPaymentDto: { allOf: [{ $ref: '#/components/schemas/AddOrderPaymentRequest' }, { type: object, required: [id, verification_status, paid_at], properties: { id: { type: string, format: uuid }, cashier_shift_id: { type: string, format: uuid, nullable: true }, confirmed_by_user_id: { type: string, format: uuid, nullable: true }, verification_status: { type: string, enum: [AUTO_VERIFIED, PENDING_MANUAL, VERIFIED, REJECTED] }, paid_at: { type: string, format: date-time } } }] }
     OrderPaymentEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/OrderPaymentDto' } } }
     VerifyPaymentRequest: { type: object, required: [decision], properties: { decision: { type: string, enum: [APPROVE, REJECT] }, notes: { type: string } } }
-    TransitionOrderStatusRequest: { type: object, required: [target_status], properties: { target_status: { type: string, enum: [CONFIRMED, IN_PRODUCTION, READY, COMPLETED] } } }
+    TransitionOrderStatusRequest: { type: object, required: [target_status], properties: { target_status: { type: string, enum: [CONFIRMED, IN_PRODUCTION, READY, COMPLETED] }, mark_delivered: { type: boolean } } }
     VoidOrRefundOrderRequest: { type: object, required: [action, void_reason_kind, reason], properties: { action: { type: string, enum: [VOID, REFUND, DP_FORFEIT] }, void_reason_kind: { type: string, enum: [INPUT_ERROR_UNHANDLED, DAMAGED_FOOD_RETURN, CUSTOMER_CANCEL_PO] }, refund_amount: { $ref: '#/components/schemas/DecimalString' }, refund_payment_method_id: { type: string, format: uuid, nullable: true }, reason: { type: string } } }
     CheckAvailabilityRequest:
       type: object
@@ -6450,6 +6523,7 @@ components:
       required: [id, channel, event_type, recipient_masked, status, created_at]
       properties:
         id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid, nullable: true }
         channel: { type: string, enum: [FCM_PUSH, EMAIL, WHATSAPP] }
         event_type: { type: string }
         dedup_key: { type: string, nullable: true }
@@ -6473,6 +6547,7 @@ components:
         channel: { type: string, enum: [EMAIL, WHATSAPP] }
         event_type: { type: string, enum: [DIGITAL_RECEIPT, PO_CONFIRMED, PO_IN_PRODUCTION, PO_READY, PO_BALANCE_REMINDER] }
         recipient: { type: string, nullable: true }
+        force_resend: { type: boolean }
     OrderNotificationResultDto:
       type: object
       required: [log_id, channel, event_type, status, recipient_masked, message_preview]
