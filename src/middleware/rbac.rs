@@ -18,6 +18,29 @@ pub const ALL_TENANT_ROLES: &[&str] = &[
     ROLE_FINANCE_ADMIN,
 ];
 
+/// Centralized dashboard RBAC matrices (single SSOT for `/` landing access & widget scopes).
+pub const OWNER_COCKPIT_ROLES: &[&str] = &[ROLE_OWNER];
+pub const OPERATIONAL_PULSE_ROLES: &[&str] = &[
+    ROLE_OWNER,
+    ROLE_ADMIN_OUTLET,
+    ROLE_CASHIER,
+    ROLE_KITCHEN_WAREHOUSE,
+    ROLE_HR_ADMIN,
+    ROLE_FINANCE_ADMIN,
+];
+pub const PULSE_OPERATIONS_ROLES: &[&str] = &[
+    ROLE_OWNER,
+    ROLE_ADMIN_OUTLET,
+    ROLE_CASHIER,
+    ROLE_KITCHEN_WAREHOUSE,
+];
+pub const PULSE_HR_ROLES: &[&str] = &[ROLE_OWNER, ROLE_HR_ADMIN];
+pub const PULSE_FINANCE_ROLES: &[&str] = &[ROLE_OWNER, ROLE_FINANCE_ADMIN];
+
+pub fn role_in(actor_role: &str, allowed: &[&str]) -> bool {
+    allowed.contains(&actor_role)
+}
+
 pub fn is_valid_tenant_role(role: &str) -> bool {
     ALL_TENANT_ROLES.contains(&role)
 }

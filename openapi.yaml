@@ -3321,7 +3321,8 @@ paths:
         - { name: preset, in: query, schema: { type: string, enum: [today, 7d, 30d, month, 3m, 6m, 9m, 1y, custom] } }
         - { name: date_from, in: query, schema: { type: string, format: date } }
         - { name: date_to, in: query, schema: { type: string, format: date } }
-        - { name: channel, in: query, schema: { type: string, enum: [WEB_POS, STOREFRONT_WEB, DESKTOP_POS, MOBILE_POS] } }
+        - { name: channel, in: query, schema: { type: string, enum: [WEB_POS, STOREFRONT_WEB, DESKTOP_POS, MOBILE_POS, CUSTOMER_APP] } }
+        - { name: refresh, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OwnerCockpitEnvelope' } } } }
         '403': { description: Khusus OWNER }
@@ -3337,7 +3338,8 @@ paths:
         - { name: preset, in: query, schema: { type: string } }
         - { name: date_from, in: query, schema: { type: string, format: date } }
         - { name: date_to, in: query, schema: { type: string, format: date } }
-        - { name: channel, in: query, schema: { type: string } }
+        - { name: channel, in: query, schema: { type: string, enum: [WEB_POS, STOREFRONT_WEB, DESKTOP_POS, MOBILE_POS, CUSTOMER_APP] } }
+        - { name: order_type, in: query, schema: { type: string, enum: [PRE_ORDER, WALK_IN] } }
         - { name: payment_method_id, in: query, schema: { type: string, format: uuid } }
         - { name: order_status, in: query, schema: { type: string } }
         - { name: entry_kind, in: query, schema: { type: string } }

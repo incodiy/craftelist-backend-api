@@ -20,7 +20,7 @@ pub async fn fetch_revenue_series_in_tx(
     outlet_id: Option<Uuid>,
     channel: Option<&str>,
 ) -> AppResult<Vec<RevenueSeriesPointDto>> {
-    type SeriesRow = (NaiveDate, NaiveDate, Decimal, Decimal, Decimal, i64);
+    type SeriesRow = (NaiveDate, NaiveDate, Decimal, Decimal, Decimal, Decimal, i64);
     let (trunc_unit, step) = match period.granularity.as_str() {
         "WEEKLY" => ("week", "7 days"),
         "MONTHLY" => ("month", "1 month"),
@@ -59,7 +59,7 @@ pub async fn fetch_revenue_series_in_tx(
          SELECT GREATEST(rb.b_raw, $2::date), \
                 LEAST((rb.b_raw + $7::interval - INTERVAL '1 day')::date, $3::date), \
                 COALESCE(oa.gross_rev, 0) - COALESCE(pa.refunds, 0), \
-                COALESCE(pa.cash_in, 0), COALESCE(oa.cogs, 0), COALESCE(oa.cnt, 0) \
+                COALESCE(pa.cash_in, 0), COALESCE(oa.cogs, 0), COALESCE(pa.refunds, 0), COALESCE(oa.cnt, 0) \
          FROM raw_buckets rb \
          LEFT JOIN ord_agg oa ON oa.b_key = rb.b_raw \
          LEFT JOIN pay_agg pa ON pa.b_key = rb.b_raw \
@@ -71,7 +71,7 @@ pub async fn fetch_revenue_series_in_tx(
 
     Ok(rows
         .into_iter()
-        .map(|(bs, be, net_rev, cash_in, cogs, cnt)| RevenueSeriesPointDto {
+        .map(|(bs, be, net_rev, cash_in, cogs, refunds, cnt)| RevenueSeriesPointDto {
             bucket_start: bs,
             bucket_end: be,
             label: format_bucket_label(bs, be, &period.granularity),
@@ -79,6 +79,7 @@ pub async fn fetch_revenue_series_in_tx(
             cash_in: round_scale4(cash_in),
             direct_cogs: round_scale4(cogs),
             gross_profit: round_scale4(net_rev - cogs),
+            refund_amount: round_scale4(refunds),
             orders_count: cnt,
         })
         .collect())
@@ -94,8 +95,14 @@ pub async fn fetch_cash_out_breakdown_in_tx(
     let rows: Vec<(String, String, Decimal, i64)> = sqlx::query_as(
         "SELECT CASE \
                   WHEN c.allocation='PRIBADI'::expense_allocation THEN 'OWNER_DRAW' \
-                  WHEN c.entry_kind IN ('OPERATIONAL_EXPENSE'::cash_entry_kind,'SUPPLIER_PAYMENT'::cash_entry_kind,'CAPEX_OUT'::cash_entry_kind) \
-                    THEN c.entry_kind::text ELSE 'OTHER_OUT' \
+                  WHEN c.entry_kind IN (\
+                    'OPERATIONAL_EXPENSE'::cash_entry_kind,\
+                    'SUPPLIER_PAYMENT'::cash_entry_kind,\
+                    'CAPEX_OUT'::cash_entry_kind,\
+                    'PAYROLL_EXPENSE'::cash_entry_kind,\
+                    'EMPLOYEE_CASH_ADVANCE'::cash_entry_kind,\
+                    'REFUND_OUT'::cash_entry_kind\
+                  ) THEN c.entry_kind::text ELSE 'OTHER_OUT' \
                 END, \
                 CASE WHEN c.allocation='PRIBADI'::expense_allocation THEN 'PRIBADI' ELSE 'BISNIS' END, \
                 COALESCE(SUM(c.amount), 0), COUNT(*) \
@@ -127,12 +134,28 @@ pub async fn fetch_channel_and_payment_mix_in_tx(
     outlet_id: Option<Uuid>,
 ) -> AppResult<(Vec<ChannelMixItemDto>, Vec<PaymentMethodMixItemDto>)> {
     let ch_rows: Vec<(String, Decimal, i64)> = sqlx::query_as(
-        "SELECT o.channel::text, COALESCE(SUM(o.total_amount), 0), COUNT(*) \
-         FROM orders o JOIN tenants t ON t.id = o.tenant_id \
-         WHERE o.tenant_id=$1 AND o.status IN ('COMPLETED'::order_status,'REFUNDED'::order_status) \
-           AND o.completed_at IS NOT NULL AND ($4::uuid IS NULL OR o.outlet_id=$4) \
-           AND (o.completed_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3 \
-         GROUP BY o.channel ORDER BY 2 DESC",
+        "WITH tz AS (SELECT COALESCE(NULLIF(timezone,''),'Asia/Jakarta') AS name FROM tenants WHERE id=$1), \
+         ord AS ( \
+           SELECT o.channel::text AS ch, COALESCE(SUM(o.total_amount), 0) AS gross, COUNT(*) AS cnt \
+           FROM orders o CROSS JOIN tz \
+           WHERE o.tenant_id=$1 AND o.status IN ('COMPLETED'::order_status,'REFUNDED'::order_status) \
+             AND o.completed_at IS NOT NULL AND ($4::uuid IS NULL OR o.outlet_id=$4) \
+             AND (o.completed_at AT TIME ZONE tz.name)::date BETWEEN $2 AND $3 \
+           GROUP BY o.channel \
+         ), \
+         ref AS ( \
+           SELECT o.channel::text AS ch, COALESCE(SUM(op.amount), 0) AS refund_amt \
+           FROM order_payments op \
+           JOIN orders o ON o.id=op.order_id AND o.tenant_id=op.tenant_id \
+           CROSS JOIN tz \
+           WHERE op.tenant_id=$1 AND op.payment_kind='REFUND'::order_payment_kind \
+             AND ($4::uuid IS NULL OR o.outlet_id=$4) \
+             AND (op.paid_at AT TIME ZONE tz.name)::date BETWEEN $2 AND $3 \
+           GROUP BY o.channel \
+         ) \
+         SELECT COALESCE(ord.ch, ref.ch), COALESCE(ord.gross, 0) - COALESCE(ref.refund_amt, 0), COALESCE(ord.cnt, 0) \
+         FROM ord FULL OUTER JOIN ref ON ref.ch = ord.ch \
+         ORDER BY 2 DESC",
     )
     .bind(tenant_id).bind(date_from).bind(date_to).bind(outlet_id)
     .fetch_all(&mut **tx).await.map_err(map_db_err)?;
@@ -315,6 +338,16 @@ pub async fn fetch_lot_health_and_ops_in_tx(
     .bind(tenant_id).bind(period.date_from).bind(period.date_to).bind(outlet_id)
     .fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
+    let (batch_waste_period,): (Decimal,) = (waste_period,);
+    let (lot_waste_period,): (Decimal,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(lw.value_written_off), 0) FROM lot_write_offs lw \
+         JOIN tenants t ON t.id = lw.tenant_id \
+         WHERE lw.tenant_id=$1 AND ($4::uuid IS NULL OR lw.outlet_id=$4) \
+           AND (lw.created_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3",
+    )
+    .bind(tenant_id).bind(period.date_from).bind(period.date_to).bind(outlet_id)
+    .fetch_one(&mut **tx).await.map_err(map_db_err)?;
+
     let hint_row: Option<(String, NaiveDate, Decimal)> = sqlx::query_as(
         "SELECT o.order_no, (o.completed_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date, o.total_amount \
          FROM orders o JOIN tenants t ON t.id = o.tenant_id \
@@ -330,7 +363,9 @@ pub async fn fetch_lot_health_and_ops_in_tx(
             planned_count: planned,
             in_progress_count: in_prog,
             completed_period_count: done_period,
-            waste_spoilage_period: round_scale4(waste_period),
+            batch_waste_period: round_scale4(batch_waste_period),
+            lot_write_off_waste_period: round_scale4(lot_waste_period),
+            waste_spoilage_period: round_scale4(batch_waste_period + lot_waste_period),
         },
         hint_row.map(|(no, dt, amt)| LastCompletedOrderHintDto {
             order_no: no,

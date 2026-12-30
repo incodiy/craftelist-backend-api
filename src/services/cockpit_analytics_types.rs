@@ -36,6 +36,9 @@ pub struct RevenueSeriesPointDto {
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
     pub gross_profit: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub refund_amount: Decimal,
     pub orders_count: i64,
 }
 
@@ -114,6 +117,12 @@ pub struct ProductionSummaryDto {
     pub completed_period_count: i64,
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
+    pub batch_waste_period: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
+    pub lot_write_off_waste_period: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schema(value_type = String)]
     pub waste_spoilage_period: Decimal,
 }
 
@@ -132,7 +141,7 @@ pub fn validate_optional_channel(raw: Option<&str>) -> AppResult<Option<String>>
     };
     let norm = val.to_ascii_uppercase();
     match norm.as_str() {
-        "WEB_POS" | "STOREFRONT_WEB" | "DESKTOP_POS" | "MOBILE_POS" => Ok(Some(norm)),
+        "WEB_POS" | "STOREFRONT_WEB" | "DESKTOP_POS" | "MOBILE_POS" | "CUSTOMER_APP" => Ok(Some(norm)),
         _ => Err(AppError::validation(
             "channel",
             "Kanal pesanan tidak dikenali",

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::AppResult;
 use crate::services::inventory_fefo_service::expand_recipe_demand_in_tx;
+use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
 use crate::services::recipe_hpp_types::{map_db_err, HppSimulateInput};
 use crate::AppState;
@@ -40,6 +41,12 @@ pub struct InventoryAlertItemDto {
 pub struct InventoryAlertsDto {
     pub generated_at: DateTime<Utc>,
     pub alerts: Vec<InventoryAlertItemDto>,
+    #[serde(default)]
+    pub total_real_count: Option<i64>,
+    #[serde(default)]
+    pub critical_real_count: Option<i64>,
+    #[serde(default)]
+    pub warn_real_count: Option<i64>,
 }
 
 type LotAlertRow = (
@@ -78,20 +85,62 @@ pub async fn get_inventory_alerts_cached(
     user_id: Uuid,
     outlet_id: Option<Uuid>,
 ) -> AppResult<InventoryAlertsDto> {
+    get_inventory_alerts_with_refresh(st, tenant_id, user_id, outlet_id, false).await
+}
+
+/// Same aggregator with optional `bypass_cache` for explicit manual refresh clicks.
+pub async fn get_inventory_alerts_with_refresh(
+    st: &AppState,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    outlet_id: Option<Uuid>,
+    bypass_cache: bool,
+) -> AppResult<InventoryAlertsDto> {
     let scope = outlet_id
         .map(|u| u.to_string())
         .unwrap_or_else(|| "all".to_owned());
-    let cache_key = format!("craftelist:alerts:v2:{tenant_id}:{scope}");
+    let cache_key = format!("craftelist:alerts:v3:{tenant_id}:{scope}");
     let mut conn = st.redis.clone();
-    if let Ok(Some(raw)) = conn.get::<_, Option<String>>(&cache_key).await {
-        if let Ok(parsed) = serde_json::from_str::<InventoryAlertsDto>(&raw) {
-            return Ok(parsed);
+    if !bypass_cache {
+        if let Ok(Some(raw)) = conn.get::<_, Option<String>>(&cache_key).await {
+            if let Ok(parsed) = serde_json::from_str::<InventoryAlertsDto>(&raw) {
+                return Ok(parsed);
+            }
         }
     }
 
     let dto: InventoryAlertsDto =
         with_tenant_tx(&st.pg, tenant_id, user_id, move |mut tx| async move {
+            let (local_today, _) = tenant_local_now_in_tx(&mut tx, tenant_id).await?;
             let mut alerts = Vec::new();
+
+            // True SQL counts so badges never silently truncate at LIMIT 50.
+            let (exp_crit_cnt, exp_warn_cnt, conflict_cnt): (i64, i64, i64) = sqlx::query_as(
+                "SELECT \
+                  COUNT(*) FILTER (WHERE qty_remaining > 0 AND expiry_date < $2), \
+                  COUNT(*) FILTER (WHERE qty_remaining > 0 AND expiry_date BETWEEN $2 AND ($2::date + 7)), \
+                  COUNT(*) FILTER (WHERE has_negative_conflict = TRUE OR qty_remaining < 0) \
+                 FROM inventory_lots WHERE tenant_id = $1 AND deleted_at IS NULL \
+                   AND ($3::uuid IS NULL OR outlet_id = $3)",
+            )
+            .bind(tenant_id).bind(local_today).bind(outlet_id)
+            .fetch_one(&mut *tx).await.map_err(map_db_err)?;
+
+            let (low_real_cnt,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM ( \
+                   SELECT ii.id FROM inventory_items ii \
+                   LEFT JOIN inventory_lots l ON l.inventory_item_id = ii.id AND l.tenant_id = ii.tenant_id \
+                   WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL AND ii.min_stock_alert > 0 \
+                   GROUP BY ii.id, ii.min_stock_alert \
+                   HAVING COALESCE(SUM(l.qty_remaining) FILTER ( \
+                     WHERE l.deleted_at IS NULL AND l.qty_remaining > 0 \
+                       AND (l.expiry_date IS NULL OR l.expiry_date >= $2) \
+                       AND ($3::uuid IS NULL OR l.outlet_id = $3) \
+                   ), 0) < ii.min_stock_alert \
+                 ) sub",
+            )
+            .bind(tenant_id).bind(local_today).bind(outlet_id)
+            .fetch_one(&mut *tx).await.map_err(map_db_err)?;
 
             // 1. LOW_STOCK
             let low_rows: Vec<LowStockRow> = sqlx::query_as(
@@ -100,31 +149,30 @@ pub async fn get_inventory_alerts_cached(
                         ii.min_stock_alert, \
                         COALESCE(SUM(l.qty_remaining) FILTER ( \
                             WHERE l.deleted_at IS NULL AND l.qty_remaining > 0 \
-                              AND (l.expiry_date IS NULL OR l.expiry_date >= CURRENT_DATE) \
+                              AND (l.expiry_date IS NULL OR l.expiry_date >= $3) \
                               AND ($2::uuid IS NULL OR l.outlet_id = $2) \
                         ), 0) \
                  FROM inventory_items ii \
-                 JOIN units u ON u.id = ii.base_unit_id \
+                 JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
                  LEFT JOIN inventory_lots l ON l.inventory_item_id = ii.id AND l.tenant_id = ii.tenant_id \
-                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
                  LEFT JOIN LATERAL ( \
                      SELECT p.image_asset_id FROM product_variants pv \
-                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
-                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id AND p.deleted_at IS NULL \
+                     WHERE pv.tenant_id = ii.tenant_id AND pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
                      ORDER BY pv.created_at ASC LIMIT 1 \
                  ) lp ON TRUE \
-                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id \
                  WHERE ii.tenant_id=$1 AND ii.deleted_at IS NULL AND ii.min_stock_alert > 0 \
                  GROUP BY ii.id, ii.sku_code, ii.name, ii.item_type, u.code, pma_item.public_url, pma_prod.public_url, ii.min_stock_alert \
                  HAVING COALESCE(SUM(l.qty_remaining) FILTER ( \
                             WHERE l.deleted_at IS NULL AND l.qty_remaining > 0 \
-                              AND (l.expiry_date IS NULL OR l.expiry_date >= CURRENT_DATE) \
+                              AND (l.expiry_date IS NULL OR l.expiry_date >= $3) \
                               AND ($2::uuid IS NULL OR l.outlet_id = $2) \
                         ), 0) < ii.min_stock_alert \
                  LIMIT 50",
             )
-            .bind(tenant_id)
-            .bind(outlet_id)
+            .bind(tenant_id).bind(outlet_id).bind(local_today)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -159,24 +207,23 @@ pub async fn get_inventory_alerts_cached(
                         COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
                         o.name, l.expiry_date, l.qty_remaining \
                  FROM inventory_lots l \
-                 JOIN inventory_items ii ON ii.id = l.inventory_item_id \
-                 JOIN units u ON u.id = ii.base_unit_id \
-                 JOIN outlets o ON o.id = l.outlet_id \
-                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 JOIN inventory_items ii ON ii.id = l.inventory_item_id AND ii.tenant_id = l.tenant_id \
+                 JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
+                 JOIN outlets o ON o.id = l.outlet_id AND o.tenant_id = l.tenant_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
                  LEFT JOIN LATERAL ( \
                      SELECT p.image_asset_id FROM product_variants pv \
-                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
-                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id AND p.deleted_at IS NULL \
+                     WHERE pv.tenant_id = ii.tenant_id AND pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
                      ORDER BY pv.created_at ASC LIMIT 1 \
                  ) lp ON TRUE \
-                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id \
                  WHERE l.tenant_id=$1 AND l.deleted_at IS NULL AND l.qty_remaining > 0 \
                    AND ($2::uuid IS NULL OR l.outlet_id = $2) \
-                   AND l.expiry_date BETWEEN CURRENT_DATE AND (CURRENT_DATE + 7) \
+                   AND l.expiry_date BETWEEN $3 AND ($3::date + 7) \
                  ORDER BY l.expiry_date ASC LIMIT 50",
             )
-            .bind(tenant_id)
-            .bind(outlet_id)
+            .bind(tenant_id).bind(outlet_id).bind(local_today)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -211,24 +258,23 @@ pub async fn get_inventory_alerts_cached(
                         COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
                         o.name, l.expiry_date, l.qty_remaining \
                  FROM inventory_lots l \
-                 JOIN inventory_items ii ON ii.id = l.inventory_item_id \
-                 JOIN units u ON u.id = ii.base_unit_id \
-                 JOIN outlets o ON o.id = l.outlet_id \
-                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 JOIN inventory_items ii ON ii.id = l.inventory_item_id AND ii.tenant_id = l.tenant_id \
+                 JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
+                 JOIN outlets o ON o.id = l.outlet_id AND o.tenant_id = l.tenant_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
                  LEFT JOIN LATERAL ( \
                      SELECT p.image_asset_id FROM product_variants pv \
-                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
-                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id AND p.deleted_at IS NULL \
+                     WHERE pv.tenant_id = ii.tenant_id AND pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
                      ORDER BY pv.created_at ASC LIMIT 1 \
                  ) lp ON TRUE \
-                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id \
                  WHERE l.tenant_id=$1 AND l.deleted_at IS NULL AND l.qty_remaining > 0 \
                    AND ($2::uuid IS NULL OR l.outlet_id = $2) \
-                   AND l.expiry_date < CURRENT_DATE \
+                   AND l.expiry_date < $3 \
                  ORDER BY l.expiry_date ASC LIMIT 50",
             )
-            .bind(tenant_id)
-            .bind(outlet_id)
+            .bind(tenant_id).bind(outlet_id).bind(local_today)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -263,17 +309,17 @@ pub async fn get_inventory_alerts_cached(
                         COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
                         o.name, l.expiry_date, l.qty_remaining \
                  FROM inventory_lots l \
-                 JOIN inventory_items ii ON ii.id = l.inventory_item_id \
-                 JOIN units u ON u.id = ii.base_unit_id \
-                 JOIN outlets o ON o.id = l.outlet_id \
-                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id \
+                 JOIN inventory_items ii ON ii.id = l.inventory_item_id AND ii.tenant_id = l.tenant_id \
+                 JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
+                 JOIN outlets o ON o.id = l.outlet_id AND o.tenant_id = l.tenant_id \
+                 LEFT JOIN public_media_assets pma_item ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
                  LEFT JOIN LATERAL ( \
                      SELECT p.image_asset_id FROM product_variants pv \
-                     JOIN products p ON p.id = pv.product_id AND p.deleted_at IS NULL \
-                     WHERE pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+                     JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id AND p.deleted_at IS NULL \
+                     WHERE pv.tenant_id = ii.tenant_id AND pv.linked_inventory_item_id = ii.id AND pv.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
                      ORDER BY pv.created_at ASC LIMIT 1 \
                  ) lp ON TRUE \
-                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id \
+                 LEFT JOIN public_media_assets pma_prod ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id \
                  WHERE l.tenant_id=$1 AND l.deleted_at IS NULL \
                    AND ($2::uuid IS NULL OR l.outlet_id = $2) \
                    AND (l.has_negative_conflict = true OR l.qty_remaining < 0) \
@@ -309,17 +355,17 @@ pub async fn get_inventory_alerts_cached(
             let po_rows: Vec<PoDemandRow> = sqlx::query_as(
                 "SELECT r.id, SUM(oi.qty * (r.base_recipe_multiplier / r.expected_yield_qty)) \
                  FROM orders o \
-                 JOIN order_items oi ON oi.order_id = o.id \
-                 JOIN product_variants pv ON pv.id = oi.product_variant_id \
+                 JOIN order_items oi ON oi.order_id = o.id AND oi.tenant_id = o.tenant_id \
+                 JOIN product_variants pv ON pv.id = oi.product_variant_id AND pv.tenant_id = o.tenant_id \
                  JOIN recipes r ON r.output_inventory_item_id = pv.linked_inventory_item_id \
-                    AND r.is_active = true AND r.deleted_at IS NULL \
+                    AND r.tenant_id = o.tenant_id AND r.is_active = true AND r.deleted_at IS NULL \
+                    AND r.expected_yield_qty > 0 \
                  WHERE o.tenant_id=$1 AND o.order_type='PRE_ORDER' AND o.status='CONFIRMED' \
                    AND ($2::uuid IS NULL OR o.outlet_id = $2) \
-                   AND o.pickup_date BETWEEN CURRENT_DATE AND (CURRENT_DATE + 7) \
+                   AND o.pickup_date BETWEEN $3 AND ($3::date + 7) \
                  GROUP BY r.id",
             )
-            .bind(tenant_id)
-            .bind(outlet_id)
+            .bind(tenant_id).bind(outlet_id).bind(local_today)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
@@ -340,11 +386,12 @@ pub async fn get_inventory_alerts_cached(
                     "SELECT COALESCE(SUM(qty_remaining), 0) FROM inventory_lots \
                      WHERE tenant_id=$1 AND inventory_item_id=$2 AND deleted_at IS NULL \
                        AND qty_remaining > 0 AND ($3::uuid IS NULL OR outlet_id=$3) \
-                       AND (expiry_date IS NULL OR expiry_date >= CURRENT_DATE)",
+                       AND (expiry_date IS NULL OR expiry_date >= $4)",
                 )
                 .bind(tenant_id)
                 .bind(iid)
                 .bind(outlet_id)
+                .bind(local_today)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
@@ -370,21 +417,28 @@ pub async fn get_inventory_alerts_cached(
                 }
             }
 
-            // 6. MARGIN_EROSION
+            // 6. MARGIN_EROSION (cap raised to 200 with explicit tenant JOINs)
             let variants: Vec<VariantCheckRow> = sqlx::query_as(
                 "SELECT pv.id, pv.sku_code, pv.name, r.id, pv.selling_price, pma.public_url \
                  FROM product_variants pv \
-                 JOIN products p ON p.id = pv.product_id \
-                 LEFT JOIN public_media_assets pma ON pma.id = p.image_asset_id \
+                 JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id \
+                 LEFT JOIN public_media_assets pma ON pma.id = p.image_asset_id AND pma.tenant_id = p.tenant_id \
                  JOIN recipes r ON r.output_inventory_item_id = pv.linked_inventory_item_id \
-                    AND r.is_active = true AND r.deleted_at IS NULL \
+                    AND r.tenant_id = pv.tenant_id AND r.is_active = true AND r.deleted_at IS NULL \
                  WHERE pv.tenant_id=$1 AND pv.deleted_at IS NULL AND pv.is_active = true \
-                 LIMIT 50",
+                 LIMIT 200",
             )
             .bind(tenant_id)
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
+            let mut po_shortage_cnt: i64 = 0;
+            let mut margin_eroded_cnt: i64 = 0;
+            for a in &alerts {
+                if a.category == "PO_MATERIAL_SHORTAGE" {
+                    po_shortage_cnt += 1;
+                }
+            }
             for (vid, sku, vname, rid, price, img) in variants {
                 let sim_in = HppSimulateInput {
                     custom_selling_price: Some(price.to_string()),
@@ -392,6 +446,7 @@ pub async fn get_inventory_alerts_cached(
                 };
                 match simulate_recipe_hpp_in_tx(&mut tx, tenant_id, rid, &sim_in).await {
                     Ok(sim) if sim.negative_margin_warning => {
+                        margin_eroded_cnt += 1;
                         alerts.push(InventoryAlertItemDto {
                             category: "MARGIN_EROSION".to_owned(),
                             severity: "CRITICAL".to_owned(),
@@ -420,10 +475,15 @@ pub async fn get_inventory_alerts_cached(
                 }
             }
 
+            let crit_real = exp_crit_cnt + conflict_cnt + margin_eroded_cnt;
+            let warn_real = low_real_cnt + exp_warn_cnt + po_shortage_cnt;
             Ok((
                 InventoryAlertsDto {
                     generated_at: Utc::now(),
                     alerts,
+                    total_real_count: Some(crit_real + warn_real),
+                    critical_real_count: Some(crit_real),
+                    warn_real_count: Some(warn_real),
                 },
                 tx,
             ))

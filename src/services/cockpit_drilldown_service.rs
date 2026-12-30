@@ -76,6 +76,7 @@ pub struct DrilldownFilter {
     pub date_from: NaiveDate,
     pub date_to: NaiveDate,
     pub channel: Option<String>,
+    pub order_type: Option<String>,
     pub payment_method_id: Option<Uuid>,
     pub order_status: Option<String>,
     pub entry_kind: Option<String>,
@@ -123,7 +124,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
                    AND ($5::text IS NULL OR ($5='OWNER_DRAW' AND c.allocation='PRIBADI'::expense_allocation) \
                                          OR ($5='OTHER_OUT' AND c.allocation='BISNIS'::expense_allocation \
                                              AND c.direction='OUT'::cash_direction \
-                                             AND c.entry_kind NOT IN ('OPERATIONAL_EXPENSE'::cash_entry_kind,'SUPPLIER_PAYMENT'::cash_entry_kind,'CAPEX_OUT'::cash_entry_kind)) \
+                                             AND c.entry_kind NOT IN ('OPERATIONAL_EXPENSE'::cash_entry_kind,'SUPPLIER_PAYMENT'::cash_entry_kind,'CAPEX_OUT'::cash_entry_kind,'PAYROLL_EXPENSE'::cash_entry_kind,'EMPLOYEE_CASH_ADVANCE'::cash_entry_kind,'REFUND_OUT'::cash_entry_kind)) \
                                          OR c.entry_kind::text=$5) \
                    AND (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3",
             )
@@ -157,7 +158,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
                    AND ($5::text IS NULL OR ($5='OWNER_DRAW' AND c.allocation='PRIBADI'::expense_allocation) \
                                          OR ($5='OTHER_OUT' AND c.allocation='BISNIS'::expense_allocation \
                                              AND c.direction='OUT'::cash_direction \
-                                             AND c.entry_kind NOT IN ('OPERATIONAL_EXPENSE'::cash_entry_kind,'SUPPLIER_PAYMENT'::cash_entry_kind,'CAPEX_OUT'::cash_entry_kind)) \
+                                             AND c.entry_kind NOT IN ('OPERATIONAL_EXPENSE'::cash_entry_kind,'SUPPLIER_PAYMENT'::cash_entry_kind,'CAPEX_OUT'::cash_entry_kind,'PAYROLL_EXPENSE'::cash_entry_kind,'EMPLOYEE_CASH_ADVANCE'::cash_entry_kind,'REFUND_OUT'::cash_entry_kind)) \
                                          OR c.entry_kind::text=$5) \
                    AND (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3 \
                  ORDER BY c.occurred_at DESC \
@@ -286,7 +287,35 @@ pub async fn fetch_cockpit_drilldown_in_tx(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_ascii_uppercase);
-            let is_po_active_filter = st_filter.is_some();
+            let ot_filter = match f
+                .order_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_uppercase)
+                .as_deref()
+            {
+                Some("PRE_ORDER") => Some("PRE_ORDER".to_owned()),
+                Some("WALK_IN") => Some("WALK_IN".to_owned()),
+                Some(_) => {
+                    return Err(AppError::validation(
+                        "order_type",
+                        "Tipe pesanan tidak valid (gunakan PRE_ORDER atau WALK_IN)",
+                    ));
+                }
+                None => None,
+            };
+            let is_po_active_filter = ot_filter.as_deref() == Some("PRE_ORDER")
+                && matches!(
+                    st_filter.as_deref(),
+                    Some(
+                        "PENDING_PAYMENT"
+                            | "AWAITING_VERIFICATION"
+                            | "CONFIRMED"
+                            | "IN_PRODUCTION"
+                            | "READY"
+                    )
+                );
             let (total,): (i64,) = sqlx::query_as(
                 "SELECT COUNT(*) FROM orders o \
                  JOIN tenants t ON t.id = o.tenant_id \
@@ -295,6 +324,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
                    AND ($5::text IS NULL OR o.channel::text=$5) \
                    AND ($6::text IS NULL OR o.status::text=$6) \
                    AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM order_payments op WHERE op.tenant_id=o.tenant_id AND op.order_id=o.id AND op.payment_method_id=$7)) \
+                   AND ($9::text IS NULL OR o.order_type::text=$9) \
                    AND ($8::bool OR (COALESCE(o.completed_at, o.created_at) AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3)",
             )
             .bind(tenant_id)
@@ -305,6 +335,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
             .bind(st_filter.as_deref())
             .bind(f.payment_method_id)
             .bind(is_po_active_filter)
+            .bind(ot_filter.as_deref())
             .fetch_one(&mut **tx)
             .await
             .map_err(map_db_err)?;
@@ -336,6 +367,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
                    AND ($5::text IS NULL OR o.channel::text=$5) \
                    AND ($6::text IS NULL OR o.status::text=$6) \
                    AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM order_payments op WHERE op.tenant_id=o.tenant_id AND op.order_id=o.id AND op.payment_method_id=$7)) \
+                   AND ($11::text IS NULL OR o.order_type::text=$11) \
                    AND ($8::bool OR (COALESCE(o.completed_at, o.created_at) AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3) \
                  ORDER BY COALESCE(o.completed_at, o.created_at) DESC \
                  LIMIT $9 OFFSET $10",
@@ -350,6 +382,7 @@ pub async fn fetch_cockpit_drilldown_in_tx(
             .bind(is_po_active_filter)
             .bind(limit)
             .bind(offset)
+            .bind(ot_filter.as_deref())
             .fetch_all(&mut **tx)
             .await
             .map_err(map_db_err)?;

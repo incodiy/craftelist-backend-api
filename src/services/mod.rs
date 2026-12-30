@@ -8,6 +8,7 @@ pub mod catalog_service;
 pub mod cockpit_analytics_service;
 pub mod cockpit_analytics_types;
 pub mod cockpit_drilldown_service;
+pub mod cockpit_enterprise_service;
 pub mod cockpit_service;
 pub mod customer_hybrid_service;
 pub mod device_token_service;

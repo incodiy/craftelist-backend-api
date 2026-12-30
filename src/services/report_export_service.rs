@@ -423,6 +423,7 @@ async fn fetch_pnl_rows(tx: &mut Transaction<'_, Postgres>, tenant_id: Uuid, f: 
         ("DIRECT_COGS_ACTUAL", pnl.direct_cogs_actual),
         ("GROSS_PROFIT", pnl.gross_profit),
         ("BUSINESS_OPERATIONAL_EXPENSE", pnl.business_operational_expense),
+        ("PAYROLL_EXPENSE", pnl.payroll_expense),
         ("WASTE_SPOILAGE_EXPENSE", pnl.waste_spoilage_expense),
         ("DP_FORFEIT_OTHER_INCOME", pnl.dp_forfeit_other_income),
         ("NET_BUSINESS_PROFIT", pnl.net_business_profit),
