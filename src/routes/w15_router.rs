@@ -4,7 +4,7 @@ use axum::Router;
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
     opname_routes, payable_routes, po_quota_ops_routes, po_quota_routes, promotion_routes,
-    public_order_routes, shift_routes, tenant_customer_routes, transfer_routes,
+    public_order_routes, rbac_settings_routes, shift_routes, tenant_customer_routes, transfer_routes,
 };
 use crate::services::{catalog_availability_service, order_delivery_service, order_query_service};
 use crate::AppState;
@@ -74,12 +74,42 @@ pub fn build_w15_router() -> Router<AppState> {
             get(promotion_routes::list_promotions).post(promotion_routes::create_promotion),
         )
         .route(
+            "/api/v1/promotions/summary",
+            get(promotion_routes::get_promotion_summary),
+        )
+        .route(
+            "/api/v1/promotions/check-code",
+            get(promotion_routes::check_promo_code),
+        )
+        .route(
+            "/api/v1/promotions/reconcile",
+            post(promotion_routes::reconcile_promotions),
+        )
+        .route(
+            "/api/v1/promotions/preview-margin",
+            post(promotion_routes::preview_promotion_margin),
+        )
+        .route(
             "/api/v1/promotions/{promotion_id}",
-            patch(promotion_routes::update_promotion).delete(promotion_routes::delete_promotion),
+            get(promotion_routes::get_promotion)
+                .patch(promotion_routes::update_promotion)
+                .delete(promotion_routes::delete_promotion),
+        )
+        .route(
+            "/api/v1/promotions/{promotion_id}/redemptions",
+            get(promotion_routes::list_promotion_redemptions),
         )
         .route(
             "/api/v1/public/tenants/{slug}/promotions",
             get(promotion_routes::list_public_promotions),
+        )
+        .route(
+            "/api/v1/settings/rbac",
+            get(rbac_settings_routes::get_rbac_matrix).put(rbac_settings_routes::update_rbac_matrix),
+        )
+        .route(
+            "/api/v1/settings/rbac/me",
+            get(rbac_settings_routes::get_my_rbac_permissions),
         )
         // Task 6c: PRD-F-15 Multi-Channel Notifications & PRD-F-16 Digital Receipt / PO Status
         .route(

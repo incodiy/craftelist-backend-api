@@ -256,21 +256,34 @@ pub async fn create_order(
                 reserve_po_quota_in_tx(&mut tx, t.tenant_id, req.outlet_id, pd, &po_rule, sum.total_quota_weight, None).await?;
             }
 
-            let pricing = redeem_promo_and_price_order_in_tx(
+            let item_qtys: Vec<(Uuid, Decimal)> = req
+                .items
+                .iter()
+                .filter_map(|i| i.qty.trim().parse::<Decimal>().ok().map(|q| (i.product_variant_id, q)))
+                .collect();
+            let redeemed = redeem_promo_and_price_order_in_tx(
                 &mut tx,
-                t.tenant_id,
-                req.outlet_id,
-                req.promo_code.as_deref(),
-                sum.total_item_qty,
-                OrderPricingInput {
-                    subtotal: sum.subtotal,
-                    delivery_fee,
-                    tax_enabled,
-                    tax_rate_pct: tax_pct,
-                    service_charge_pct: svc_pct,
+                crate::services::promotion_service::PromoRedeemCtx {
+                    tenant_id: t.tenant_id,
+                    order_id,
+                    order_outlet_id: req.outlet_id,
+                    customer_id: req.customer_id,
+                    channel: &channel,
+                    promo_code: req.promo_code.as_deref(),
+                    total_item_qty: sum.total_item_qty,
+                    item_qtys: &item_qtys,
+                    cogs_snapshot: sum.total_direct_cogs,
+                    pricing_input: OrderPricingInput {
+                        subtotal: sum.subtotal,
+                        delivery_fee,
+                        tax_enabled,
+                        tax_rate_pct: tax_pct,
+                        service_charge_pct: svc_pct,
+                    },
                 },
             )
             .await?;
+            let pricing = redeemed.pricing;
 
             let v_ids: Vec<Uuid> = req.items.iter().map(|i| i.product_variant_id).collect();
             let max_prep = max_prep_minutes_for_variants_in_tx(&mut tx, t.tenant_id, &v_ids).await?;
@@ -278,13 +291,15 @@ pub async fn create_order(
             let qalloc = allocate_order_queue_in_tx(&mut tx, t.tenant_id, req.outlet_id, eff_pickup_date.unwrap_or(today), &order_type, max_prep, ahead).await?;
             sqlx::query(
                 "UPDATE orders SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
-                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, queue_prefix=$10, queue_no=$11, estimated_ready_at=$12, updated_at=NOW() \
+                 delivery_fee_amount=$7, total_amount=$8, total_direct_cogs_snapshot=$9, queue_prefix=$10, queue_no=$11, \
+                 estimated_ready_at=$12, promotion_id=$13, promo_code_snapshot=$14, updated_at=NOW() \
                  WHERE id=$1 AND tenant_id=$2",
             )
             .bind(order_id).bind(t.tenant_id).bind(pricing.subtotal_amount).bind(pricing.discount_amount)
             .bind(pricing.tax_amount).bind(pricing.service_charge_amount).bind(pricing.delivery_fee_amount)
             .bind(pricing.total_amount).bind(craftelist_core::round_scale4(sum.total_direct_cogs))
             .bind(&qalloc.prefix).bind(qalloc.queue_no).bind(qalloc.estimated_ready_at)
+            .bind(redeemed.promotion_id).bind(&redeemed.promo_code_snapshot)
             .execute(&mut *tx).await.map_err(map_db_err)?;
             let detail = load_order_detail_in_tx(&mut tx, t.tenant_id, order_id).await?;
             Ok((detail, tx))

@@ -60,6 +60,7 @@ pub mod public_storefront_dto;
 pub mod public_storefront_routes;
 pub mod purchase_detail_routes;
 pub mod purchase_routes;
+pub mod rbac_settings_routes;
 pub mod recipe_dto;
 pub mod recipe_routes;
 pub mod report_export_routes;

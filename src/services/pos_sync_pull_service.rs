@@ -223,7 +223,7 @@ pub async fn pull_pos_catalog(
             })
             .collect();
 
-        let promotions = list_public_promotions_in_tx(&mut tx, tenant_id, Some(outlet_id)).await?;
+        let promotions = list_public_promotions_in_tx(&mut tx, tenant_id, Some(outlet_id), "POS").await?;
 
         Ok((
             PosSyncPullData {

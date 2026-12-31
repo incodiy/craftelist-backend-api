@@ -3,6 +3,7 @@ mod entitlements;
 mod f1_f2;
 mod f1_f2_helpers;
 mod f3;
+mod f3_extra_products;
 mod f4;
 mod f5;
 mod f5_queue_couriers;
@@ -55,6 +56,7 @@ async fn run() -> craftelist_api::error::AppResult<()> {
         let demo_pw = cfg.demo_password.as_deref().unwrap_or("");
         let tctx = f1_f2::run_f1_f2(&pool, superadmin_id, demo_pw).await?;
         let f3_ctx = f3::run_f3(&pool, &tctx).await?;
+        f3_extra_products::run_f3_extra_products(&pool, &tctx).await?;
         f4::run_f4(&pool, &tctx, &f3_ctx).await?;
         f5::run_f5(&pool, &tctx).await?;
         f6::run_f6(&pool, &tctx, demo_pw).await?;

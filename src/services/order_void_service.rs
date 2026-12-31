@@ -11,6 +11,7 @@ use crate::routes::order_dto::{OrderDto, VoidOrRefundOrderRequest};
 use crate::services::order_service::{
     load_order_detail_in_tx, parse_order_status, release_po_quota_in_tx, tenant_local_now_in_tx,
 };
+use crate::services::promotion_ops_service::release_promo_quota_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 
 type VoidLockRow = (
@@ -166,10 +167,13 @@ pub async fn process_void_or_refund_in_tx(
         }
     }
 
-    // Restore stock ONLY on INPUT_ERROR_UNHANDLED while shift is OPEN (never DAMAGED_FOOD_RETURN per SP-09)
+    // Restore stock & promo quota ONLY on INPUT_ERROR_UNHANDLED VOID (never on REFUND per policy / SP-09)
     if reason_kind == "INPUT_ERROR_UNHANDLED" && is_shift_open {
         restore_order_stock_in_tx(tx, tenant_id, outlet_id, order_id, idem_key, Some(actor_user_id))
             .await?;
+    }
+    if action == "VOID" && reason_kind == "INPUT_ERROR_UNHANDLED" {
+        release_promo_quota_in_tx(tx, tenant_id, order_id, "ORDER_VOIDED").await?;
     }
 
     if order_type == "PRE_ORDER" {

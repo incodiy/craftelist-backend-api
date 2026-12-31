@@ -57,23 +57,41 @@ async fn ensure_capex_seed(
     Ok(())
 }
 
+struct PromoSeedSpec<'a> {
+    code: &'a str,
+    promo_type: &'a str,
+    discount_value: &'a str,
+    min_order_amount: &'a str,
+    quota_total: i32,
+    title: &'a str,
+    description: &'a str,
+    max_discount_amount: Option<&'a str>,
+    max_uses_per_customer: Option<i32>,
+}
+
 async fn ensure_promo_seed(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    code: &str,
-    promo_type: &str,
-    discount_value: &str,
-    min_order_amount: &str,
-    quota_total: i32,
+    s: PromoSeedSpec<'_>,
 ) -> AppResult<Uuid> {
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM promotions WHERE tenant_id=$1 AND UPPER(code)=$2 AND deleted_at IS NULL LIMIT 1",
     )
     .bind(tenant_id)
-    .bind(code)
+    .bind(s.code)
     .fetch_optional(&mut **tx)
     .await?;
+    let max_d = s.max_discount_amount.map(|v| round_scale4(dec(v)));
     if let Some((pid,)) = existing {
+        sqlx::query(
+            "UPDATE promotions \
+             SET title=COALESCE(title,$3), description=COALESCE(description,$4), \
+                 max_discount_amount=COALESCE(max_discount_amount,$5), \
+                 max_uses_per_customer=COALESCE(max_uses_per_customer,$6), updated_at=NOW() \
+             WHERE id=$1 AND tenant_id=$2",
+        )
+        .bind(pid).bind(tenant_id).bind(s.title).bind(s.description).bind(max_d).bind(s.max_uses_per_customer)
+        .execute(&mut **tx).await?;
         return Ok(pid);
     }
     let pid = Uuid::now_v7();
@@ -81,22 +99,73 @@ async fn ensure_promo_seed(
     let valid_until = Utc::now() + Duration::days(60);
     sqlx::query(
         "INSERT INTO promotions \
-            (id, tenant_id, code, promo_type, discount_value, min_order_amount, \
+            (id, tenant_id, title, description, code, promo_type, discount_value, min_order_amount, \
+             max_discount_amount, max_uses_per_customer, channel_scope, bundle_min_qty, \
              quota_total, quota_used, valid_from, valid_until, is_active) \
-         VALUES ($1,$2,$3,$4::promo_type,$5,$6,$7,0,$8,$9,TRUE)",
+         VALUES ($1,$2,$3,$4,$5,$6::promo_type,$7,$8,$9,$10,'ALL',2,$11,0,$12,$13,TRUE)",
     )
-    .bind(pid)
-    .bind(tenant_id)
-    .bind(code)
-    .bind(promo_type)
-    .bind(round_scale4(dec(discount_value)))
-    .bind(round_scale4(dec(min_order_amount)))
-    .bind(quota_total)
-    .bind(valid_from)
-    .bind(valid_until)
-    .execute(&mut **tx)
-    .await?;
+    .bind(pid).bind(tenant_id).bind(s.title).bind(s.description).bind(s.code).bind(s.promo_type)
+    .bind(round_scale4(dec(s.discount_value))).bind(round_scale4(dec(s.min_order_amount)))
+    .bind(max_d).bind(s.max_uses_per_customer).bind(s.quota_total).bind(valid_from).bind(valid_until)
+    .execute(&mut **tx).await?;
     Ok(pid)
+}
+
+async fn ensure_bundle_sku_seed(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    promo_id: Uuid,
+    sku_codes: &[(&str, &str)],
+) -> AppResult<()> {
+    for (sku, qty) in sku_codes {
+        let vid: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM product_variants WHERE tenant_id=$1 AND sku_code=$2 AND deleted_at IS NULL LIMIT 1",
+        )
+        .bind(tenant_id).bind(*sku).fetch_optional(&mut **tx).await?;
+        if let Some((v,)) = vid {
+            sqlx::query(
+                "INSERT INTO promotion_bundle_items (id, tenant_id, promotion_id, product_variant_id, required_qty) \
+                 VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id, promotion_id, product_variant_id) DO NOTHING",
+            )
+            .bind(Uuid::now_v7()).bind(tenant_id).bind(promo_id).bind(v).bind(round_scale4(dec(qty)))
+            .execute(&mut **tx).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn backfill_promo_order_redemption(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    hemat10_id: Uuid,
+) -> AppResult<()> {
+    let ord: Option<(Uuid, Uuid, Option<Uuid>, Decimal, Decimal, Decimal)> = sqlx::query_as(
+        "SELECT id, outlet_id, customer_id, subtotal_amount, discount_amount, total_direct_cogs_snapshot \
+         FROM orders WHERE tenant_id=$1 AND order_no='SEED-POS-PROMO-001' LIMIT 1",
+    )
+    .bind(tenant_id).fetch_optional(&mut **tx).await?;
+    if let Some((oid, out_id, cid, sub, disc, cogs)) = ord {
+        sqlx::query(
+            "UPDATE orders SET promotion_id=$3, promo_code_snapshot='HEMAT10' WHERE id=$1 AND tenant_id=$2 AND promotion_id IS NULL",
+        )
+        .bind(oid).bind(tenant_id).bind(hemat10_id).execute(&mut **tx).await?;
+        sqlx::query(
+            "INSERT INTO promotion_redemptions \
+                (id, tenant_id, promotion_id, order_id, customer_id, outlet_id, channel, \
+                 discount_amount, subtotal_snapshot, cogs_snapshot, status) \
+             VALUES ($1,$2,$3,$4,$5,$6,'WEB_POS',$7,$8,$9,'APPLIED') \
+             ON CONFLICT (tenant_id, order_id) DO NOTHING",
+        )
+        .bind(Uuid::now_v7()).bind(tenant_id).bind(hemat10_id).bind(oid).bind(cid)
+        .bind(out_id).bind(disc).bind(sub).bind(cogs).execute(&mut **tx).await?;
+    }
+    sqlx::query(
+        "UPDATE promotions p SET quota_used = COALESCE((SELECT COUNT(*)::int FROM promotion_redemptions r \
+           WHERE r.tenant_id=p.tenant_id AND r.promotion_id=p.id AND r.status='APPLIED'), 0), updated_at=NOW() \
+         WHERE p.tenant_id=$1 AND p.deleted_at IS NULL",
+    )
+    .bind(tenant_id).execute(&mut **tx).await?;
+    Ok(())
 }
 
 async fn ensure_today_promo_order(
@@ -254,36 +323,38 @@ pub async fn run_w15_6b(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()
         .await?;
 
         let hemat10_id = ensure_promo_seed(
-            &mut tx, oven_tid, "HEMAT10", "PERCENT", "10", "50000", 100,
-        )
-        .await?;
+            &mut tx, oven_tid,
+            PromoSeedSpec {
+                code: "HEMAT10", promo_type: "PERCENT", discount_value: "10", min_order_amount: "50000", quota_total: 100,
+                title: "Diskon Spesial 10%", description: "Berlaku untuk seluruh menu dengan maks. potongan Rp 25.000.",
+                max_discount_amount: Some("25000"), max_uses_per_customer: Some(3),
+            },
+        ).await?;
         ensure_promo_seed(
-            &mut tx,
-            oven_tid,
-            "POTONG15K",
-            "FIXED_AMOUNT",
-            "15000",
-            "100000",
-            50,
-        )
-        .await?;
-        ensure_promo_seed(
-            &mut tx,
-            oven_tid,
-            "HAMPERSDUO",
-            "BUNDLE",
-            "12000",
-            "80000",
-            30,
-        )
-        .await?;
+            &mut tx, oven_tid,
+            PromoSeedSpec {
+                code: "POTONG15K", promo_type: "FIXED_AMOUNT", discount_value: "15000", min_order_amount: "100000", quota_total: 50,
+                title: "Voucher Belanja Rp 15.000", description: "Potongan langsung untuk transaksi minimal Rp 100.000.",
+                max_discount_amount: None, max_uses_per_customer: Some(2),
+            },
+        ).await?;
+        let hampers_id = ensure_promo_seed(
+            &mut tx, oven_tid,
+            PromoSeedSpec {
+                code: "HAMPERSDUO", promo_type: "BUNDLE", discount_value: "12000", min_order_amount: "80000", quota_total: 30,
+                title: "Bundling Duo Favorit", description: "Beli Brownies Citra + Roti Sobek Keju hemat Rp 12.000.",
+                max_discount_amount: None, max_uses_per_customer: Some(2),
+            },
+        ).await?;
+        ensure_bundle_sku_seed(&mut tx, oven_tid, hampers_id, &[("BCG-REG", "1"), ("RSK-06", "1")]).await?;
 
         ensure_today_promo_order(&mut tx, &tctx_clone, hemat10_id).await?;
+        backfill_promo_order_redemption(&mut tx, oven_tid, hemat10_id).await?;
         Ok(((), tx))
     })
     .await?;
 
-    // 2. Roti Nusantara (Tenant 2): enable PB1 10% + Service Charge 5% demo (PRD-F-19)
+    // 2. Roti Nusantara (Tenant 2): enable PB1 10% + Service Charge 5% + demo promos
     let roti_row: Option<(Uuid, Uuid)> = with_auth_tx(pool, |mut tx| async move {
         let r = sqlx::query_as(
             "SELECT id, owner_user_id FROM tenants WHERE slug='roti-nusantara' AND deleted_at IS NULL LIMIT 1",
@@ -303,6 +374,22 @@ pub async fn run_w15_6b(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()
             .bind(roti_tid)
             .execute(&mut *tx)
             .await?;
+            ensure_promo_seed(
+                &mut tx, roti_tid,
+                PromoSeedSpec {
+                    code: "ROTI10", promo_type: "PERCENT", discount_value: "10", min_order_amount: "40000", quota_total: 100,
+                    title: "Diskon Gandum 10%", description: "Hemat 10% maks. Rp 20.000 untuk roti segar pilihan.",
+                    max_discount_amount: Some("20000"), max_uses_per_customer: Some(3),
+                },
+            ).await?;
+            ensure_promo_seed(
+                &mut tx, roti_tid,
+                PromoSeedSpec {
+                    code: "SARAPAN5K", promo_type: "FIXED_AMOUNT", discount_value: "5000", min_order_amount: "25000", quota_total: 60,
+                    title: "Hemat Sarapan Pagi", description: "Potongan Rp 5.000 untuk minimal belanja Rp 25.000.",
+                    max_discount_amount: None, max_uses_per_customer: Some(2),
+                },
+            ).await?;
             Ok(((), tx))
         })
         .await?;

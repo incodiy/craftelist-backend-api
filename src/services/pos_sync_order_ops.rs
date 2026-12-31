@@ -151,21 +151,33 @@ pub async fn handle_order_sale(
         Err(other) => return Err(other),
     };
 
-    let pricing = redeem_promo_and_price_order_in_tx(
+    let item_qtys: Vec<(Uuid, Decimal)> = item_inputs
+        .iter()
+        .filter_map(|i| i.qty.trim().parse::<Decimal>().ok().map(|q| (i.product_variant_id, q)))
+        .collect();
+    let redeemed = redeem_promo_and_price_order_in_tx(
         tx,
-        tenant_id,
-        outlet_id,
-        p.promo_code.as_deref(),
-        total_item_qty,
-        OrderPricingInput {
-            subtotal,
-            delivery_fee: Decimal::ZERO,
-            tax_enabled,
-            tax_rate_pct: tax_pct,
-            service_charge_pct: svc_pct,
+        crate::services::promotion_service::PromoRedeemCtx {
+            tenant_id,
+            order_id,
+            order_outlet_id: outlet_id,
+            customer_id: None,
+            channel: "POS",
+            promo_code: p.promo_code.as_deref(),
+            total_item_qty,
+            item_qtys: &item_qtys,
+            cogs_snapshot: direct_cogs,
+            pricing_input: OrderPricingInput {
+                subtotal,
+                delivery_fee: Decimal::ZERO,
+                tax_enabled,
+                tax_rate_pct: tax_pct,
+                service_charge_pct: svc_pct,
+            },
         },
     )
     .await?;
+    let pricing = redeemed.pricing;
 
     let mut paid_total = Decimal::ZERO;
     for (idx, pay) in p.payments.iter().enumerate() {
@@ -207,7 +219,8 @@ pub async fn handle_order_sale(
         "UPDATE orders \
          SET subtotal_amount=$3, discount_amount=$4, tax_amount=$5, service_charge_amount=$6, \
              total_amount=$7, paid_amount=$8, total_direct_cogs_snapshot=$9, \
-             offline_stock_conflict=$10, status=$11::order_status, completed_at=$12, updated_at=NOW() \
+             offline_stock_conflict=$10, status=$11::order_status, completed_at=$12, \
+             promotion_id=$13, promo_code_snapshot=$14, updated_at=NOW() \
          WHERE id=$1 AND tenant_id=$2",
     )
     .bind(order_id)
@@ -222,6 +235,8 @@ pub async fn handle_order_sale(
     .bind(conflict_detail.is_some())
     .bind(status)
     .bind(completed_at)
+    .bind(redeemed.promotion_id)
+    .bind(&redeemed.promo_code_snapshot)
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;

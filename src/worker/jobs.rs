@@ -8,6 +8,7 @@ use crate::db::rls_tx::with_worker_tx;
 use crate::error::{AppError, AppResult};
 use crate::services::order_service::release_po_quota_in_tx;
 use crate::services::order_void_service::restore_order_stock_in_tx;
+use crate::services::promotion_ops_service::release_promo_quota_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 use crate::storage::s3::S3Signer;
 
@@ -39,6 +40,7 @@ pub async fn sweep_expired_reservations(pool: &PgPool) -> AppResult<u64> {
                 restore_order_stock_in_tx(&mut tx, tenant_id, outlet_id, order_id, &idem_expire, None)
                     .await?;
             }
+            release_promo_quota_in_tx(&mut tx, tenant_id, order_id, "ORDER_TTL_EXPIRED").await?;
 
             sqlx::query(
                 "UPDATE orders \

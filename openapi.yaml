@@ -3521,6 +3521,10 @@ paths:
         - $ref: '#/components/parameters/PerPageParam'
         - { name: is_active, in: query, schema: { type: boolean } }
         - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [ACTIVE, SCHEDULED, EXPIRED, EXHAUSTED, INACTIVE] } }
+        - { name: channel, in: query, schema: { type: string, enum: [ALL, POS, STOREFRONT] } }
+        - { name: eligible_now, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionListEnvelope' } } } }
     post:
@@ -3530,10 +3534,51 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionEnvelope' } } } }
+  /promotions/summary:
+    get:
+      tags: [Finance & Analytics]
+      summary: Ringkasan KPI & grafik pemakaian promo server-authoritative
+      operationId: getPromotionSummary
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionSummaryEnvelope' } } } }
+  /promotions/check-code:
+    get:
+      tags: [Finance & Analytics]
+      summary: Cek ketersediaan dan format unik kode promo
+      operationId: checkPromoCode
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: exclude_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromoCodeCheckEnvelope' } } } }
+  /promotions/reconcile:
+    post:
+      tags: [Finance & Analytics]
+      summary: Rekonsiliasi counter quota_used promo terhadap ledger promotion_redemptions
+      operationId: reconcilePromotions
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReconcilePromotionsEnvelope' } } } }
+  /promotions/preview-margin:
+    post:
+      tags: [Finance & Analytics]
+      summary: Simulasi dampak diskon terhadap HPP/margin SKU (SP-06, khusus pengelola promo)
+      operationId: previewPromotionMargin
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MarginPreviewRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MarginPreviewEnvelope' } } } }
   /promotions/{promotion_id}:
+    get:
+      tags: [Finance & Analytics]
+      summary: Detail satu promo/voucher beserta komposisi paket bundle
+      operationId: getPromotion
+      parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionEnvelope' } } } }
     patch:
       tags: [Finance & Analytics]
-      summary: Memperbarui status, kuota, atau masa berlaku promo
+      summary: Memperbarui metadata, cakupan, kuota, batas, atau masa berlaku promo
       operationId: updatePromotion
       parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePromotionRequest' } } } }
@@ -3546,6 +3591,35 @@ paths:
       parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { $ref: '#/components/responses/AckOk' }
+  /promotions/{promotion_id}/redemptions:
+    get:
+      tags: [Finance & Analytics]
+      summary: Riwayat pesanan pengguna kode promo
+      operationId: listPromotionRedemptions
+      parameters: [{ name: promotion_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PromotionRedemptionListEnvelope' } } } }
+  /settings/rbac:
+    get:
+      tags: [Tenant & Settings]
+      summary: Matriks hak akses RBAC tenant (khusus OWNER)
+      operationId: getRbacMatrix
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RbacMatrixEnvelope' } } } }
+    put:
+      tags: [Tenant & Settings]
+      summary: Perbarui override izin RBAC per peran (khusus OWNER)
+      operationId: updateRbacMatrix
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateRbacPoliciesRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RbacMatrixEnvelope' } } } }
+  /settings/rbac/me:
+    get:
+      tags: [Tenant & Settings]
+      summary: Hak akses efektif akun aktif saat ini
+      operationId: getMyRbacPermissions
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MyPromoPermissionsEnvelope' } } } }
 
   /public/tenants/{slug}/promotions:
     get:
@@ -6360,13 +6434,244 @@ components:
     CapexDto: { allOf: [{ $ref: '#/components/schemas/CapexRequest' }, { type: object, required: [id, accumulated_net_profit, remaining_to_payback, payback_progress_pct, is_paid_back], properties: { id: { type: string, format: uuid }, accumulated_net_profit: { $ref: '#/components/schemas/DecimalString' }, remaining_to_payback: { $ref: '#/components/schemas/DecimalString' }, payback_progress_pct: { $ref: '#/components/schemas/DecimalString' }, estimated_months_to_payback: { $ref: '#/components/schemas/DecimalString', nullable: true }, is_paid_back: { type: boolean } } }] }
     CapexEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CapexDto' } } }
     CapexListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CapexDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    PromotionRequest: { type: object, required: [code, promo_type, discount_value, valid_from, valid_until], properties: { outlet_id: { type: string, format: uuid, nullable: true }, code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, quota_total: { type: integer }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time }, is_active: { type: boolean } } }
-    UpdatePromotionRequest: { type: object, properties: { outlet_id: { type: string, format: uuid, nullable: true }, apply_all_outlets: { type: boolean }, is_active: { type: boolean }, quota_total: { type: integer }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, valid_from: { type: string, format: date-time }, valid_until: { type: string, format: date-time } } }
-    PromotionDto: { allOf: [{ $ref: '#/components/schemas/PromotionRequest' }, { type: object, required: [id, quota_used, is_active], properties: { id: { type: string, format: uuid }, outlet_name: { type: string, nullable: true }, quota_used: { type: integer }, is_active: { type: boolean } } }] }
+    BundleItemInput:
+      type: object
+      required: [product_variant_id, required_qty]
+      properties:
+        product_variant_id: { type: string, format: uuid }
+        required_qty: { $ref: '#/components/schemas/DecimalString' }
+    BundleItemDto:
+      type: object
+      required: [product_variant_id, sku_code, product_name, variant_name, required_qty]
+      properties:
+        product_variant_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        product_name: { type: string }
+        variant_name: { type: string }
+        required_qty: { $ref: '#/components/schemas/DecimalString' }
+    PromotionRequest:
+      type: object
+      required: [code, promo_type, discount_value, valid_from, valid_until]
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        title: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        code: { type: string }
+        promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }
+        discount_value: { $ref: '#/components/schemas/DecimalString' }
+        min_order_amount: { $ref: '#/components/schemas/DecimalString' }
+        max_discount_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        max_uses_per_customer: { type: integer, nullable: true }
+        channel_scope: { type: string, enum: [ALL, POS, STOREFRONT] }
+        bundle_min_qty: { type: integer }
+        bundle_items: { type: array, items: { $ref: '#/components/schemas/BundleItemInput' } }
+        quota_total: { type: integer, nullable: true }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        is_active: { type: boolean }
+    UpdatePromotionRequest:
+      type: object
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        apply_all_outlets: { type: boolean }
+        title: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        is_active: { type: boolean }
+        quota_total: { type: integer, nullable: true }
+        clear_quota_total: { type: boolean }
+        discount_value: { $ref: '#/components/schemas/DecimalString' }
+        min_order_amount: { $ref: '#/components/schemas/DecimalString' }
+        max_discount_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        clear_max_discount: { type: boolean }
+        max_uses_per_customer: { type: integer, nullable: true }
+        clear_max_uses_per_customer: { type: boolean }
+        channel_scope: { type: string, enum: [ALL, POS, STOREFRONT] }
+        bundle_min_qty: { type: integer }
+        bundle_items: { type: array, items: { $ref: '#/components/schemas/BundleItemInput' } }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+    PromotionDto:
+      type: object
+      required: [id, code, promo_type, discount_value, min_order_amount, channel_scope, bundle_min_qty, bundle_items, quota_used, valid_from, valid_until, is_active, effective_status]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        outlet_name: { type: string, nullable: true }
+        title: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        code: { type: string }
+        promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }
+        discount_value: { $ref: '#/components/schemas/DecimalString' }
+        min_order_amount: { $ref: '#/components/schemas/DecimalString' }
+        max_discount_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        max_uses_per_customer: { type: integer, nullable: true }
+        channel_scope: { type: string, enum: [ALL, POS, STOREFRONT] }
+        bundle_min_qty: { type: integer }
+        bundle_items: { type: array, items: { $ref: '#/components/schemas/BundleItemDto' } }
+        quota_total: { type: integer, nullable: true }
+        quota_used: { type: integer }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        is_active: { type: boolean }
+        effective_status: { type: string, enum: [ACTIVE, SCHEDULED, EXPIRED, EXHAUSTED, INACTIVE] }
     PromotionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PromotionDto' } } }
     PromotionListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PromotionDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    PublicPromotionDto: { type: object, required: [code, promo_type, discount_value, min_order_amount, valid_until], properties: { outlet_id: { type: string, format: uuid, nullable: true }, code: { type: string }, promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }, discount_value: { $ref: '#/components/schemas/DecimalString' }, min_order_amount: { $ref: '#/components/schemas/DecimalString' }, remaining_quota: { type: integer, nullable: true }, valid_until: { type: string, format: date-time } } }
+    PublicPromotionDto:
+      type: object
+      required: [code, promo_type, discount_value, min_order_amount, channel_scope, bundle_min_qty, bundle_items, valid_until]
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        title: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        code: { type: string }
+        promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }
+        discount_value: { $ref: '#/components/schemas/DecimalString' }
+        min_order_amount: { $ref: '#/components/schemas/DecimalString' }
+        max_discount_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        channel_scope: { type: string, enum: [ALL, POS, STOREFRONT] }
+        bundle_min_qty: { type: integer }
+        bundle_items: { type: array, items: { $ref: '#/components/schemas/BundleItemDto' } }
+        remaining_quota: { type: integer, nullable: true }
+        valid_until: { type: string, format: date-time }
     PublicPromotionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } } } }
+    PromoUsageChartPointDto:
+      type: object
+      required: [id, code, promo_type, quota_used, total_discount_given]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        title: { type: string, nullable: true }
+        promo_type: { type: string }
+        quota_used: { type: integer }
+        quota_total: { type: integer, nullable: true }
+        total_discount_given: { $ref: '#/components/schemas/DecimalString' }
+    PromotionSummaryDto:
+      type: object
+      required: [total_promos, active_now_count, scheduled_count, expired_count, exhausted_count, inactive_count, total_used, total_discount_given, drift_count, total_drift_slots, top_usage]
+      properties:
+        total_promos: { type: integer }
+        active_now_count: { type: integer }
+        scheduled_count: { type: integer }
+        expired_count: { type: integer }
+        exhausted_count: { type: integer }
+        inactive_count: { type: integer }
+        total_used: { type: integer }
+        total_discount_given: { $ref: '#/components/schemas/DecimalString' }
+        drift_count: { type: integer }
+        total_drift_slots: { type: integer }
+        top_usage: { type: array, items: { $ref: '#/components/schemas/PromoUsageChartPointDto' } }
+    PromotionSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PromotionSummaryDto' } } }
+    PromoCodeCheckDto:
+      type: object
+      required: [code, valid_format, available]
+      properties:
+        code: { type: string }
+        valid_format: { type: boolean }
+        available: { type: boolean }
+        reason: { type: string, nullable: true }
+    PromoCodeCheckEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PromoCodeCheckDto' } } }
+    ReconcilePromotionsDto:
+      type: object
+      required: [reconciled_count, total_delta]
+      properties:
+        reconciled_count: { type: integer }
+        total_delta: { type: integer }
+    ReconcilePromotionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ReconcilePromotionsDto' } } }
+    PromotionRedemptionDto:
+      type: object
+      required: [id, order_id, order_no, order_status, outlet_name, channel, discount_amount, subtotal_snapshot, status, redeemed_at]
+      properties:
+        id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        order_status: { type: string }
+        outlet_name: { type: string }
+        customer_name: { type: string, nullable: true }
+        channel: { type: string }
+        discount_amount: { $ref: '#/components/schemas/DecimalString' }
+        subtotal_snapshot: { $ref: '#/components/schemas/DecimalString' }
+        status: { type: string }
+        released_reason: { type: string, nullable: true }
+        redeemed_at: { type: string, format: date-time }
+        released_at: { type: string, format: date-time, nullable: true }
+    PromotionRedemptionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PromotionRedemptionDto' } } } }
+    MarginPreviewRequest:
+      type: object
+      required: [promo_type, discount_value]
+      properties:
+        promo_type: { type: string, enum: [PERCENT, FIXED_AMOUNT, BUNDLE] }
+        discount_value: { $ref: '#/components/schemas/DecimalString' }
+        min_order_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        max_discount_amount: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        bundle_min_qty: { type: integer, nullable: true }
+        sample_qty: { type: integer, nullable: true }
+        product_variant_ids: { type: array, items: { type: string, format: uuid }, nullable: true }
+    MarginPreviewSkuDto:
+      type: object
+      required: [product_variant_id, sku_code, product_name, variant_name, selling_price, unit_cogs, subtotal_sample, discount_sample, net_revenue_unit, margin_before_unit, margin_after_unit, margin_after_pct, meets_min_order, is_margin_eroded]
+      properties:
+        product_variant_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        product_name: { type: string }
+        variant_name: { type: string }
+        selling_price: { $ref: '#/components/schemas/DecimalString' }
+        unit_cogs: { $ref: '#/components/schemas/DecimalString' }
+        subtotal_sample: { $ref: '#/components/schemas/DecimalString' }
+        discount_sample: { $ref: '#/components/schemas/DecimalString' }
+        net_revenue_unit: { $ref: '#/components/schemas/DecimalString' }
+        margin_before_unit: { $ref: '#/components/schemas/DecimalString' }
+        margin_after_unit: { $ref: '#/components/schemas/DecimalString' }
+        margin_after_pct: { $ref: '#/components/schemas/DecimalString' }
+        meets_min_order: { type: boolean }
+        is_margin_eroded: { type: boolean }
+    MarginPreviewEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/MarginPreviewSkuDto' } } } }
+    RbacRoleStateDto:
+      type: object
+      required: [role, is_allowed, is_locked, is_override]
+      properties:
+        role: { type: string }
+        is_allowed: { type: boolean }
+        is_locked: { type: boolean }
+        is_override: { type: boolean }
+        updated_at: { type: string, format: date-time, nullable: true }
+    RbacPermissionMetaDto:
+      type: object
+      required: [permission_key, label, description, role_states]
+      properties:
+        permission_key: { type: string }
+        label: { type: string }
+        description: { type: string }
+        role_states: { type: array, items: { $ref: '#/components/schemas/RbacRoleStateDto' } }
+    RbacMatrixDto:
+      type: object
+      required: [permissions]
+      properties:
+        permissions: { type: array, items: { $ref: '#/components/schemas/RbacPermissionMetaDto' } }
+    RbacMatrixEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RbacMatrixDto' } } }
+    UpdateRbacPoliciesRequest:
+      type: object
+      required: [updates]
+      properties:
+        updates:
+          type: array
+          items:
+            type: object
+            required: [permission_key, role, is_allowed]
+            properties:
+              permission_key: { type: string }
+              role: { type: string }
+              is_allowed: { type: boolean }
+    MyPromoPermissionsDto:
+      type: object
+      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, assigned_outlet_ids]
+      properties:
+        role: { type: string }
+        can_view: { type: boolean }
+        can_manage_outlet: { type: boolean }
+        can_manage_global: { type: boolean }
+        can_view_margin: { type: boolean }
+        assigned_outlet_ids: { type: array, items: { type: string, format: uuid } }
+    MyPromoPermissionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MyPromoPermissionsDto' } } }
 
     PublicModifierDto:
       type: object
