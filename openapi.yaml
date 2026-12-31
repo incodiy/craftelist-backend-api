@@ -5710,17 +5710,22 @@ components:
         allocated_qty: { $ref: '#/components/schemas/DecimalString' }
     OrderSummaryDto:
       type: object
-      required: [total, po_count, walk_in_count, awaiting_count, confirmed_count, in_prod_count, ready_count, completed_count, terminal_count, outstanding_count, gross_total, paid_total, outstanding_total]
+      required: [total, po_count, walk_in_count, awaiting_count, pending_payment_count, awaiting_verification_count, confirmed_count, in_prod_count, ready_count, completed_count, terminal_count, voided_count, refunded_count, expired_count, outstanding_count, gross_total, paid_total, outstanding_total]
       properties:
         total: { type: integer }
         po_count: { type: integer }
         walk_in_count: { type: integer }
         awaiting_count: { type: integer }
+        pending_payment_count: { type: integer }
+        awaiting_verification_count: { type: integer }
         confirmed_count: { type: integer }
         in_prod_count: { type: integer }
         ready_count: { type: integer }
         completed_count: { type: integer }
         terminal_count: { type: integer }
+        voided_count: { type: integer }
+        refunded_count: { type: integer }
+        expired_count: { type: integer }
         outstanding_count: { type: integer }
         gross_total: { $ref: '#/components/schemas/DecimalString' }
         paid_total: { $ref: '#/components/schemas/DecimalString' }

@@ -24,6 +24,21 @@ fn norm_upper(raw: Option<&str>) -> Option<String> {
         .map(str::to_ascii_uppercase)
 }
 
+/// Parses either a single status (`READY`) or comma-separated group (`CONFIRMED,IN_PRODUCTION`).
+fn norm_status_list(raw: Option<&str>) -> Option<Vec<String>> {
+    let list: Vec<String> = raw?
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect();
+    if list.is_empty() {
+        None
+    } else {
+        Some(list)
+    }
+}
+
 fn norm_like(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -39,7 +54,7 @@ pub async fn list_orders_filtered_in_tx(
         page: q.page,
         per_page: q.per_page,
     });
-    let status = norm_upper(q.status.as_deref());
+    let statuses = norm_status_list(q.status.as_deref());
     let order_type = norm_upper(q.order_type.as_deref());
     let fulfillment = norm_upper(q.fulfillment_type.as_deref());
     let like_q = norm_like(q.q.as_deref());
@@ -51,7 +66,7 @@ pub async fn list_orders_filtered_in_tx(
          LEFT JOIN tenant_customers tc ON tc.id = o.customer_id AND tc.tenant_id = o.tenant_id \
          WHERE o.tenant_id=$1 \
            AND ($2::uuid IS NULL OR o.outlet_id=$2) \
-           AND ($3::text IS NULL OR o.status::text=$3) \
+           AND ($3::text[] IS NULL OR o.status::text = ANY($3::text[])) \
            AND ($4::text IS NULL OR o.order_type::text=$4) \
            AND ($5::text IS NULL OR o.fulfillment_type::text=$5) \
            AND ($6::date IS NULL OR o.pickup_date=$6) \
@@ -66,7 +81,7 @@ pub async fn list_orders_filtered_in_tx(
     )
     .bind(tenant_id)
     .bind(q.outlet_id)
-    .bind(&status)
+    .bind(&statuses)
     .bind(&order_type)
     .bind(&fulfillment)
     .bind(q.pickup_date)
@@ -97,7 +112,7 @@ pub async fn list_orders_filtered_in_tx(
          LEFT JOIN couriers c ON c.id = o.courier_id AND c.tenant_id = o.tenant_id \
          WHERE o.tenant_id=$1 \
            AND ($2::uuid IS NULL OR o.outlet_id=$2) \
-           AND ($3::text IS NULL OR o.status::text=$3) \
+           AND ($3::text[] IS NULL OR o.status::text = ANY($3::text[])) \
            AND ($4::text IS NULL OR o.order_type::text=$4) \
            AND ($5::text IS NULL OR o.fulfillment_type::text=$5) \
            AND ($6::date IS NULL OR o.pickup_date=$6) \
@@ -113,7 +128,7 @@ pub async fn list_orders_filtered_in_tx(
     )
     .bind(tenant_id)
     .bind(q.outlet_id)
-    .bind(&status)
+    .bind(&statuses)
     .bind(&order_type)
     .bind(&fulfillment)
     .bind(q.pickup_date)
@@ -173,10 +188,28 @@ pub async fn get_orders_summary(
     let fulfillment = norm_upper(q.fulfillment_type.as_deref());
     let like_q = norm_like(q.q.as_deref());
 
-    type SumRow = (
-        i64, i64, i64, i64, i64, i64, i64, i64, i64, i64,
-        Decimal, Decimal, Decimal, Decimal,
-    );
+    #[derive(sqlx::FromRow)]
+    struct SumRow {
+        total: i64,
+        po_count: i64,
+        walk_in_count: i64,
+        awaiting_count: i64,
+        pending_payment_count: i64,
+        awaiting_verification_count: i64,
+        confirmed_count: i64,
+        in_prod_count: i64,
+        ready_count: i64,
+        completed_count: i64,
+        terminal_count: i64,
+        voided_count: i64,
+        refunded_count: i64,
+        expired_count: i64,
+        outstanding_count: i64,
+        gross_total: Decimal,
+        paid_total: Decimal,
+        outstanding_total: Decimal,
+        total_cogs: Decimal,
+    }
 
     let dto = with_tenant_tx(&st.pg, t.tenant_id, t.user.user_id, move |mut tx| async move {
         let r: SumRow = sqlx::query_as(
@@ -185,11 +218,16 @@ pub async fn get_orders_summary(
                COUNT(*) FILTER (WHERE o.order_type='PRE_ORDER')::bigint AS po_count, \
                COUNT(*) FILTER (WHERE o.order_type='WALK_IN')::bigint AS walk_in_count, \
                COUNT(*) FILTER (WHERE o.status IN ('PENDING_PAYMENT','AWAITING_VERIFICATION'))::bigint AS awaiting_count, \
+               COUNT(*) FILTER (WHERE o.status='PENDING_PAYMENT')::bigint AS pending_payment_count, \
+               COUNT(*) FILTER (WHERE o.status='AWAITING_VERIFICATION')::bigint AS awaiting_verification_count, \
                COUNT(*) FILTER (WHERE o.status='CONFIRMED')::bigint AS confirmed_count, \
                COUNT(*) FILTER (WHERE o.status='IN_PRODUCTION')::bigint AS in_prod_count, \
                COUNT(*) FILTER (WHERE o.status='READY')::bigint AS ready_count, \
                COUNT(*) FILTER (WHERE o.status='COMPLETED')::bigint AS completed_count, \
                COUNT(*) FILTER (WHERE o.status IN ('VOIDED','REFUNDED','EXPIRED'))::bigint AS terminal_count, \
+               COUNT(*) FILTER (WHERE o.status='VOIDED')::bigint AS voided_count, \
+               COUNT(*) FILTER (WHERE o.status='REFUNDED')::bigint AS refunded_count, \
+               COUNT(*) FILTER (WHERE o.status='EXPIRED')::bigint AS expired_count, \
                COUNT(*) FILTER (WHERE o.status NOT IN ('VOIDED','REFUNDED','EXPIRED') AND o.paid_amount < o.total_amount)::bigint AS outstanding_count, \
                COALESCE(SUM(o.total_amount) FILTER (WHERE o.status NOT IN ('VOIDED','REFUNDED','EXPIRED')), 0) AS gross_total, \
                COALESCE(SUM(o.paid_amount) FILTER (WHERE o.status NOT IN ('VOIDED','REFUNDED','EXPIRED')), 0) AS paid_total, \
@@ -221,20 +259,25 @@ pub async fn get_orders_summary(
         .map_err(map_db_err)?;
 
         let sum_dto = OrderSummaryDto {
-            total: r.0,
-            po_count: r.1,
-            walk_in_count: r.2,
-            awaiting_count: r.3,
-            confirmed_count: r.4,
-            in_prod_count: r.5,
-            ready_count: r.6,
-            completed_count: r.7,
-            terminal_count: r.8,
-            outstanding_count: r.9,
-            gross_total: round_scale4(r.10).to_string(),
-            paid_total: round_scale4(r.11).to_string(),
-            outstanding_total: round_scale4(r.12).to_string(),
-            total_direct_cogs: include_cost.then(|| round_scale4(r.13).to_string()),
+            total: r.total,
+            po_count: r.po_count,
+            walk_in_count: r.walk_in_count,
+            awaiting_count: r.awaiting_count,
+            pending_payment_count: r.pending_payment_count,
+            awaiting_verification_count: r.awaiting_verification_count,
+            confirmed_count: r.confirmed_count,
+            in_prod_count: r.in_prod_count,
+            ready_count: r.ready_count,
+            completed_count: r.completed_count,
+            terminal_count: r.terminal_count,
+            voided_count: r.voided_count,
+            refunded_count: r.refunded_count,
+            expired_count: r.expired_count,
+            outstanding_count: r.outstanding_count,
+            gross_total: round_scale4(r.gross_total).to_string(),
+            paid_total: round_scale4(r.paid_total).to_string(),
+            outstanding_total: round_scale4(r.outstanding_total).to_string(),
+            total_direct_cogs: include_cost.then(|| round_scale4(r.total_cogs).to_string()),
         };
         Ok((sum_dto, tx))
     })

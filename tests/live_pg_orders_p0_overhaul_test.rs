@@ -229,11 +229,23 @@ async fn live_pg_orders_enh17_guards_and_isolation() {
         assert_ne!(entry["recipient_masked"].as_str(), Some(po_id.to_string().as_str()), "must never store raw order UUID");
     }
 
-    // P0-8 + Cross-tenant isolation on /orders/summary & /orders?q=
+    // P0-8 + Cross-tenant isolation on /orders/summary, multi-status CSV & /orders?q=
     let (sc, sum_a) = req_json(&app, "GET", "/api/v1/orders/summary?q=Budi", Some(&tok_a), Some(ta), None, None).await;
     assert_eq!(sc, StatusCode::OK, "summary failed: {sum_a}");
     assert_eq!(sum_a["data"]["total"].as_i64(), Some(1));
+    assert_eq!(sum_a["data"]["completed_count"].as_i64(), Some(1));
+    assert_eq!(sum_a["data"]["pending_payment_count"].as_i64(), Some(0));
+    assert_eq!(sum_a["data"]["awaiting_verification_count"].as_i64(), Some(0));
+    assert_eq!(sum_a["data"]["voided_count"].as_i64(), Some(0));
+    assert_eq!(sum_a["data"]["refunded_count"].as_i64(), Some(0));
+    assert_eq!(sum_a["data"]["expired_count"].as_i64(), Some(0));
     assert_eq!(sum_a["data"]["gross_total"].as_str().unwrap().parse::<Decimal>().unwrap(), Decimal::from(50000));
+    let (sc, csv_match) = req_json(&app, "GET", "/api/v1/orders?q=Budi&status=READY,COMPLETED", Some(&tok_a), Some(ta), None, None).await;
+    assert_eq!(sc, StatusCode::OK);
+    assert_eq!(csv_match["meta"]["total"].as_i64(), Some(1), "CSV READY,COMPLETED must match COMPLETED order");
+    let (sc, csv_miss) = req_json(&app, "GET", "/api/v1/orders?q=Budi&status=CONFIRMED,IN_PRODUCTION", Some(&tok_a), Some(ta), None, None).await;
+    assert_eq!(sc, StatusCode::OK);
+    assert_eq!(csv_miss["meta"]["total"].as_i64(), Some(0), "CSV CONFIRMED,IN_PRODUCTION must exclude COMPLETED order");
     let (sc, sum_b) = req_json(&app, "GET", "/api/v1/orders/summary", Some(&tok_b), Some(tb), None, None).await;
     assert_eq!(sc, StatusCode::OK);
     assert_eq!(sum_b["data"]["total"].as_i64(), Some(0), "cross-tenant summary must be 0");
