@@ -122,8 +122,9 @@ pub async fn create_order(
                 return Ok((detail, tx));
             }
 
-            let outlet: Option<(bool, i32, Option<NaiveTime>, i32)> = sqlx::query_as(
-                "SELECT is_open, daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes \
+            type OutletRuleTuple = (bool, i32, bool, Vec<i16>, bool, Option<NaiveTime>, i32);
+            let outlet: Option<OutletRuleTuple> = sqlx::query_as(
+                "SELECT is_open, daily_po_quota, po_quota_unlimited, closed_weekdays, auto_close_national_holidays, po_cutoff_time, po_reservation_ttl_minutes \
              FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
             )
             .bind(req.outlet_id)
@@ -131,8 +132,14 @@ pub async fn create_order(
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let Some((is_open, default_quota, cutoff_time, ttl_minutes)) = outlet else {
+            let Some((is_open, default_quota, po_unlim, closed_wd, auto_hol, cutoff_time, ttl_minutes)) = outlet else {
                 return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
+            };
+            let po_rule = crate::services::po_quota_service::OutletPoRule {
+                daily_po_quota: default_quota,
+                po_quota_unlimited: po_unlim,
+                closed_weekdays: closed_wd,
+                auto_close_national_holidays: auto_hol,
             };
             if order_type == "WALK_IN" && !is_open {
                 return Err(AppError::Conflict("Outlet sedang tutup dan tidak menerima pesanan Walk-In".to_owned()));
@@ -246,7 +253,7 @@ pub async fn create_order(
 
             if order_type == "PRE_ORDER" {
                 let pd = eff_pickup_date.ok_or_else(|| AppError::validation("pickup_date", "Wajib diisi"))?;
-                reserve_po_quota_in_tx(&mut tx, t.tenant_id, req.outlet_id, pd, default_quota, sum.total_quota_weight, None).await?;
+                reserve_po_quota_in_tx(&mut tx, t.tenant_id, req.outlet_id, pd, &po_rule, sum.total_quota_weight, None).await?;
             }
 
             let pricing = redeem_promo_and_price_order_in_tx(

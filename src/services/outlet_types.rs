@@ -14,7 +14,7 @@ SELECT o.id, o.tenant_id, o.code, o.name, COALESCE(o.address, '') AS address, \
        COALESCE(o.city, '') AS city, o.district, o.latitude, o.longitude, \
        o.is_open, o.operating_hours_json, o.directory_opt_in, o.whatsapp_number, \
        o.production_source_warehouse_id, w.name AS production_source_warehouse_name, \
-       o.strict_po_material_check, o.auto_complete_walk_in_ready, o.daily_po_quota, o.po_cutoff_time, \
+       o.strict_po_material_check, o.auto_complete_walk_in_ready, o.daily_po_quota, o.po_quota_unlimited, o.closed_weekdays, o.auto_close_national_holidays, o.po_cutoff_time, \
        o.po_reservation_ttl_minutes, o.qr_token, \
        (SELECT COUNT(*) FROM warehouses ww WHERE ww.outlet_id = o.id AND ww.tenant_id = o.tenant_id AND ww.deleted_at IS NULL) AS warehouse_count, \
        (SELECT COUNT(*) FROM outlet_member_assignments oma WHERE oma.outlet_id = o.id AND oma.tenant_id = o.tenant_id AND oma.deleted_at IS NULL) AS staff_count, \
@@ -45,6 +45,9 @@ pub struct OutletDbRow {
     pub strict_po_material_check: bool,
     pub auto_complete_walk_in_ready: bool,
     pub daily_po_quota: i32,
+    pub po_quota_unlimited: bool,
+    pub closed_weekdays: Vec<i16>,
+    pub auto_close_national_holidays: bool,
     pub po_cutoff_time: Option<NaiveTime>,
     pub po_reservation_ttl_minutes: i32,
     pub qr_token: String,
@@ -87,6 +90,9 @@ pub struct OutletDto {
     pub strict_po_material_check: bool,
     pub auto_complete_walk_in_ready: bool,
     pub daily_po_quota: i32,
+    pub po_quota_unlimited: bool,
+    pub closed_weekdays: Vec<i16>,
+    pub auto_close_national_holidays: bool,
     pub po_cutoff_time: Option<String>,
     pub po_reservation_ttl_minutes: i32,
     pub qr_token: String,
@@ -139,6 +145,9 @@ pub struct CreateOutletRequest {
     pub strict_po_material_check: Option<bool>,
     pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
+    pub po_quota_unlimited: Option<bool>,
+    pub closed_weekdays: Option<Vec<i16>>,
+    pub auto_close_national_holidays: Option<bool>,
     pub po_cutoff_time: Option<String>,
     pub po_reservation_ttl_minutes: Option<i32>,
 }
@@ -163,6 +172,9 @@ pub struct UpdateOutletRequest {
     pub strict_po_material_check: Option<bool>,
     pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
+    pub po_quota_unlimited: Option<bool>,
+    pub closed_weekdays: Option<Vec<i16>>,
+    pub auto_close_national_holidays: Option<bool>,
     pub po_cutoff_time: Option<String>,
     pub clear_cutoff_time: Option<bool>,
     pub po_reservation_ttl_minutes: Option<i32>,
@@ -175,6 +187,9 @@ pub struct UpdateOutletStatusRequest {
     pub strict_po_material_check: Option<bool>,
     pub auto_complete_walk_in_ready: Option<bool>,
     pub daily_po_quota: Option<i32>,
+    pub po_quota_unlimited: Option<bool>,
+    pub closed_weekdays: Option<Vec<i16>>,
+    pub auto_close_national_holidays: Option<bool>,
     pub po_cutoff_time: Option<String>,
     pub clear_cutoff_time: Option<bool>,
     pub po_reservation_ttl_minutes: Option<i32>,
@@ -200,6 +215,9 @@ pub fn map_row(r: OutletDbRow) -> OutletDto {
         strict_po_material_check: r.strict_po_material_check,
         auto_complete_walk_in_ready: r.auto_complete_walk_in_ready,
         daily_po_quota: r.daily_po_quota,
+        po_quota_unlimited: r.po_quota_unlimited,
+        closed_weekdays: r.closed_weekdays,
+        auto_close_national_holidays: r.auto_close_national_holidays,
         po_cutoff_time: r.po_cutoff_time.map(|t| t.format("%H:%M").to_string()),
         po_reservation_ttl_minutes: r.po_reservation_ttl_minutes,
         qr_token: r.qr_token,
@@ -280,6 +298,18 @@ pub fn validate_po_rules(quota: Option<i32>, ttl: Option<i32>) -> AppResult<()> 
             return Err(AppError::validation(
                 "po_reservation_ttl_minutes",
                 "TTL reservasi PO harus antara 15 dan 1440 menit",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_closed_weekdays(days: Option<&[i16]>) -> AppResult<()> {
+    if let Some(list) = days {
+        if list.iter().any(|d| !(1..=7).contains(d)) {
+            return Err(AppError::validation(
+                "closed_weekdays",
+                "Kode hari tutup rutin wajib 1 (Senin) hingga 7 (Minggu)",
             ));
         }
     }

@@ -289,26 +289,16 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
 
             for offset in 0..3_i64 {
                 let target = today + Duration::days(offset);
-                let reserved = if offset == 1 { 2 } else { 0 };
-                let confirmed = if offset == 1 {
-                    2
-                } else if offset == 2 {
-                    1
-                } else {
-                    0
-                };
                 sqlx::query(
                     "INSERT INTO po_daily_quotas \
-                        (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed) \
-                     VALUES ($1,$2,$3,$4,40,$5,$6) \
+                        (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed, is_closed, is_unlimited) \
+                     VALUES ($1,$2,$3,$4,40,0,0,FALSE,FALSE) \
                      ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
                 )
                 .bind(Uuid::now_v7())
                 .bind(tctx_c.oven_tenant_id)
                 .bind(tctx_c.out_pusat_id)
                 .bind(target)
-                .bind(reserved)
-                .bind(confirmed)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -436,6 +426,12 @@ pub async fn run_f5(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
             .await?;
 
             crate::f5_queue_couriers::seed_couriers_and_today_queue(&mut tx, &tctx_c, open_id).await?;
+            craftelist_api::services::po_quota_service::reconcile_po_quotas_in_tx(
+                &mut tx,
+                tctx_c.oven_tenant_id,
+                None,
+            )
+            .await?;
             Ok(((), tx))
         },
     )

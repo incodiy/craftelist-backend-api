@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use craftelist_api::config::AppConfig;
 use craftelist_api::db::create_pg_pool;
+use craftelist_api::services::holiday_sync_service::sync_current_year_holidays_job;
 use craftelist_api::storage::s3::S3Signer;
 use craftelist_api::worker::jobs::{
     process_privacy_exports, sweep_expired_reservations, transition_billing_grace,
@@ -42,9 +43,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut fast_interval = tokio::time::interval(Duration::from_secs(60));
     let mut billing_interval = tokio::time::interval(Duration::from_secs(300));
+    let mut holiday_interval = tokio::time::interval(Duration::from_secs(86_400));
 
     loop {
         tokio::select! {
+            _ = holiday_interval.tick() => {
+                if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:holiday_sync", 180).await? {
+                    match sync_current_year_holidays_job(&pg, config.holiday_feed_url.as_deref()).await {
+                        Ok(n) if n > 0 => tracing::info!(inserted_holidays = n, "national holiday feed synced"),
+                        Ok(_) => tracing::debug!("holiday sync tick ok (0 new or feed unconfigured)"),
+                        Err(err) => tracing::warn!(error = %err, "automatic holiday sync skipped/failed"),
+                    }
+                    let _ = release_lock(&mut redis, &guard).await;
+                }
+            }
             _ = fast_interval.tick() => {
                 if let Some(guard) = acquire_lock(&mut redis, "craftelist:worker:ttl_sweeper", 50).await? {
                     match sweep_expired_reservations(&pg).await {

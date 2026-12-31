@@ -156,6 +156,7 @@ pub async fn create_outlet(
     let name = validate_required_len("name", &req.name, 160)?;
     validate_coordinates(req.latitude, req.longitude)?;
     validate_po_rules(req.daily_po_quota, req.po_reservation_ttl_minutes)?;
+    crate::services::outlet_types::validate_closed_weekdays(req.closed_weekdays.as_deref())?;
     let cutoff = parse_cutoff_time(req.po_cutoff_time.as_deref())?;
     let address = req.address.unwrap_or_default().trim().to_owned();
     let city = req.city.unwrap_or_default().trim().to_owned();
@@ -205,31 +206,21 @@ pub async fn create_outlet(
             })?;
         }
         validate_warehouse_owned(&mut tx, tid, req.production_source_warehouse_id).await?;
+        let closed_days = req.closed_weekdays.clone().unwrap_or_default();
         sqlx::query(
             "INSERT INTO outlets (id, tenant_id, code, name, address, city, district, latitude, longitude, \
              operating_hours_json, directory_opt_in, whatsapp_number, production_source_warehouse_id, strict_po_material_check, auto_complete_walk_in_ready, \
-             daily_po_quota, po_cutoff_time, po_reservation_ttl_minutes, qr_token) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+             daily_po_quota, po_quota_unlimited, closed_weekdays, auto_close_national_holidays, po_cutoff_time, po_reservation_ttl_minutes, qr_token) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)",
         )
-        .bind(outlet_id)
-        .bind(tid)
-        .bind(&code)
-        .bind(&name)
-        .bind(&address)
-        .bind(&city)
-        .bind(&district)
-        .bind(req.latitude)
-        .bind(req.longitude)
-        .bind(&req.operating_hours_json)
-        .bind(req.directory_opt_in.unwrap_or(false))
-        .bind(&whatsapp_number)
-        .bind(req.production_source_warehouse_id)
-        .bind(req.strict_po_material_check.unwrap_or(false))
-        .bind(req.auto_complete_walk_in_ready.unwrap_or(false))
-        .bind(req.daily_po_quota.unwrap_or(0))
-        .bind(cutoff)
-        .bind(req.po_reservation_ttl_minutes.unwrap_or(45))
-        .bind(&qr_token)
+        .bind(outlet_id).bind(tid).bind(&code).bind(&name).bind(&address).bind(&city)
+        .bind(&district).bind(req.latitude).bind(req.longitude).bind(&req.operating_hours_json)
+        .bind(req.directory_opt_in.unwrap_or(false)).bind(&whatsapp_number)
+        .bind(req.production_source_warehouse_id).bind(req.strict_po_material_check.unwrap_or(false))
+        .bind(req.auto_complete_walk_in_ready.unwrap_or(false)).bind(req.daily_po_quota.unwrap_or(0))
+        .bind(req.po_quota_unlimited.unwrap_or(false)).bind(&closed_days)
+        .bind(req.auto_close_national_holidays.unwrap_or(false))
+        .bind(cutoff).bind(req.po_reservation_ttl_minutes.unwrap_or(45)).bind(&qr_token)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
@@ -257,6 +248,7 @@ pub async fn update_outlet(
     };
     validate_coordinates(req.latitude, req.longitude)?;
     validate_po_rules(req.daily_po_quota, req.po_reservation_ttl_minutes)?;
+    crate::services::outlet_types::validate_closed_weekdays(req.closed_weekdays.as_deref())?;
     let cutoff = if req.po_cutoff_time.is_some() {
         Some(parse_cutoff_time(req.po_cutoff_time.as_deref())?)
     } else {
@@ -302,33 +294,23 @@ pub async fn update_outlet(
                strict_po_material_check = COALESCE($15, strict_po_material_check), \
                auto_complete_walk_in_ready = COALESCE($22, auto_complete_walk_in_ready), \
                daily_po_quota = COALESCE($16, daily_po_quota), \
+               po_quota_unlimited = COALESCE($23, po_quota_unlimited), \
+               closed_weekdays = COALESCE($24, closed_weekdays), \
+               auto_close_national_holidays = COALESCE($25, auto_close_national_holidays), \
                po_cutoff_time = CASE WHEN $18 THEN NULL WHEN $19 THEN $17 ELSE po_cutoff_time END, \
                po_reservation_ttl_minutes = COALESCE($20, po_reservation_ttl_minutes), \
                updated_at = NOW() \
              WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
         )
-        .bind(outlet_id)
-        .bind(tid)
-        .bind(&code)
-        .bind(&name)
-        .bind(&addr)
-        .bind(&city)
-        .bind(&district)
-        .bind(req.latitude)
-        .bind(req.longitude)
-        .bind(clear_coords)
-        .bind(&req.operating_hours_json)
-        .bind(req.directory_opt_in)
-        .bind(req.production_source_warehouse_id)
-        .bind(clear_wh)
-        .bind(req.strict_po_material_check)
-        .bind(req.daily_po_quota)
-        .bind(cutoff.flatten())
-        .bind(clear_cut)
-        .bind(cutoff.is_some())
-        .bind(req.po_reservation_ttl_minutes)
-        .bind(&whatsapp_number)
-        .bind(req.auto_complete_walk_in_ready)
+        .bind(outlet_id).bind(tid).bind(&code).bind(&name).bind(&addr).bind(&city)
+        .bind(&district).bind(req.latitude).bind(req.longitude).bind(clear_coords)
+        .bind(&req.operating_hours_json).bind(req.directory_opt_in)
+        .bind(req.production_source_warehouse_id).bind(clear_wh)
+        .bind(req.strict_po_material_check).bind(req.daily_po_quota)
+        .bind(cutoff.flatten()).bind(clear_cut).bind(cutoff.is_some())
+        .bind(req.po_reservation_ttl_minutes).bind(&whatsapp_number)
+        .bind(req.auto_complete_walk_in_ready).bind(req.po_quota_unlimited)
+        .bind(&req.closed_weekdays).bind(req.auto_close_national_holidays)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
@@ -352,6 +334,9 @@ pub async fn update_outlet_status(
         && req.strict_po_material_check.is_none()
         && req.auto_complete_walk_in_ready.is_none()
         && req.daily_po_quota.is_none()
+        && req.po_quota_unlimited.is_none()
+        && req.closed_weekdays.is_none()
+        && req.auto_close_national_holidays.is_none()
         && req.po_cutoff_time.is_none()
         && !clear_cut
         && req.po_reservation_ttl_minutes.is_none()
@@ -362,6 +347,7 @@ pub async fn update_outlet_status(
         ));
     }
     validate_po_rules(req.daily_po_quota, req.po_reservation_ttl_minutes)?;
+    crate::services::outlet_types::validate_closed_weekdays(req.closed_weekdays.as_deref())?;
     let cutoff = if req.po_cutoff_time.is_some() {
         Some(parse_cutoff_time(req.po_cutoff_time.as_deref())?)
     } else {
@@ -377,22 +363,19 @@ pub async fn update_outlet_status(
                strict_po_material_check = COALESCE($5, strict_po_material_check), \
                auto_complete_walk_in_ready = COALESCE($11, auto_complete_walk_in_ready), \
                daily_po_quota = COALESCE($6, daily_po_quota), \
+               po_quota_unlimited = COALESCE($12, po_quota_unlimited), \
+               closed_weekdays = COALESCE($13, closed_weekdays), \
+               auto_close_national_holidays = COALESCE($14, auto_close_national_holidays), \
                po_cutoff_time = CASE WHEN $8 THEN NULL WHEN $9 THEN $7 ELSE po_cutoff_time END, \
                po_reservation_ttl_minutes = COALESCE($10, po_reservation_ttl_minutes), \
                updated_at = NOW() \
              WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
         )
-        .bind(outlet_id)
-        .bind(tid)
-        .bind(req.is_open)
-        .bind(req.directory_opt_in)
-        .bind(req.strict_po_material_check)
-        .bind(req.daily_po_quota)
-        .bind(cutoff.flatten())
-        .bind(clear_cut)
-        .bind(cutoff.is_some())
-        .bind(req.po_reservation_ttl_minutes)
-        .bind(req.auto_complete_walk_in_ready)
+        .bind(outlet_id).bind(tid).bind(req.is_open).bind(req.directory_opt_in)
+        .bind(req.strict_po_material_check).bind(req.daily_po_quota)
+        .bind(cutoff.flatten()).bind(clear_cut).bind(cutoff.is_some())
+        .bind(req.po_reservation_ttl_minutes).bind(req.auto_complete_walk_in_ready)
+        .bind(req.po_quota_unlimited).bind(&req.closed_weekdays).bind(req.auto_close_national_holidays)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;

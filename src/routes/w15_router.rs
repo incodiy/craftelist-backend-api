@@ -3,8 +3,8 @@ use axum::Router;
 
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
-    opname_routes, payable_routes, po_quota_routes, promotion_routes, public_order_routes,
-    shift_routes, tenant_customer_routes, transfer_routes,
+    opname_routes, payable_routes, po_quota_ops_routes, po_quota_routes, promotion_routes,
+    public_order_routes, shift_routes, tenant_customer_routes, transfer_routes,
 };
 use crate::services::{catalog_availability_service, order_delivery_service, order_query_service};
 use crate::AppState;
@@ -138,7 +138,31 @@ pub fn build_w15_router() -> Router<AppState> {
             post(po_quota_routes::bulk_upsert_po_quotas),
         )
         .route(
+            "/api/v1/po-quotas/calendar",
+            get(po_quota_ops_routes::get_po_quota_calendar),
+        )
+        .route(
+            "/api/v1/po-quotas/orders",
+            get(po_quota_ops_routes::list_po_quota_orders),
+        )
+        .route(
+            "/api/v1/po-quotas/reconcile",
+            post(po_quota_ops_routes::reconcile_po_quotas),
+        )
+        .route(
+            "/api/v1/po-quotas/holidays/status",
+            get(po_quota_ops_routes::get_holidays_year_status),
+        )
+        .route(
+            "/api/v1/po-quotas/holidays/sync",
+            post(po_quota_ops_routes::sync_holidays_from_env_feed),
+        )
+        .route(
+            "/api/v1/po-quotas/holidays/import",
+            post(po_quota_ops_routes::import_tenant_holidays),
+        )
+        .route(
             "/api/v1/po-quotas/{quota_id}",
-            patch(po_quota_routes::update_po_quota),
+            patch(po_quota_routes::update_po_quota).delete(po_quota_routes::delete_po_quota),
         )
 }

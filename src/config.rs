@@ -36,6 +36,7 @@ pub struct AppConfig {
     pub s3_private_bucket: String,
     pub s3_signed_url_ttl_seconds: u64,
     pub walk_in_reservation_ttl_minutes: i64,
+    pub holiday_feed_url: Option<String>,
 }
 
 impl AppConfig {
@@ -112,6 +113,9 @@ impl AppConfig {
                 reason: "must be between 1 and 240".to_owned(),
             });
         }
+        let holiday_feed_url = get("HOLIDAY_FEED_URL")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
 
         Ok(Self {
             app_host,
@@ -134,6 +138,7 @@ impl AppConfig {
             s3_private_bucket,
             s3_signed_url_ttl_seconds,
             walk_in_reservation_ttl_minutes,
+            holiday_feed_url,
         })
     }
 }

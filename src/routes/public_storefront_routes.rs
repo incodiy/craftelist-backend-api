@@ -255,28 +255,46 @@ pub async fn list_public_products(
 
     let (mut items, total) = with_public_tx(&st.pg, Some(tid), move |mut tx| async move {
         let remaining_po_quota: Option<i32> = if let (Some(oid), Some(pd)) = (outlet_id, pickup_date) {
-            let quota_row: Option<(i32, i32, i32)> = sqlx::query_as(
-                "SELECT quota_limit, quota_reserved, quota_confirmed \
-                 FROM po_daily_quotas WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
+            let outlet_rule: Option<(i32, bool, Vec<i16>, bool)> = sqlx::query_as(
+                "SELECT daily_po_quota, po_quota_unlimited, closed_weekdays, auto_close_national_holidays \
+                 FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
             )
-            .bind(tid)
             .bind(oid)
-            .bind(pd)
+            .bind(tid)
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            if let Some((lim, res, conf)) = quota_row {
-                Some((lim - res - conf).max(0))
-            } else {
-                let def: Option<(i32,)> = sqlx::query_as(
-                    "SELECT daily_po_quota FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+            if let Some((def_q, unlim, closed_wd, auto_hol)) = outlet_rule {
+                let rule = crate::services::po_quota_service::OutletPoRule {
+                    daily_po_quota: def_q,
+                    po_quota_unlimited: unlim,
+                    closed_weekdays: closed_wd,
+                    auto_close_national_holidays: auto_hol,
+                };
+                let quota_row: Option<(i32, i32, i32, bool, bool)> = sqlx::query_as(
+                    "SELECT quota_limit, quota_reserved, quota_confirmed, is_closed, is_unlimited \
+                     FROM po_daily_quotas WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
                 )
-                .bind(oid)
                 .bind(tid)
+                .bind(oid)
+                .bind(pd)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
-                def.map(|d| d.0.max(0))
+                let day = quota_row.map(|(lim, res, conf, closed, is_u)| {
+                    crate::services::po_quota_service::QuotaDayRow {
+                        quota_limit: lim,
+                        quota_reserved: res,
+                        quota_confirmed: conf,
+                        is_closed: closed,
+                        is_unlimited: is_u,
+                    }
+                });
+                let hols = crate::services::po_quota_service::load_holidays_map_in_tx(&mut tx, tid, pd, pd).await?;
+                let ev = crate::services::po_quota_service::evaluate_po_slot(pd, &rule, day, hols.get(&pd).map(|h| h.1), false);
+                if ev.is_unlimited && !ev.is_closed { None } else { Some(ev.quota_remaining) }
+            } else {
+                None
             }
         } else {
             None

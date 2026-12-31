@@ -36,6 +36,7 @@ async fn setup_app() -> Router {
         s3_private_bucket: "craftelist-private-assets".to_owned(),
         s3_signed_url_ttl_seconds: 300,
         walk_in_reservation_ttl_minutes: 15,
+        holiday_feed_url: None,
     };
     let pg = PgPoolOptions::new()
         .max_connections(5)
@@ -696,6 +697,19 @@ async fn t_5e_05_preorder_fefo_completion_cogs_and_manual_balance_no_regression(
         Some(json!({ "outlet_id": f.outlet_id, "opening_cash": "100000" })),
     )
     .await;
+
+    // P0-2: quota_limit=0 means closed (not unlimited), so explicitly configure daily PO quota.
+    let (qst, qres) = send(
+        &r,
+        Method::PUT,
+        "/api/v1/po-quotas",
+        &f.tok,
+        &f.tid,
+        None,
+        Some(json!({ "outlet_id": f.outlet_id, "target_date": tomorrow, "quota_limit": 20 })),
+    )
+    .await;
+    assert_eq!(qst, StatusCode::OK, "setup po quota: {qres}");
 
     // Create PO qty 2 (total 100,000, fg cost 20,000/unit -> expected COGS 40,000 on COMPLETED)
     let (st, po) = send(

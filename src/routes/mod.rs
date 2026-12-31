@@ -44,6 +44,7 @@ pub mod order_void_routes;
 pub mod payable_routes;
 pub mod payment_gateway_routes;
 pub mod payment_gateway_v2_routes;
+pub mod po_quota_ops_routes;
 pub mod po_quota_routes;
 pub mod pos_sync_routes;
 pub mod privacy_routes;

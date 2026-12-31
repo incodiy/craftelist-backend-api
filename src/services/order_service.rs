@@ -11,6 +11,9 @@ use crate::routes::order_dto::{
 };
 use crate::services::queue_service::format_queue_label;
 use crate::services::recipe_hpp_types::map_db_err;
+pub use crate::services::po_quota_service::{
+    confirm_po_quota_in_tx, release_po_quota_in_tx, reserve_po_quota_in_tx,
+};
 
 pub fn can_view_order_cost(role: &str, is_superadmin: bool) -> bool {
     is_superadmin || matches!(role, ROLE_OWNER | ROLE_ADMIN)
@@ -149,72 +152,6 @@ pub async fn resolve_delivery_fee_in_tx(
         ));
     };
     Ok(round_scale4(fee))
-}
-
-/// Locks `po_daily_quotas` row with `FOR UPDATE` and reserves weighted PO capacity (`SP-11`).
-pub async fn reserve_po_quota_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    outlet_id: Uuid,
-    pickup_date: NaiveDate,
-    default_quota: i32,
-    weight: i32,
-    err_msg_override: Option<&str>,
-) -> AppResult<()> {
-    sqlx::query(
-        "INSERT INTO po_daily_quotas \
-            (id, tenant_id, outlet_id, target_date, quota_limit, quota_reserved, quota_confirmed) \
-         VALUES ($1,$2,$3,$4,$5,0,0) \
-         ON CONFLICT (tenant_id, outlet_id, target_date) DO NOTHING",
-    )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .bind(pickup_date)
-    .bind(default_quota)
-    .execute(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    let (qid, qlimit, qres, qconf, is_closed): (Uuid, i32, i32, i32, bool) = sqlx::query_as(
-        "SELECT id, quota_limit, quota_reserved, quota_confirmed, is_closed \
-         FROM po_daily_quotas \
-         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
-    )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .bind(pickup_date)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    if is_closed {
-        let msg = err_msg_override.map(str::to_owned).unwrap_or_else(|| {
-            format!("Tanggal {pickup_date} ditutup untuk pemesanan Pre-Order (hari libur)")
-        });
-        return Err(AppError::Conflict(msg));
-    }
-    if qlimit > 0 && qres + qconf + weight > qlimit {
-        let msg = err_msg_override.map(str::to_owned).unwrap_or_else(|| {
-            format!(
-                "Kuota harian PO penuh untuk tanggal {pickup_date} (sisa {}, dibutuhkan {weight})",
-                (qlimit - qres - qconf).max(0)
-            )
-        });
-        return Err(AppError::Conflict(msg));
-    }
-
-    sqlx::query(
-        "UPDATE po_daily_quotas SET quota_reserved = quota_reserved + $3, updated_at=NOW() \
-         WHERE id=$1 AND tenant_id=$2",
-    )
-    .bind(qid)
-    .bind(tenant_id)
-    .bind(weight)
-    .execute(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    Ok(())
 }
 
 pub fn generate_order_no(prefix: &str, id: Uuid) -> String {
@@ -366,84 +303,6 @@ pub async fn load_order_detail_in_tx(
         )
         .await?;
     Ok(dto)
-}
-
-/// Converts reserved PO quota into confirmed quota when payment is verified/settled.
-/// Guards against overbooking if TTL had previously released `quota_reserved` (`P0-7`).
-pub async fn confirm_po_quota_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    outlet_id: Uuid,
-    pickup_date: Option<NaiveDate>,
-    order_id: Uuid,
-) -> AppResult<()> {
-    let Some(target_date) = pickup_date else { return Ok(()); };
-    let (total_weight,): (i64,) = sqlx::query_as(
-        "SELECT COALESCE(SUM(qty * po_quota_weight_snapshot), 0)::bigint \
-         FROM order_items WHERE tenant_id=$1 AND order_id=$2",
-    )
-    .bind(tenant_id).bind(order_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
-    let w = total_weight.max(0) as i32;
-    if w == 0 { return Ok(()); }
-    let qrow: Option<(i32, i32, i32, bool)> = sqlx::query_as(
-        "SELECT quota_limit, quota_reserved, quota_confirmed, is_closed FROM po_daily_quotas \
-         WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3 FOR UPDATE",
-    )
-    .bind(tenant_id).bind(outlet_id).bind(target_date)
-    .fetch_optional(&mut **tx).await.map_err(map_db_err)?;
-    if let Some((qlimit, qres, qconf, is_closed)) = qrow {
-        if qres < w {
-            if is_closed {
-                return Err(AppError::Conflict(format!("Tanggal {target_date} sudah ditutup; kuota tidak dapat dikonfirmasi ulang")));
-            }
-            if qlimit > 0 && qconf + w > qlimit {
-                return Err(AppError::Conflict(format!("Kuota PO tanggal {target_date} tidak mencukupi untuk konfirmasi terlambat (sisa {}, butuh {w})", (qlimit - qconf).max(0))));
-            }
-        }
-        sqlx::query(
-            "UPDATE po_daily_quotas SET quota_reserved = GREATEST(quota_reserved - $4, 0), \
-             quota_confirmed = quota_confirmed + $4, updated_at = NOW() \
-             WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3",
-        )
-        .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w)
-        .execute(&mut **tx).await.map_err(map_db_err)?;
-    }
-    Ok(())
-}
-
-/// Releases reserved or confirmed PO quota upon cancellation/expiry (`SP-11`).
-pub async fn release_po_quota_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    outlet_id: Uuid,
-    pickup_date: Option<NaiveDate>,
-    order_id: Uuid,
-    was_confirmed: bool,
-) -> AppResult<()> {
-    let Some(target_date) = pickup_date else {
-        return Ok(());
-    };
-    let (total_weight,): (i64,) = sqlx::query_as(
-        "SELECT COALESCE(SUM(qty * po_quota_weight_snapshot), 0)::bigint \
-         FROM order_items WHERE tenant_id=$1 AND order_id=$2",
-    )
-    .bind(tenant_id)
-    .bind(order_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    let w = total_weight.max(0) as i32;
-    if w == 0 {
-        return Ok(());
-    }
-    if was_confirmed {
-        sqlx::query("UPDATE po_daily_quotas SET quota_confirmed = GREATEST(quota_confirmed - $4, 0), updated_at = NOW() WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3")
-            .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w).execute(&mut **tx).await.map_err(map_db_err)?;
-    } else {
-        sqlx::query("UPDATE po_daily_quotas SET quota_reserved = GREATEST(quota_reserved - $4, 0), updated_at = NOW() WHERE tenant_id=$1 AND outlet_id=$2 AND target_date=$3")
-            .bind(tenant_id).bind(outlet_id).bind(target_date).bind(w).execute(&mut **tx).await.map_err(map_db_err)?;
-    }
-    Ok(())
 }
 
 const ALLOWED_CHANNELS: &[&str] = &[

@@ -140,6 +140,8 @@ pub struct PoSlotDayDto {
     pub date: NaiveDate,
     pub quota_limit: i32,
     pub quota_remaining: i32,
+    pub is_unlimited: bool,
+    pub holiday_name: Option<String>,
     pub status: String,
     pub cutoff_time: Option<NaiveTime>,
 }

@@ -3200,12 +3200,72 @@ paths:
   /po-quotas/{quota_id}:
     patch:
       tags: [Orders, PO & Payments]
-      summary: Perbarui batas kuota atau status tutup hari libur (is_closed) jadwal PO
+      summary: Perbarui batas kuota, status tutup hari libur (is_closed), atau mode unlimited jadwal PO
       operationId: updatePoQuota
       parameters: [{ name: quota_id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePoQuotaRequest' } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaEnvelope' } } } }
+    delete:
+      tags: [Orders, PO & Payments]
+      summary: Reset override kuota PO tanggal tanpa pesanan aktif kembali ke default outlet
+      operationId: deletePoQuota
+      parameters: [{ name: quota_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK }
+  /po-quotas/calendar:
+    get:
+      tags: [Orders, PO & Payments]
+      summary: Kalender kapasitas PO efektif (gabungan override DB, default outlet, tutup rutin, libur nasional, dan deteksi drift)
+      operationId: getPoQuotaCalendar
+      parameters:
+        - { name: outlet_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaCalendarEnvelope' } } } }
+  /po-quotas/orders:
+    get:
+      tags: [Orders, PO & Payments]
+      summary: Daftar pesanan PO aktual yang menggunakan slot kuota pada tanggal dan outlet tertentu
+      operationId: listPoQuotaOrders
+      parameters:
+        - { name: outlet_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: target_date, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PoQuotaOrderListEnvelope' } } } }
+  /po-quotas/reconcile:
+    post:
+      tags: [Orders, PO & Payments]
+      summary: Rekonsiliasi counter quota_reserved dan quota_confirmed terhadap pesanan PO riil
+      operationId: reconcilePoQuotas
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReconcilePoQuotaRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReconcilePoQuotaEnvelope' } } } }
+  /po-quotas/holidays/status:
+    get:
+      tags: [Orders, PO & Payments]
+      summary: Status ketersediaan kalender libur nasional & tenant untuk tahun tertentu
+      operationId: getHolidaysYearStatus
+      parameters: [{ name: year, in: query, schema: { type: integer } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HolidayYearStatusEnvelope' } } } }
+  /po-quotas/holidays/sync:
+    post:
+      tags: [Orders, PO & Payments]
+      summary: Sinkronisasi libur nasional tahun berjalan dari HOLIDAY_FEED_URL (.env)
+      operationId: syncHolidaysFromEnvFeed
+      parameters: [{ name: year, in: query, schema: { type: integer } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HolidaySyncResultEnvelope' } } } }
+  /po-quotas/holidays/import:
+    post:
+      tags: [Orders, PO & Payments]
+      summary: Impor massal jadwal libur khusus tenant ke public_holidays secara idempoten
+      operationId: importTenantHolidays
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ImportHolidaysRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HolidaySyncResultEnvelope' } } } }
   /orders/summary:
     get:
       tags: [Orders, PO & Payments]
@@ -4471,6 +4531,9 @@ components:
         strict_po_material_check: { type: boolean }
         auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
+        po_quota_unlimited: { type: boolean }
+        closed_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }
+        auto_close_national_holidays: { type: boolean }
         po_cutoff_time: { type: string, nullable: true }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
     UpdateOutletRequest:
@@ -4492,6 +4555,9 @@ components:
         strict_po_material_check: { type: boolean }
         auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
+        po_quota_unlimited: { type: boolean }
+        closed_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }
+        auto_close_national_holidays: { type: boolean }
         po_cutoff_time: { type: string, nullable: true }
         clear_cutoff_time: { type: boolean }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
@@ -4503,6 +4569,9 @@ components:
         strict_po_material_check: { type: boolean }
         auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer, minimum: 0 }
+        po_quota_unlimited: { type: boolean }
+        closed_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }
+        auto_close_national_holidays: { type: boolean }
         po_cutoff_time: { type: string, nullable: true }
         clear_cutoff_time: { type: boolean }
         po_reservation_ttl_minutes: { type: integer, minimum: 15, maximum: 1440 }
@@ -4528,6 +4597,9 @@ components:
         strict_po_material_check: { type: boolean }
         auto_complete_walk_in_ready: { type: boolean }
         daily_po_quota: { type: integer }
+        po_quota_unlimited: { type: boolean }
+        closed_weekdays: { type: array, items: { type: integer } }
+        auto_close_national_holidays: { type: boolean }
         po_cutoff_time: { type: string, nullable: true }
         po_reservation_ttl_minutes: { type: integer }
         qr_token: { type: string }
@@ -5643,12 +5715,88 @@ components:
             service_charge_pct: { $ref: '#/components/schemas/DecimalString' }
             promotions: { type: array, items: { $ref: '#/components/schemas/PublicPromotionDto' } }
 
-    UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean } } }
-    UpdatePoQuotaRequest: { type: object, properties: { quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean } } }
-    BulkUpsertPoQuotaRequest: { type: object, required: [outlet_id, date_from, date_to, quota_limit], properties: { outlet_id: { type: string, format: uuid }, date_from: { type: string, format: date }, date_to: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, skip_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, overwrite_existing: { type: boolean } } }
-    BulkPoQuotaResultDto: { type: object, required: [affected_count, skipped_count], properties: { affected_count: { type: integer }, skipped_count: { type: integer } } }
+    UpsertPoQuotaRequest: { type: object, required: [outlet_id, target_date, quota_limit], properties: { outlet_id: { type: string, format: uuid }, target_date: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean }, is_unlimited: { type: boolean } } }
+    UpdatePoQuotaRequest: { type: object, properties: { quota_limit: { type: integer, minimum: 0 }, is_closed: { type: boolean }, is_unlimited: { type: boolean } } }
+    BulkUpsertPoQuotaRequest: { type: object, required: [outlet_id, date_from, date_to, quota_limit], properties: { outlet_id: { type: string, format: uuid }, date_from: { type: string, format: date }, date_to: { type: string, format: date }, quota_limit: { type: integer, minimum: 0 }, is_unlimited: { type: boolean }, skip_weekdays: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, skip_mode: { type: string, enum: [CLOSE_AS_HOLIDAY, SKIP_WITHOUT_ROW] }, overwrite_existing: { type: boolean } } }
+    BulkPoQuotaResultDto: { type: object, required: [affected_count, closed_count, skipped_count], properties: { affected_count: { type: integer }, closed_count: { type: integer }, skipped_count: { type: integer } } }
     BulkPoQuotaResultEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/BulkPoQuotaResultDto' } } }
-    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available, is_closed], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer }, is_closed: { type: boolean } } }] }
+    PoQuotaDto: { allOf: [{ $ref: '#/components/schemas/UpsertPoQuotaRequest' }, { type: object, required: [id, quota_reserved, quota_confirmed, quota_available, is_closed, is_unlimited], properties: { id: { type: string, format: uuid }, quota_reserved: { type: integer }, quota_confirmed: { type: integer }, quota_available: { type: integer }, is_closed: { type: boolean }, is_unlimited: { type: boolean } } }] }
+    PoQuotaCalendarDayDto:
+      type: object
+      required: [date, weekday, status, is_override, is_closed, is_unlimited, is_recurring_closed, closed_by_holiday, quota_limit, quota_reserved, quota_confirmed, quota_available, actual_reserved, actual_confirmed, has_drift]
+      properties:
+        quota_id: { type: string, format: uuid, nullable: true }
+        date: { type: string, format: date }
+        weekday: { type: integer }
+        status: { type: string, enum: [AVAILABLE, FULL, CLOSED, UNLIMITED, CUTOFF_PASSED] }
+        is_override: { type: boolean }
+        is_closed: { type: boolean }
+        is_unlimited: { type: boolean }
+        is_recurring_closed: { type: boolean }
+        closed_by_holiday: { type: boolean }
+        holiday_name: { type: string, nullable: true }
+        holiday_is_national: { type: boolean, nullable: true }
+        quota_limit: { type: integer }
+        quota_reserved: { type: integer }
+        quota_confirmed: { type: integer }
+        quota_available: { type: integer }
+        actual_reserved: { type: integer }
+        actual_confirmed: { type: integer }
+        has_drift: { type: boolean }
+    PoQuotaCalendarSummaryDto:
+      type: object
+      required: [total_days, open_days, closed_days, full_days, unlimited_days, total_capacity, total_used, total_available, drift_days, total_drift_slots]
+      properties:
+        total_days: { type: integer }
+        open_days: { type: integer }
+        closed_days: { type: integer }
+        full_days: { type: integer }
+        unlimited_days: { type: integer }
+        total_capacity: { type: integer }
+        total_used: { type: integer }
+        total_available: { type: integer }
+        drift_days: { type: integer }
+        total_drift_slots: { type: integer }
+    PoQuotaCalendarDto:
+      type: object
+      required: [outlet_id, outlet_name, today_iso, daily_po_quota, po_quota_unlimited, closed_weekdays, auto_close_national_holidays, po_reservation_ttl_minutes, summary, days]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        today_iso: { type: string, format: date }
+        daily_po_quota: { type: integer }
+        po_quota_unlimited: { type: boolean }
+        closed_weekdays: { type: array, items: { type: integer } }
+        auto_close_national_holidays: { type: boolean }
+        po_cutoff_time: { type: string, nullable: true }
+        po_reservation_ttl_minutes: { type: integer }
+        summary: { $ref: '#/components/schemas/PoQuotaCalendarSummaryDto' }
+        days: { type: array, items: { $ref: '#/components/schemas/PoQuotaCalendarDayDto' } }
+    PoQuotaCalendarEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PoQuotaCalendarDto' } } }
+    PoQuotaOrderRefDto:
+      type: object
+      required: [id, order_no, status, fulfillment_type, quota_weight, counts_as]
+      properties:
+        id: { type: string, format: uuid }
+        order_no: { type: string }
+        queue_label: { type: string, nullable: true }
+        status: { type: string }
+        customer_name: { type: string, nullable: true }
+        fulfillment_type: { type: string }
+        quota_weight: { type: integer }
+        counts_as: { type: string, enum: [RESERVED, CONFIRMED, RELEASED] }
+        reservation_expires_at: { type: string, format: date-time, nullable: true }
+    PoQuotaOrderListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoQuotaOrderRefDto' } } } }
+    ReconcilePoQuotaRequest: { type: object, properties: { outlet_id: { type: string, format: uuid, nullable: true } } }
+    ReconcilePoQuotaResultDto: { type: object, required: [reconciled_count, total_delta_reserved, total_delta_confirmed], properties: { reconciled_count: { type: integer }, total_delta_reserved: { type: integer }, total_delta_confirmed: { type: integer } } }
+    ReconcilePoQuotaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ReconcilePoQuotaResultDto' } } }
+    HolidayEntryInput: { type: object, required: [holiday_date, name], properties: { holiday_date: { type: string, format: date }, name: { type: string }, is_national: { type: boolean } } }
+    HolidayItemDto: { type: object, required: [id, holiday_date, name, is_national, is_tenant_custom], properties: { id: { type: string, format: uuid }, holiday_date: { type: string, format: date }, name: { type: string }, is_national: { type: boolean }, is_tenant_custom: { type: boolean } } }
+    HolidayYearStatusDto: { type: object, required: [year, total_holidays, national_count, tenant_count, feed_configured, holidays], properties: { year: { type: integer }, total_holidays: { type: integer }, national_count: { type: integer }, tenant_count: { type: integer }, feed_configured: { type: boolean }, holidays: { type: array, items: { $ref: '#/components/schemas/HolidayItemDto' } } } }
+    HolidayYearStatusEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/HolidayYearStatusDto' } } }
+    ImportHolidaysRequest: { type: object, required: [entries], properties: { entries: { type: array, items: { $ref: '#/components/schemas/HolidayEntryInput' } } } }
+    HolidaySyncResultDto: { type: object, required: [year, fetched_or_received, inserted_count, skipped_count], properties: { year: { type: integer }, fetched_or_received: { type: integer }, inserted_count: { type: integer }, skipped_count: { type: integer } } }
+    HolidaySyncResultEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/HolidaySyncResultDto' } } }
     PoQuotaEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PoQuotaDto' } } }
     PoQuotaListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoQuotaDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -6305,12 +6453,14 @@ components:
         po_reservation_ttl_minutes: { type: integer }
     PoSlotDayDto:
       type: object
-      required: [date, quota_limit, quota_remaining, status]
+      required: [date, quota_limit, quota_remaining, is_unlimited, status]
       properties:
         date: { type: string, format: date }
         quota_limit: { type: integer }
         quota_remaining: { type: integer }
-        status: { type: string, enum: [AVAILABLE, FULL, CUTOFF_PASSED] }
+        is_unlimited: { type: boolean }
+        holiday_name: { type: string, nullable: true }
+        status: { type: string, enum: [AVAILABLE, FULL, CLOSED, UNLIMITED, CUTOFF_PASSED] }
         cutoff_time: { type: string, nullable: true }
     PoSlotDayListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/PoSlotDayDto' } } } }
     PublicProductDto:
