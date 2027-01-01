@@ -126,7 +126,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
             let (sup_id,): (Uuid,) = sqlx::query_as("SELECT id FROM suppliers WHERE tenant_id = $1 AND deleted_at IS NULL LIMIT 1").bind(oven_id).fetch_one(&mut *tx).await.unwrap();
             let (raw_item_id,): (Uuid,) = sqlx::query_as("SELECT id FROM inventory_items WHERE tenant_id = $1 AND sku_code = 'BHN-08' AND deleted_at IS NULL LIMIT 1").bind(oven_id).fetch_one(&mut *tx).await.unwrap();
 
-            let quote = create_quote(&mut tx, oven_id, CreateSupplierItemPriceRequest {
+            let quote = create_quote(&mut tx, oven_id, oven_owner, CreateSupplierItemPriceRequest {
                 supplier_id: sup_id, inventory_item_id: raw_item_id, purchase_unit_id: None,
                 pack_size_base_qty: Some("1000".to_owned()), pack_price: "12000".to_owned(),
                 lead_time_days: Some(2), moq_pack_qty: Some("1".to_owned()), is_active: Some(true),
@@ -317,7 +317,7 @@ async fn live_pg_product_studio_rls_lifecycle_and_guards() {
         sqlx::query("DELETE FROM product_variants WHERE tenant_id = $1 AND id = ANY($2)").bind(oven_id).bind(vec![launched_var_id, var_id]).execute(&mut *tx).await.unwrap();
         sqlx::query("DELETE FROM products WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(launched_prod_id).execute(&mut *tx).await.unwrap();
         sqlx::query("DELETE FROM inventory_items WHERE tenant_id = $1 AND id = ANY($2)").bind(oven_id).bind(vec![launched_inv_id, var_inv_id]).execute(&mut *tx).await.unwrap();
-        let _ = delete_quote(&mut tx, oven_id, quote_id).await;
+        let _ = delete_quote(&mut tx, oven_id, oven_owner, quote_id).await;
         sqlx::query("DELETE FROM supplier_item_prices WHERE tenant_id = $1 AND id = $2").bind(oven_id).bind(quote_id).execute(&mut *tx).await.unwrap();
         sqlx::query("DELETE FROM inventory_item_substitution_groups WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
         sqlx::query("UPDATE inventory_items SET substitution_group_id = NULL, substitution_group = NULL WHERE tenant_id = $1 AND substitution_group_id = $2").bind(oven_id).bind(sg_id).execute(&mut *tx).await.unwrap();
@@ -385,21 +385,21 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
         let f_no_fg = parse_inventory_item_filter(&InventoryItemQuery {
             exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
         }).unwrap();
-        let (rows, tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_no_fg, 1, 10).await.unwrap();
+        let (rows, tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_no_fg, 1, 10, true).await.unwrap();
         assert!(rows.iter().all(|r| r.item_type != "FINISHED_GOOD"));
         assert!(tot >= rows.len() as i64);
 
         let f_search = parse_inventory_item_filter(&InventoryItemQuery {
             search: Some("dcc".to_owned()), exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
         }).unwrap();
-        let (s_rows, s_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_search, 1, 10).await.unwrap();
+        let (s_rows, s_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_search, 1, 10, true).await.unwrap();
         assert!(s_tot >= 1 && s_rows.iter().all(|r| r.name.to_ascii_lowercase().contains("dcc") || r.sku_code.to_ascii_lowercase().contains("dcc")));
 
         let cat_id = s_rows[0].category_id;
         let f_cat = parse_inventory_item_filter(&InventoryItemQuery {
             category_id: Some(cat_id), exclude_type: Some("FINISHED_GOOD".to_owned()), ..Default::default()
         }).unwrap();
-        let (c_rows, c_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_cat, 1, 20).await.unwrap();
+        let (c_rows, c_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_cat, 1, 20, true).await.unwrap();
         assert!(c_tot >= 1 && c_rows.iter().all(|r| r.category_id == cat_id && r.item_type != "FINISHED_GOOD"));
 
         let target_ids = s_rows.iter().take(2).map(|r| r.id).collect::<Vec<_>>();
@@ -407,7 +407,7 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
             ids: Some(target_ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")),
             ..Default::default()
         }).unwrap();
-        let (h_rows, h_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_ids, 1, 10).await.unwrap();
+        let (h_rows, h_tot) = list_inventory_items_in_tx(&mut tx, oven_id, &f_ids, 1, 10, true).await.unwrap();
         assert_eq!(h_tot, target_ids.len() as i64);
         assert_eq!(h_rows.len(), target_ids.len());
 
@@ -516,7 +516,7 @@ async fn live_pg_enh13_item_search_filters_and_bep_defaults() {
             ids: Some(oven_ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")),
             ..Default::default()
         }).unwrap();
-        let (rows, tot) = list_inventory_items_in_tx(&mut tx, roti_id, &f_ids, 1, 10).await.unwrap();
+        let (rows, tot) = list_inventory_items_in_tx(&mut tx, roti_id, &f_ids, 1, 10, true).await.unwrap();
         assert_eq!(tot, 0);
         assert!(rows.is_empty());
         Ok(((), tx))

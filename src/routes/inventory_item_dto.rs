@@ -34,7 +34,7 @@ pub const SELECT_ITEM_SQL: &str =
          ORDER BY sip.quoted_at DESC, sip.created_at DESC LIMIT 1 \
      ) pq ON ii.preferred_supplier_id IS NOT NULL \
      LEFT JOIN public_media_assets pma_item \
-       ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id \
+       ON pma_item.id = ii.image_asset_id AND pma_item.tenant_id = ii.tenant_id AND pma_item.deleted_at IS NULL \
      LEFT JOIN LATERAL ( \
          SELECT p.image_asset_id FROM product_variants pv \
          JOIN products p ON p.id = pv.product_id AND p.tenant_id = pv.tenant_id AND p.deleted_at IS NULL \
@@ -43,7 +43,7 @@ pub const SELECT_ITEM_SQL: &str =
          ORDER BY pv.created_at ASC LIMIT 1 \
      ) lp ON TRUE \
      LEFT JOIN public_media_assets pma_prod \
-       ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id ";
+       ON pma_prod.id = lp.image_asset_id AND pma_prod.tenant_id = ii.tenant_id AND pma_prod.deleted_at IS NULL ";
 
 #[derive(sqlx::FromRow)]
 pub struct InventoryItemRow {
@@ -164,7 +164,8 @@ pub struct InventoryItemDto {
     pub base_unit_name: String,
     pub purchase_unit_id: Option<Uuid>,
     pub pack_size_base_qty: String,
-    pub reference_unit_cost: String,
+    pub reference_unit_cost: Option<String>,
+    pub cost_visible: bool,
     pub min_stock_alert: String,
     pub default_shelf_life_days: Option<i32>,
     pub default_storage_location_id: Option<Uuid>,
@@ -221,7 +222,13 @@ pub struct UpdateInventoryItemRequest {
     pub reference_unit_cost: Option<String>,
     pub min_stock_alert: Option<String>,
     pub default_shelf_life_days: Option<i32>,
+    #[serde(default)]
+    pub clear_shelf_life: Option<bool>,
     pub default_storage_location_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_storage_location: Option<bool>,
+    #[serde(default)]
+    pub clear_purchase_unit: Option<bool>,
     pub substitution_group: Option<String>,
     pub substitution_group_id: Option<Uuid>,
     pub substitution_memberships: Option<Vec<ItemSubstitutionMembershipInput>>,
@@ -238,7 +245,7 @@ pub struct UpdateInventoryItemRequest {
     pub clear_image: Option<bool>,
 }
 
-pub fn map_item_row(r: InventoryItemRow) -> InventoryItemDto {
+pub fn map_item_row(r: InventoryItemRow, include_cost: bool) -> InventoryItemDto {
     InventoryItemDto {
         id: r.id,
         sku_code: r.sku_code,
@@ -248,7 +255,8 @@ pub fn map_item_row(r: InventoryItemRow) -> InventoryItemDto {
         base_unit_id: r.base_unit_id,
         purchase_unit_id: r.purchase_unit_id,
         pack_size_base_qty: r.pack_size_base_qty.normalize().to_string(),
-        reference_unit_cost: r.reference_unit_cost.normalize().to_string(),
+        reference_unit_cost: include_cost.then(|| r.reference_unit_cost.normalize().to_string()),
+        cost_visible: include_cost,
         min_stock_alert: r.min_stock_alert.normalize().to_string(),
         default_shelf_life_days: r.default_shelf_life_days,
         default_storage_location_id: r.default_storage_location_id,
@@ -258,10 +266,14 @@ pub fn map_item_row(r: InventoryItemRow) -> InventoryItemDto {
         substitution_group_name: r.substitution_group_name,
         substitution_groups: Vec::new(),
         grams_per_base_unit: r.grams_per_base_unit.map(|v| v.normalize().to_string()),
-        preferred_supplier_id: r.preferred_supplier_id,
-        preferred_supplier_name: r.preferred_supplier_name,
-        preferred_supplier_pack_price: r.preferred_supplier_pack_price.map(|v| v.normalize().to_string()),
-        preferred_supplier_pack_size: r.preferred_supplier_pack_size.map(|v| v.normalize().to_string()),
+        preferred_supplier_id: include_cost.then_some(r.preferred_supplier_id).flatten(),
+        preferred_supplier_name: include_cost.then_some(r.preferred_supplier_name).flatten(),
+        preferred_supplier_pack_price: include_cost
+            .then_some(r.preferred_supplier_pack_price.map(|v| v.normalize().to_string()))
+            .flatten(),
+        preferred_supplier_pack_size: include_cost
+            .then_some(r.preferred_supplier_pack_size.map(|v| v.normalize().to_string()))
+            .flatten(),
         image_asset_id: r.image_asset_id,
         image_url: r.image_url,
         base_unit_code: r.base_unit_code,

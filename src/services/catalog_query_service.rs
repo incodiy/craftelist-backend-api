@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use crate::error::AppResult;
 use crate::routes::catalog_routes::{map_product, ProductDto, ProductRow};
-use crate::routes::catalog_variant_routes::{fetch_variants_for_product, ProductVariantDto};
+use crate::routes::catalog_variant_routes::{fetch_variants_for_products_batch, ProductVariantDto};
 use crate::services::master_service::{normalize_pagination, MasterPaginationQuery};
+use crate::services::master_validation::normalize_search;
 use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 
@@ -24,6 +25,8 @@ pub struct ListProductsQuery {
     pub fulfillment_mode: Option<String>,
     pub outlet_id: Option<Uuid>,
     pub in_stock_only: Option<bool>,
+    pub is_published_storefront: Option<bool>,
+    pub has_margin_erosion: Option<bool>,
 }
 
 fn norm_opt_trim(raw: Option<&str>) -> Option<String> {
@@ -97,9 +100,10 @@ pub async fn list_products_filtered_in_tx(
         per_page: q.per_page,
     });
     let search = norm_opt_trim(q.q.as_deref());
-    let like_q = search.as_ref().map(|s| format!("%{s}%"));
+    let like_q = normalize_search(q.q.as_deref());
     let barcode = norm_opt_trim(q.barcode.as_deref());
     let mode = normalize_fulfillment_filter(q.fulfillment_mode.as_deref());
+    let pub_filter = q.is_published_storefront;
     let outlet_id = q.outlet_id;
     let in_stock_only = q.in_stock_only.unwrap_or(false) && outlet_id.is_some();
     let today = if outlet_id.is_some() {
@@ -112,10 +116,10 @@ pub async fn list_products_filtered_in_tx(
         "SELECT COUNT(*) FROM products p \
          WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR p.category_id=$2) \
-           AND ($3::text IS NULL OR p.name ILIKE $3 OR p.slug ILIKE $3 OR EXISTS ( \
+           AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\\' OR p.slug ILIKE $3 ESCAPE '\\' OR EXISTS ( \
                  SELECT 1 FROM product_variants pv \
                  WHERE pv.tenant_id=p.tenant_id AND pv.product_id=p.id AND pv.deleted_at IS NULL \
-                   AND (pv.sku_code ILIKE $3 OR pv.name ILIKE $3 OR LOWER(COALESCE(pv.barcode,'')) = LOWER($4)) \
+                   AND (pv.sku_code ILIKE $3 ESCAPE '\\' OR pv.name ILIKE $3 ESCAPE '\\' OR LOWER(COALESCE(pv.barcode,'')) = LOWER($4)) \
                )) \
            AND ($5::text IS NULL OR EXISTS ( \
                  SELECT 1 FROM product_variants pv \
@@ -143,7 +147,8 @@ pub async fn list_products_filtered_in_tx(
                    AND pv.is_active=TRUE AND il.outlet_id=$8 AND il.deleted_at IS NULL \
                    AND il.has_negative_conflict=FALSE AND il.qty_remaining > 0 \
                    AND (il.expiry_date IS NULL OR il.expiry_date >= $9::date) \
-               ))",
+               )) \
+           AND ($10::boolean IS NULL OR p.is_published_storefront = $10)",
     )
     .bind(tenant_id)
     .bind(q.category_id)
@@ -154,6 +159,7 @@ pub async fn list_products_filtered_in_tx(
     .bind(in_stock_only)
     .bind(outlet_id)
     .bind(today)
+    .bind(pub_filter)
     .fetch_one(&mut **tx)
     .await
     .map_err(map_db_err)?;
@@ -164,13 +170,13 @@ pub async fn list_products_filtered_in_tx(
                 p.is_published_storefront, p.image_asset_id, m.public_url \
          FROM products p \
          LEFT JOIN public_media_assets m \
-           ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id \
+           ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id AND m.deleted_at IS NULL \
          WHERE p.tenant_id=$1 AND p.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR p.category_id=$2) \
-           AND ($3::text IS NULL OR p.name ILIKE $3 OR p.slug ILIKE $3 OR EXISTS ( \
+           AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\\' OR p.slug ILIKE $3 ESCAPE '\\' OR EXISTS ( \
                  SELECT 1 FROM product_variants pv \
                  WHERE pv.tenant_id=p.tenant_id AND pv.product_id=p.id AND pv.deleted_at IS NULL \
-                   AND (pv.sku_code ILIKE $3 OR pv.name ILIKE $3 OR LOWER(COALESCE(pv.barcode,'')) = LOWER($4)) \
+                   AND (pv.sku_code ILIKE $3 ESCAPE '\\' OR pv.name ILIKE $3 ESCAPE '\\' OR LOWER(COALESCE(pv.barcode,'')) = LOWER($4)) \
                )) \
            AND ($5::text IS NULL OR EXISTS ( \
                  SELECT 1 FROM product_variants pv \
@@ -199,6 +205,7 @@ pub async fn list_products_filtered_in_tx(
                    AND il.has_negative_conflict=FALSE AND il.qty_remaining > 0 \
                    AND (il.expiry_date IS NULL OR il.expiry_date >= $9::date) \
                )) \
+           AND ($10::boolean IS NULL OR p.is_published_storefront = $10) \
          ORDER BY \
            CASE WHEN $8::uuid IS NOT NULL AND EXISTS ( \
              SELECT 1 FROM product_variants pv \
@@ -209,7 +216,7 @@ pub async fn list_products_filtered_in_tx(
                AND il.has_negative_conflict=FALSE AND il.qty_remaining > 0 \
                AND (il.expiry_date IS NULL OR il.expiry_date >= $9::date) \
            ) THEN 0 ELSE 1 END ASC, \
-           p.created_at DESC LIMIT $10 OFFSET $11",
+           p.created_at DESC LIMIT $11 OFFSET $12",
     )
     .bind(tenant_id)
     .bind(q.category_id)
@@ -220,16 +227,37 @@ pub async fn list_products_filtered_in_tx(
     .bind(in_stock_only)
     .bind(outlet_id)
     .bind(today)
+    .bind(pub_filter)
     .bind(i64::from(per_page))
     .bind(i64::from(offset))
     .fetch_all(&mut **tx)
     .await
     .map_err(map_db_err)?;
 
+    let prod_ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let mut vars_map =
+        fetch_variants_for_products_batch(tx, tenant_id, &prod_ids, include_cost).await?;
+    let plan_rows: Vec<(Uuid, Uuid)> = if prod_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT DISTINCT ON (launched_product_id) launched_product_id, id \
+             FROM product_plans \
+             WHERE tenant_id=$1 AND launched_product_id = ANY($2) AND deleted_at IS NULL \
+             ORDER BY launched_product_id, updated_at DESC",
+        )
+        .bind(tenant_id)
+        .bind(&prod_ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?
+    };
+    let plan_map: HashMap<Uuid, Uuid> = plan_rows.into_iter().collect();
+
     let mut out = Vec::with_capacity(rows.len());
     let mut item_ids: Vec<Uuid> = Vec::new();
     for r in rows {
-        let mut vars = fetch_variants_for_product(tx, tenant_id, r.0, include_cost).await?;
+        let mut vars = vars_map.remove(&r.0).unwrap_or_default();
         if let Some(m) = mode {
             vars.retain(|v| variant_matches_mode(v, m));
         }
@@ -245,7 +273,9 @@ pub async fn list_products_filtered_in_tx(
                 item_ids.push(v.linked_inventory_item_id);
             }
         }
-        out.push(map_product(r, vars));
+        let mut dto = map_product(r, vars);
+        dto.source_plan_id = plan_map.get(&dto.id).copied();
+        out.push(dto);
     }
 
     if let Some(oid) = outlet_id {
@@ -265,26 +295,7 @@ pub async fn list_products_filtered_in_tx(
         };
         let min_map: HashMap<Uuid, Option<Decimal>> = min_rows.into_iter().collect();
 
-        let prod_ids: Vec<Uuid> = out.iter().map(|p| p.id).collect();
-        let plan_rows: Vec<(Uuid, Uuid)> = if prod_ids.is_empty() {
-            Vec::new()
-        } else {
-            sqlx::query_as(
-                "SELECT DISTINCT ON (launched_product_id) launched_product_id, id \
-                 FROM product_plans \
-                 WHERE tenant_id=$1 AND launched_product_id = ANY($2) AND deleted_at IS NULL \
-                 ORDER BY launched_product_id, updated_at DESC",
-            )
-            .bind(tenant_id)
-            .bind(&prod_ids)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(map_db_err)?
-        };
-        let plan_map: HashMap<Uuid, Uuid> = plan_rows.into_iter().collect();
-
         for prod in &mut out {
-            prod.source_plan_id = plan_map.get(&prod.id).copied();
             for v in &mut prod.variants {
                 if let Some((qty, exp)) = stock_map.get(&v.linked_inventory_item_id) {
                     v.available_qty = Some(round_scale4(*qty).to_string());
@@ -300,5 +311,11 @@ pub async fn list_products_filtered_in_tx(
         }
     }
 
-    Ok((out, tot.0, page, per_page))
+    let mut total_count = tot.0;
+    if q.has_margin_erosion == Some(true) && include_cost {
+        out.retain(|p| p.variants.iter().any(|v| v.is_margin_eroded));
+        total_count = out.len() as i64;
+    }
+
+    Ok((out, total_count, page, per_page))
 }

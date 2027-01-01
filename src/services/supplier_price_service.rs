@@ -2,15 +2,16 @@
 
 use std::collections::HashMap;
 
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use craftelist_core::{compute_unit_cost_from_pack, round_scale4};
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::services::catalog_service::{ensure_inventory_item_owned, ensure_unit_owned};
+use crate::services::catalog_service::{ensure_inventory_item_owned, ensure_unit_owned, insert_catalog_audit};
 use crate::services::master_validation::validate_opt_text_len;
+use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_types::{map_db_err, parse_non_neg_dec, parse_pos_dec};
 use crate::services::supplier_price_types::{
     CreateSupplierItemPriceRequest, SupplierItemPriceDto, UpdateSupplierItemPriceRequest,
@@ -111,7 +112,7 @@ pub async fn upsert_preferred_quote_in_tx(
     pack_price: Decimal,
 ) -> AppResult<Decimal> {
     let unit_price = compute_unit_price_base(pack_price, pack_size)?;
-    let today = Utc::now().date_naive();
+    let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM supplier_item_prices \
          WHERE tenant_id = $1 AND supplier_id = $2 AND inventory_item_id = $3 \
@@ -214,7 +215,7 @@ pub async fn list_in_tx(
     page: u32,
     per_page: u32,
 ) -> AppResult<(Vec<SupplierItemPriceDto>, i64)> {
-    let today = Utc::now().date_naive();
+    let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
     let off = i64::from((page - 1) * per_page);
     let tot: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM supplier_item_prices sip \
@@ -245,7 +246,7 @@ pub async fn get_in_tx(
     tenant_id: Uuid,
     id: Uuid,
 ) -> AppResult<Option<SupplierItemPriceDto>> {
-    let today = Utc::now().date_naive();
+    let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
     let sql = format!("{SEL_PRICE} WHERE sip.id = $1 AND sip.tenant_id = $2 AND sip.deleted_at IS NULL");
     let row: Option<PriceRow> = sqlx::query_as(&sql)
         .bind(id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_db_err)?;
@@ -255,6 +256,7 @@ pub async fn get_in_tx(
 pub async fn create_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     req: CreateSupplierItemPriceRequest,
 ) -> AppResult<SupplierItemPriceDto> {
     ensure_supplier_owned(tx, tenant_id, req.supplier_id, "supplier_id").await?;
@@ -275,7 +277,8 @@ pub async fn create_in_tx(
     if req.lead_time_days.is_some_and(|d| d < 0) {
         return Err(AppError::validation("lead_time_days", "Lead time tidak boleh negatif"));
     }
-    let quoted_at = req.quoted_at.unwrap_or_else(|| Utc::now().date_naive());
+    let (local_today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
+    let quoted_at = req.quoted_at.unwrap_or(local_today);
     if req.expires_at.is_some_and(|e| e < quoted_at) {
         return Err(AppError::validation("expires_at", "Tanggal kedaluwarsa tidak boleh sebelum tanggal penawaran"));
     }
@@ -292,12 +295,17 @@ pub async fn create_in_tx(
     .bind(req.lead_time_days).bind(moq).bind(req.is_active.unwrap_or(true))
     .bind(quoted_at).bind(req.expires_at).bind(&notes)
     .execute(&mut **tx).await.map_err(map_db_err)?;
+    insert_catalog_audit(
+        tx, tenant_id, actor_user_id, "SUPPLIER_PRICE_CREATE", "supplier_item_prices", id,
+        serde_json::json!({ "supplier_id": req.supplier_id, "inventory_item_id": req.inventory_item_id, "pack_price": pack_price.to_string(), "unit_price_base": unit_price_base.to_string() }),
+    ).await?;
     get_in_tx(tx, tenant_id, id).await?.ok_or_else(|| AppError::Internal("Gagal memuat penawaran baru".to_owned()))
 }
 
 pub async fn update_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     id: Uuid,
     req: UpdateSupplierItemPriceRequest,
 ) -> AppResult<Option<SupplierItemPriceDto>> {
@@ -354,12 +362,17 @@ pub async fn update_in_tx(
     .bind(req.is_active).bind(next_quoted).bind(next_exp)
     .bind(req.clear_notes.unwrap_or(false)).bind(&notes)
     .execute(&mut **tx).await.map_err(map_db_err)?;
+    insert_catalog_audit(
+        tx, tenant_id, actor_user_id, "SUPPLIER_PRICE_UPDATE", "supplier_item_prices", id,
+        serde_json::json!({ "old_pack_price": ex_price.to_string(), "new_pack_price": next_price.to_string(), "new_unit_price_base": next_unit_price.to_string() }),
+    ).await?;
     get_in_tx(tx, tenant_id, id).await
 }
 
 pub async fn delete_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     id: Uuid,
 ) -> AppResult<bool> {
     let used: (i64,) = sqlx::query_as(
@@ -374,5 +387,11 @@ pub async fn delete_in_tx(
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
     )
     .bind(id).bind(tenant_id).execute(&mut **tx).await.map_err(map_db_err)?;
+    if res.rows_affected() > 0 {
+        insert_catalog_audit(
+            tx, tenant_id, actor_user_id, "SUPPLIER_PRICE_DELETE", "supplier_item_prices", id,
+            serde_json::json!({}),
+        ).await?;
+    }
     Ok(res.rows_affected() > 0)
 }

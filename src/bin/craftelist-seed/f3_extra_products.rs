@@ -195,7 +195,86 @@ pub async fn run_f3_extra_products(pool: &PgPool, tctx: &SeedTenantContext) -> A
                 .bind(&lot_code).bind(exp).bind(qty).bind(total_val).bind(cogs)
                 .execute(&mut *tx).await?;
             }
+
+            // Ensure active recipe exists so live_hpp_murni_low & SP-06 margin detection work
+            let rec_ex: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM recipes WHERE tenant_id=$1 AND output_inventory_item_id=$2 AND is_active=TRUE AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(tid).bind(item_id).fetch_optional(&mut *tx).await?;
+            if rec_ex.is_none() {
+                let ing_row: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM inventory_items WHERE tenant_id=$1 AND item_type='RAW_MATERIAL'::inventory_item_type AND deleted_at IS NULL ORDER BY sku_code ASC LIMIT 1",
+                )
+                .bind(tid).fetch_optional(&mut *tx).await?;
+                if let Some((ing_id,)) = ing_row {
+                    let rid = Uuid::now_v7();
+                    sqlx::query(
+                        "INSERT INTO recipes \
+                            (id, tenant_id, output_inventory_item_id, name, version, is_active, \
+                             base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
+                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
+                         VALUES ($1,$2,$3,$4,1,TRUE,1,4,20,30,10,20,5,30,50)",
+                    )
+                    .bind(rid).bind(tid).bind(item_id).bind(format!("Resep {}", s.name))
+                    .execute(&mut *tx).await?;
+                    sqlx::query(
+                        "INSERT INTO recipe_ingredients \
+                            (id, tenant_id, recipe_id, inventory_item_id, qty_per_base_recipe, scales_with_yield, is_packaging) \
+                         VALUES ($1,$2,$3,$4,250,TRUE,FALSE)",
+                    )
+                    .bind(Uuid::now_v7()).bind(tid).bind(rid).bind(ing_id)
+                    .execute(&mut *tx).await?;
+                }
+            }
         }
+
+        // Also ensure RSK-12 (Roti Sobek Isi 12) has an active recipe
+        let rsk12_item: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM inventory_items WHERE tenant_id=$1 AND UPPER(sku_code)='RSK-12' AND deleted_at IS NULL LIMIT 1",
+        )
+        .bind(tid).fetch_optional(&mut *tx).await?;
+        if let Some((rsk12_id,)) = rsk12_item {
+            let rec_ex: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM recipes WHERE tenant_id=$1 AND output_inventory_item_id=$2 AND is_active=TRUE AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(tid).bind(rsk12_id).fetch_optional(&mut *tx).await?;
+            if rec_ex.is_none() {
+                let ing_row: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM inventory_items WHERE tenant_id=$1 AND UPPER(sku_code)='BHN-08' AND deleted_at IS NULL LIMIT 1",
+                )
+                .bind(tid).fetch_optional(&mut *tx).await?;
+                if let Some((ing_id,)) = ing_row {
+                    let rid = Uuid::now_v7();
+                    sqlx::query(
+                        "INSERT INTO recipes \
+                            (id, tenant_id, output_inventory_item_id, name, version, is_active, \
+                             base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
+                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
+                         VALUES ($1,$2,$3,'Resep Roti Sobek Keju Isi 12',1,TRUE,1,2,20,30,10,20,5,30,50)",
+                    )
+                    .bind(rid).bind(tid).bind(rsk12_id).execute(&mut *tx).await?;
+                    sqlx::query(
+                        "INSERT INTO recipe_ingredients \
+                            (id, tenant_id, recipe_id, inventory_item_id, qty_per_base_recipe, scales_with_yield, is_packaging) \
+                         VALUES ($1,$2,$3,$4,500,TRUE,FALSE)",
+                    )
+                    .bind(Uuid::now_v7()).bind(tid).bind(rid).bind(ing_id)
+                    .execute(&mut *tx).await?;
+                }
+            }
+        }
+
+        // Backfill product_images primary rows for any oven-ibu product with image_asset_id
+        sqlx::query(
+            "INSERT INTO product_images (id, tenant_id, product_id, media_asset_id, sort_order, is_primary) \
+             SELECT gen_random_uuid(), p.tenant_id, p.id, p.image_asset_id, 0, TRUE \
+             FROM products p \
+             JOIN public_media_assets m ON m.id=p.image_asset_id AND m.tenant_id=p.tenant_id AND m.deleted_at IS NULL \
+             WHERE p.tenant_id=$1 AND p.deleted_at IS NULL AND p.image_asset_id IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM product_images pi WHERE pi.tenant_id=p.tenant_id AND pi.product_id=p.id AND pi.is_primary=TRUE) \
+             ON CONFLICT (tenant_id, product_id, media_asset_id) DO NOTHING",
+        )
+        .bind(tid).execute(&mut *tx).await?;
         Ok(((), tx))
     })
     .await

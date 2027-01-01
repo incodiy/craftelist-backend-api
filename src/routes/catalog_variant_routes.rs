@@ -12,7 +12,6 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::master_routes::non_empty;
 use crate::services::catalog_service::{
@@ -22,6 +21,7 @@ use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
 use crate::services::recipe_hpp_types::{
     map_db_err, norm_opt_str, parse_non_neg_dec, parse_opt_dec, HppSimulateInput,
 };
+use crate::services::tenant_rbac_service::{can_view_catalog_costs_in_tx, ensure_catalog_manage_in_tx};
 use crate::AppState;
 
 const VALID_MODES: &[&str] = &["MADE_TO_STOCK", "MADE_TO_ORDER_PO", "HYBRID"];
@@ -91,6 +91,10 @@ pub struct UpdateProductVariantRequest {
     pub po_quota_weight: Option<i32>,
     pub selling_price: Option<String>,
     pub weight_gram: Option<String>,
+    #[serde(default)]
+    pub clear_barcode: Option<bool>,
+    #[serde(default)]
+    pub clear_weight_gram: Option<bool>,
     pub prep_time_minutes: Option<i32>,
     pub po_lead_time_hours: Option<i32>,
     pub is_active: Option<bool>,
@@ -167,8 +171,8 @@ async fn map_variant_with_recipe(
         linked_inventory_item_id: r.5,
         product_fulfillment_mode: r.6,
         po_quota_weight: r.7,
-        selling_price: r.8.to_string(),
-        weight_gram: r.9.map(|v| v.to_string()),
+        selling_price: r.8.normalize().to_string(),
+        weight_gram: r.9.map(|v| v.normalize().to_string()),
         prep_time_minutes: r.10,
         po_lead_time_hours: r.11,
         is_active: r.12,
@@ -204,22 +208,26 @@ pub(crate) async fn enrich_variant_dto(
     map_variant_with_recipe(tx, tenant_id, r, include_cost, recipe_id).await
 }
 
-pub(crate) async fn fetch_variants_for_product(
+pub(crate) async fn fetch_variants_for_products_batch(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    product_id: Uuid,
+    product_ids: &[Uuid],
     include_cost: bool,
-) -> AppResult<Vec<ProductVariantDto>> {
+) -> AppResult<HashMap<Uuid, Vec<ProductVariantDto>>> {
+    let mut map: HashMap<Uuid, Vec<ProductVariantDto>> = HashMap::new();
+    if product_ids.is_empty() {
+        return Ok(map);
+    }
     let rows: Vec<VariantRow> = sqlx::query_as(
         "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                 product_fulfillment_mode::text, po_quota_weight, selling_price, \
                 weight_gram, prep_time_minutes, po_lead_time_hours, is_active \
          FROM product_variants \
-         WHERE tenant_id=$1 AND product_id=$2 AND deleted_at IS NULL \
-         ORDER BY created_at ASC",
+         WHERE tenant_id=$1 AND product_id = ANY($2) AND deleted_at IS NULL \
+         ORDER BY product_id, created_at ASC",
     )
     .bind(tenant_id)
-    .bind(product_id)
+    .bind(product_ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(map_db_err)?;
@@ -243,12 +251,24 @@ pub(crate) async fn fetch_variants_for_product(
         HashMap::new()
     };
 
-    let mut out = Vec::with_capacity(rows.len());
     for r in rows {
+        let pid = r.1;
         let rid = recipe_map.get(&r.5).copied();
-        out.push(map_variant_with_recipe(tx, tenant_id, r, include_cost, rid).await?);
+        let dto = map_variant_with_recipe(tx, tenant_id, r, include_cost, rid).await?;
+        map.entry(pid).or_default().push(dto);
     }
-    Ok(out)
+    Ok(map)
+}
+
+pub(crate) async fn fetch_variants_for_product(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    product_id: Uuid,
+    include_cost: bool,
+) -> AppResult<Vec<ProductVariantDto>> {
+    let mut map =
+        fetch_variants_for_products_batch(tx, tenant_id, &[product_id], include_cost).await?;
+    Ok(map.remove(&product_id).unwrap_or_default())
 }
 
 pub async fn list_variants(
@@ -256,13 +276,18 @@ pub async fn list_variants(
     ctx: TenantContext,
     Path(product_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ProductVariantDto>>>> {
-    let include_cost = ctx.user.is_superadmin
-        || matches!(ctx.role.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_KITCHEN);
     let out = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let include_cost = can_view_catalog_costs_in_tx(
+                &mut tx,
+                ctx.tenant_id,
+                &ctx.role,
+                ctx.user.is_superadmin,
+            )
+            .await?;
             let v =
                 fetch_variants_for_product(&mut tx, ctx.tenant_id, product_id, include_cost)
                     .await?;
@@ -279,7 +304,6 @@ pub async fn create_variant(
     Path(product_id): Path<Uuid>,
     Json(req): Json<CreateProductVariantRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<ProductVariantDto>>)> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let sku = non_empty("sku_code", &req.sku_code)?;
     let name = non_empty("name", &req.name)?;
     let mode = validate_fulfillment_mode(req.product_fulfillment_mode.as_deref())?;
@@ -298,6 +322,8 @@ pub async fn create_variant(
     let dto = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
+            let include_cost = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             ensure_inventory_item_owned(&mut tx, ctx.tenant_id, req.linked_inventory_item_id, "linked_inventory_item_id").await?;
             let prod_ok: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT id FROM products WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
@@ -325,7 +351,7 @@ pub async fn create_variant(
                 "CATALOG_VARIANT_CREATE", "product_variants", id,
                 serde_json::json!({ "product_id": product_id, "sku_code": sku }),
             ).await?;
-            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, r, true).await?;
+            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, r, include_cost).await?;
             Ok((enriched, tx))
         },
     ).await?;
@@ -338,7 +364,6 @@ pub async fn update_variant(
     Path((product_id, variant_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<UpdateProductVariantRequest>,
 ) -> AppResult<Json<ApiEnvelope<ProductVariantDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let next_sku = match req.sku_code.as_deref() { Some(s) => Some(non_empty("sku_code", s)?), None => None };
     let next_name = match req.name.as_deref() { Some(s) => Some(non_empty("name", s)?), None => None };
     let next_mode = match req.product_fulfillment_mode.as_deref() { Some(s) => Some(validate_fulfillment_mode(Some(s))?), None => None };
@@ -349,10 +374,14 @@ pub async fn update_variant(
     let next_wgram = match req.weight_gram.as_deref() { Some(s) if !s.trim().is_empty() => parse_opt_dec("weight_gram", Some(s))?, _ => None };
     let next_prep = match req.prep_time_minutes { Some(m) => Some(validate_prep_time(m)?), None => None };
     let next_po_lead = match req.po_lead_time_hours { Some(h) => Some(validate_po_lead_time(h)?), None => None };
+    let clear_barcode = req.clear_barcode.unwrap_or(false);
+    let clear_wgram = req.clear_weight_gram.unwrap_or(false);
 
     let dto = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
+            let include_cost = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             let ex: Option<VariantRow> = sqlx::query_as(
                 "SELECT id, product_id, sku_code, name, barcode, linked_inventory_item_id, \
                         product_fulfillment_mode::text, po_quota_weight, selling_price, \
@@ -370,11 +399,11 @@ pub async fn update_variant(
             }
             let sku = next_sku.unwrap_or(cur.2);
             let name = next_name.unwrap_or(cur.3);
-            let barcode = match req.barcode { Some(b) => norm_opt_str(Some(b)), None => cur.4 };
+            let barcode = if clear_barcode { None } else { match req.barcode { Some(b) => norm_opt_str(Some(b)), None => cur.4 } };
             let mode = next_mode.unwrap_or(cur.6);
             let weight = req.po_quota_weight.unwrap_or(cur.7);
             let price = next_price.unwrap_or(cur.8);
-            let w_gram = next_wgram.or(cur.9);
+            let w_gram = if clear_wgram { None } else { next_wgram.or(cur.9) };
             let prep_time = next_prep.unwrap_or(cur.10);
             let po_lead = next_po_lead.unwrap_or(cur.11);
             let is_active = req.is_active.unwrap_or(cur.12);
@@ -399,7 +428,7 @@ pub async fn update_variant(
                 "CATALOG_VARIANT_UPDATE", "product_variants", variant_id,
                 serde_json::json!({ "sku_code": sku, "is_active": is_active }),
             ).await?;
-            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, row, true).await?;
+            let enriched = enrich_variant_dto(&mut tx, ctx.tenant_id, row, include_cost).await?;
             Ok((Some(enriched), tx))
         },
     ).await?;
@@ -414,10 +443,10 @@ pub async fn delete_variant(
     ctx: TenantContext,
     Path((product_id, variant_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let n = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             guard_delete_variant(&mut tx, ctx.tenant_id, variant_id).await?;
             let res = sqlx::query(
                 "UPDATE product_variants SET deleted_at=NOW(), is_active=false, updated_at=NOW() \

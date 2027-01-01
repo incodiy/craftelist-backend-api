@@ -11,6 +11,8 @@ use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
+use crate::services::catalog_service::insert_catalog_audit;
+use crate::services::tenant_rbac_service::ensure_catalog_manage_in_tx;
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -67,7 +69,7 @@ async fn fetch_gallery(
         "SELECT pi.id, pi.product_id, pi.media_asset_id, m.public_url, m.title,
                 pi.sort_order, pi.is_primary, pi.created_at
          FROM product_images pi
-         JOIN public_media_assets m ON m.id = pi.media_asset_id AND m.tenant_id = pi.tenant_id
+         JOIN public_media_assets m ON m.id = pi.media_asset_id AND m.tenant_id = pi.tenant_id AND m.deleted_at IS NULL
          WHERE pi.tenant_id = $1 AND pi.product_id = $2
          ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.created_at ASC",
     )
@@ -118,7 +120,6 @@ pub async fn replace_product_images(
     Path(product_id): Path<Uuid>,
     Json(req): Json<ReplaceProductImagesRequest>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ProductImageDto>>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     if req.items.len() > 12 {
         return Err(AppError::validation("items", "Maksimal 12 foto per galeri produk"));
     }
@@ -128,6 +129,7 @@ pub async fn replace_product_images(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             let ok: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT id FROM products WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL FOR UPDATE",
             )
@@ -205,6 +207,17 @@ pub async fn replace_product_images(
             .bind(ctx.tenant_id)
             .bind(primary_asset_id)
             .execute(&mut *tx)
+            .await?;
+
+            insert_catalog_audit(
+                &mut tx,
+                ctx.tenant_id,
+                ctx.user.user_id,
+                "CATALOG_PRODUCT_IMAGES_SET",
+                "product_images",
+                product_id,
+                serde_json::json!({ "count": dedup.len(), "primary_asset_id": primary_asset_id }),
+            )
             .await?;
 
             let out = fetch_gallery(&mut tx, ctx.tenant_id, product_id).await?;

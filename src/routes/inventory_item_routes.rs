@@ -30,6 +30,7 @@ use crate::services::substitution_group_service::resolve_dual_sub_group;
 use crate::services::supplier_price_service::{
     compute_unit_price_base, ensure_supplier_owned, upsert_preferred_quote_in_tx,
 };
+use crate::services::tenant_rbac_service::{can_view_catalog_costs_in_tx, ensure_catalog_manage_in_tx};
 use crate::AppState;
 
 fn validate_item_type(raw: &str) -> AppResult<String> {
@@ -42,6 +43,7 @@ pub async fn list_inventory_items_in_tx(
     filter: &InventoryItemFilter,
     page: u32,
     per_page: u32,
+    include_cost: bool,
 ) -> AppResult<(Vec<InventoryItemDto>, i64)> {
     let off = (page - 1) * per_page;
     let where_clause = "WHERE ii.tenant_id = $1 AND ii.deleted_at IS NULL \
@@ -67,7 +69,7 @@ pub async fn list_inventory_items_in_tx(
     let mut ms_map = list_memberships_for_items(tx, tenant_id, &row_ids).await?;
     let items = rows.into_iter().map(|r| {
         let id = r.id;
-        let mut dto = map_item_row(r);
+        let mut dto = map_item_row(r, include_cost);
         dto.substitution_groups = ms_map.remove(&id).unwrap_or_default();
         dto
     }).collect();
@@ -86,7 +88,8 @@ pub async fn list_inventory_items(
     let (items, tot) = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
-            let out = list_inventory_items_in_tx(&mut tx, ctx.tenant_id, &filter, p, pp).await?;
+            let cost_ok = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
+            let out = list_inventory_items_in_tx(&mut tx, ctx.tenant_id, &filter, p, pp, cost_ok).await?;
             Ok((out, tx))
         },
     ).await?;
@@ -102,11 +105,13 @@ pub async fn get_inventory_item(
     let res: Option<(
         InventoryItemRow,
         Vec<crate::services::item_substitution_service::ItemSubstitutionMembershipDto>,
+        bool,
     )> = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let cost_ok = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             let sql = format!(
                 "{SELECT_ITEM_SQL} WHERE ii.id = $1 AND ii.tenant_id = $2 AND ii.deleted_at IS NULL"
             );
@@ -119,7 +124,7 @@ pub async fn get_inventory_item(
             let out = match r {
                 Some(row) => {
                     let mut map = list_memberships_for_items(&mut tx, ctx.tenant_id, &[row.id]).await?;
-                    Some((row, map.remove(&item_id).unwrap_or_default()))
+                    Some((row, map.remove(&item_id).unwrap_or_default(), cost_ok))
                 }
                 None => None,
             };
@@ -127,12 +132,12 @@ pub async fn get_inventory_item(
         },
     )
     .await?;
-    let Some((r, mships)) = res else {
+    let Some((r, mships, cost_ok)) = res else {
         return Err(AppError::NotFound(
             "Item persediaan tidak ditemukan".to_owned(),
         ));
     };
-    let mut dto = map_item_row(r);
+    let mut dto = map_item_row(r, cost_ok);
     dto.substitution_groups = mships;
     Ok(Json(ApiEnvelope::ok(dto, "Detail item persediaan")))
 }
@@ -142,7 +147,6 @@ pub async fn create_inventory_item(
     ctx: TenantContext,
     Json(req): Json<CreateInventoryItemRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<InventoryItemDto>>)> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let sku = non_empty("sku_code", &req.sku_code)?;
     let name = non_empty("name", &req.name)?;
     let item_type = validate_item_type(&req.item_type)?;
@@ -179,11 +183,14 @@ pub async fn create_inventory_item(
     let row: (
         InventoryItemRow,
         Vec<crate::services::item_substitution_service::ItemSubstitutionMembershipDto>,
+        bool,
     ) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
+            let cost_ok = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             ensure_category_owned(&mut tx, ctx.tenant_id, req.category_id).await?;
             ensure_unit_owned(&mut tx, ctx.tenant_id, req.base_unit_id, "base_unit_id").await?;
             if let Some(pu) = req.purchase_unit_id {
@@ -242,12 +249,12 @@ pub async fn create_inventory_item(
             let sql = format!("{SELECT_ITEM_SQL} WHERE ii.id = $1 AND ii.tenant_id = $2");
             let r: InventoryItemRow = sqlx::query_as(&sql).bind(id).bind(ctx.tenant_id).fetch_one(&mut *tx).await.map_err(map_db_err)?;
             let mut m_map = list_memberships_for_items(&mut tx, ctx.tenant_id, &[id]).await?;
-            Ok(((r, m_map.remove(&id).unwrap_or_default()), tx))
+            Ok(((r, m_map.remove(&id).unwrap_or_default(), cost_ok), tx))
         },
     )
     .await?;
 
-    let mut dto = map_item_row(row.0);
+    let mut dto = map_item_row(row.0, row.2);
     dto.substitution_groups = row.1;
     Ok((
         StatusCode::CREATED,
@@ -261,7 +268,6 @@ pub async fn update_inventory_item(
     Path(item_id): Path<Uuid>,
     Json(req): Json<UpdateInventoryItemRequest>,
 ) -> AppResult<Json<ApiEnvelope<InventoryItemDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     if req.default_shelf_life_days.is_some_and(|d| d < 0) {
         return Err(AppError::validation(
             "default_shelf_life_days",
@@ -306,13 +312,19 @@ pub async fn update_inventory_item(
     let clear_sg = req.clear_substitution_group.unwrap_or(false);
     let clear_grams = req.clear_grams_per_base_unit.unwrap_or(false);
     let clear_pref = req.clear_preferred_supplier.unwrap_or(false);
+    let clear_shelf = req.clear_shelf_life.unwrap_or(false);
+    let clear_loc = req.clear_storage_location.unwrap_or(false);
+    let clear_pu = req.clear_purchase_unit.unwrap_or(false);
 
     let row: Option<(
         InventoryItemRow,
         Vec<crate::services::item_substitution_service::ItemSubstitutionMembershipDto>,
+        bool,
     )> = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
+            let cost_ok = can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             let sql_get = format!("{SELECT_ITEM_SQL} WHERE ii.id = $1 AND ii.tenant_id = $2 AND ii.deleted_at IS NULL");
             let existing: Option<InventoryItemRow> = sqlx::query_as(&sql_get)
                 .bind(item_id).bind(ctx.tenant_id).fetch_optional(&mut *tx).await.map_err(map_db_err)?;
@@ -322,8 +334,8 @@ pub async fn update_inventory_item(
 
             let cat_id = req.category_id.unwrap_or(ex.category_id);
             let base_uid = req.base_unit_id.unwrap_or(ex.base_unit_id);
-            let pur_uid = req.purchase_unit_id.or(ex.purchase_unit_id);
-            let loc_id = req.default_storage_location_id.or(ex.default_storage_location_id);
+            let pur_uid = if clear_pu { None } else { req.purchase_unit_id.or(ex.purchase_unit_id) };
+            let loc_id = if clear_loc { None } else { req.default_storage_location_id.or(ex.default_storage_location_id) };
             let img_id = if clear_image { None } else { req.image_asset_id.or(ex.image_asset_id) };
             let pref_sup = if clear_pref { None } else { req.preferred_supplier_id.or(ex.preferred_supplier_id) };
             let grams = if clear_grams { None } else { next_grams.or(ex.grams_per_base_unit) };
@@ -332,8 +344,8 @@ pub async fn update_inventory_item(
             if req.base_unit_id.is_some() { ensure_unit_owned(&mut tx, ctx.tenant_id, base_uid, "base_unit_id").await?; }
             if let Some(pu) = req.purchase_unit_id { ensure_unit_owned(&mut tx, ctx.tenant_id, pu, "purchase_unit_id").await?; }
             if let Some(sp) = req.preferred_supplier_id { ensure_supplier_owned(&mut tx, ctx.tenant_id, sp, "preferred_supplier_id").await?; }
-            if req.default_storage_location_id.is_some() { ensure_storage_location_owned(&mut tx, ctx.tenant_id, loc_id).await?; }
-            if req.image_asset_id.is_some() { ensure_media_asset_owned(&mut tx, ctx.tenant_id, img_id).await?; }
+            if !clear_loc && req.default_storage_location_id.is_some() { ensure_storage_location_owned(&mut tx, ctx.tenant_id, loc_id).await?; }
+            if !clear_image && req.image_asset_id.is_some() { ensure_media_asset_owned(&mut tx, ctx.tenant_id, img_id).await?; }
 
             let (sg_id, sg_code) = if let Some(ref list) = memberships_in {
                 sync_item_memberships(&mut tx, ctx.tenant_id, item_id, list).await?
@@ -348,16 +360,17 @@ pub async fn update_inventory_item(
                 (ex.substitution_group_id, ex.substitution_group)
             };
 
+            let old_cost = ex.reference_unit_cost;
             let sku = next_sku.unwrap_or(ex.sku_code);
             let name = next_name.unwrap_or(ex.name);
             let item_type = next_type.unwrap_or(ex.item_type);
             let pack = next_pack.unwrap_or(ex.pack_size_base_qty);
             let cost = match next_pack_price {
                 Some(pp) => compute_unit_price_base(pp, pack)?,
-                None => next_cost.unwrap_or(ex.reference_unit_cost),
+                None => next_cost.unwrap_or(old_cost),
             };
             let min_alert = next_min.unwrap_or(ex.min_stock_alert);
-            let shelf = req.default_shelf_life_days.or(ex.default_shelf_life_days);
+            let shelf = if clear_shelf { None } else { req.default_shelf_life_days.or(ex.default_shelf_life_days) };
 
             sqlx::query(
                 "UPDATE inventory_items \
@@ -381,9 +394,16 @@ pub async fn update_inventory_item(
                 }
             }
 
+            let m_count = memberships_in.as_ref().map(|l| l.len()).unwrap_or(0);
             insert_catalog_audit(
                 &mut tx, ctx.tenant_id, ctx.user.user_id, "CATALOG_ITEM_UPDATE",
-                "inventory_items", item_id, serde_json::json!({ "sku_code": sku }),
+                "inventory_items", item_id,
+                serde_json::json!({
+                    "sku_code": sku,
+                    "old_cost": old_cost.normalize().to_string(),
+                    "new_cost": cost.normalize().to_string(),
+                    "substitution_group_count": m_count
+                }),
             ).await?;
 
             let refreshed: Option<InventoryItemRow> = sqlx::query_as(&sql_get)
@@ -391,7 +411,7 @@ pub async fn update_inventory_item(
             let out = match refreshed {
                 Some(r) => {
                     let mut m_map = list_memberships_for_items(&mut tx, ctx.tenant_id, &[item_id]).await?;
-                    Some((r, m_map.remove(&item_id).unwrap_or_default()))
+                    Some((r, m_map.remove(&item_id).unwrap_or_default(), cost_ok))
                 }
                 None => None,
             };
@@ -399,10 +419,10 @@ pub async fn update_inventory_item(
         },
     ).await?;
 
-    let Some((r, mships)) = row else {
+    let Some((r, mships, cost_ok)) = row else {
         return Err(AppError::NotFound("Item persediaan tidak ditemukan".to_owned()));
     };
-    let mut dto = map_item_row(r);
+    let mut dto = map_item_row(r, cost_ok);
     dto.substitution_groups = mships;
     Ok(Json(ApiEnvelope::ok(dto, "Item persediaan diperbarui")))
 }
@@ -412,10 +432,10 @@ pub async fn delete_inventory_item(
     ctx: TenantContext,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let affected = with_tenant_tx(
         &st.pg, ctx.tenant_id, ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             guard_delete_inventory_item(&mut tx, ctx.tenant_id, item_id).await?;
             let res = sqlx::query(
                 "UPDATE inventory_items SET deleted_at = NOW(), updated_at = NOW() \

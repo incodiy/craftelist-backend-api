@@ -44,7 +44,7 @@ pub async fn ensure_media_asset_owned(
     };
     let ok: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM public_media_assets \
-         WHERE id = $1 AND tenant_id = $2 AND media_kind = 'PRODUCT_IMAGE'",
+         WHERE id = $1 AND tenant_id = $2 AND media_kind = 'PRODUCT_IMAGE' AND deleted_at IS NULL",
     )
     .bind(id)
     .bind(tenant_id)
@@ -247,6 +247,155 @@ pub async fn guard_delete_inventory_item(
     if lot_cnt > 0 {
         return Err(AppError::Conflict(
             "Item masih memiliki lot stok aktif (> 0). Habiskan atau write-off stok terlebih dahulu".to_owned(),
+        ));
+    }
+
+    let (plan_cnt,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM product_plan_lines ppl \
+         JOIN product_plan_scenarios pps ON pps.id = ppl.scenario_id AND pps.tenant_id = ppl.tenant_id \
+         JOIN product_plans pp ON pp.id = pps.plan_id AND pp.tenant_id = ppl.tenant_id \
+         WHERE ppl.tenant_id = $1 AND ppl.inventory_item_id = $2 \
+           AND ppl.deleted_at IS NULL AND pps.deleted_at IS NULL AND pp.deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(item_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    if plan_cnt > 0 {
+        return Err(AppError::Conflict(
+            "Item masih dipakai pada baris Rencana Produk (Product Studio) aktif".to_owned(),
+        ));
+    }
+
+    let (po_cnt,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM purchase_order_items poi \
+         JOIN purchase_orders po ON po.id = poi.purchase_order_id AND po.tenant_id = poi.tenant_id \
+         WHERE poi.tenant_id = $1 AND poi.inventory_item_id = $2 \
+           AND poi.deleted_at IS NULL AND po.deleted_at IS NULL \
+           AND po.status = 'DRAFT'::purchase_order_status",
+    )
+    .bind(tenant_id)
+    .bind(item_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    if po_cnt > 0 {
+        return Err(AppError::Conflict(
+            "Item masih terdaftar pada Purchase Order berstatus DRAFT".to_owned(),
+        ));
+    }
+
+    let (trf_cnt,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM stock_transfer_items sti \
+         JOIN stock_transfers st ON st.id = sti.stock_transfer_id AND st.tenant_id = sti.tenant_id \
+         JOIN inventory_lots il ON il.id = sti.source_lot_id AND il.tenant_id = sti.tenant_id \
+         WHERE sti.tenant_id = $1 AND il.inventory_item_id = $2 \
+           AND sti.deleted_at IS NULL AND st.deleted_at IS NULL \
+           AND st.status IN ('DRAFT'::stock_transfer_status, 'IN_TRANSIT'::stock_transfer_status)",
+    )
+    .bind(tenant_id)
+    .bind(item_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    if trf_cnt > 0 {
+        return Err(AppError::Conflict(
+            "Item sedang terlibat dalam transfer stok antar-outlet yang belum selesai".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates clean URL-safe lowercase storefront slugs (`^[a-z0-9]+(-[a-z0-9]+)*$`).
+pub fn validate_product_slug(raw: &str) -> AppResult<String> {
+    let slug = raw.trim().to_ascii_lowercase();
+    let valid_chars = !slug.is_empty()
+        && slug.len() <= 120
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+        && !slug.contains("--")
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !valid_chars {
+        return Err(AppError::validation(
+            "slug",
+            "Slug hanya boleh huruf kecil, angka, dan tanda hubung tunggal (contoh: brownies-fudge-20)",
+        ));
+    }
+    Ok(slug)
+}
+
+/// Keeps `product_images` primary photo synchronized whenever `products.image_asset_id` changes.
+pub async fn sync_primary_product_image_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    product_id: Uuid,
+    image_asset_id: Option<Uuid>,
+) -> AppResult<()> {
+    match image_asset_id {
+        None => {
+            sqlx::query(
+                "UPDATE product_images SET is_primary = FALSE \
+                 WHERE tenant_id = $1 AND product_id = $2 AND is_primary = TRUE",
+            )
+            .bind(tenant_id)
+            .bind(product_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(map_db_err)?;
+        }
+        Some(asset_id) => {
+            sqlx::query(
+                "UPDATE product_images SET is_primary = FALSE \
+                 WHERE tenant_id = $1 AND product_id = $2 AND is_primary = TRUE AND media_asset_id <> $3",
+            )
+            .bind(tenant_id)
+            .bind(product_id)
+            .bind(asset_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(map_db_err)?;
+            sqlx::query(
+                "INSERT INTO product_images (id, tenant_id, product_id, media_asset_id, sort_order, is_primary) \
+                 VALUES ($1, $2, $3, $4, 0, TRUE) \
+                 ON CONFLICT (tenant_id, product_id, media_asset_id) DO UPDATE \
+                   SET is_primary = TRUE, sort_order = 0",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant_id)
+            .bind(product_id)
+            .bind(asset_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(map_db_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Blocks soft-deleting a modifier option referenced by non-final active orders.
+pub async fn guard_delete_modifier(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    modifier_id: Uuid,
+) -> AppResult<()> {
+    let (active_cnt,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM order_item_modifiers oim \
+         JOIN order_items oi ON oi.id = oim.order_item_id AND oi.tenant_id = oim.tenant_id \
+         JOIN orders o ON o.id = oi.order_id AND o.tenant_id = oi.tenant_id \
+         WHERE oim.tenant_id = $1 AND oim.product_modifier_id = $2 \
+           AND o.status::text NOT IN ('COMPLETED', 'VOIDED', 'REFUNDED', 'EXPIRED', 'CANCELLED')",
+    )
+    .bind(tenant_id)
+    .bind(modifier_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    if active_cnt > 0 {
+        return Err(AppError::Conflict(
+            "Opsi modifier masih dipakai oleh pesanan aktif yang belum selesai".to_owned(),
         ));
     }
     Ok(())

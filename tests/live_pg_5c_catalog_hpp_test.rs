@@ -195,7 +195,7 @@ async fn find_or_create_unit(
         Some(json!({ "code": code, "name": name, "dimension": dim, "is_base_unit": true })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "create unit {code}: {res}");
+    assert_eq!(st, StatusCode::CREATED, "create unit {code}: {res}");
     res["data"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -289,7 +289,7 @@ async fn t_5c_01_inventory_items_crud_and_filter() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "patch item: {upd}");
-    assert_eq!(upd["data"]["reference_unit_cost"], "14.5000");
+    assert_eq!(upd["data"]["reference_unit_cost"], "14.5");
     let (st, _) = send(
         &app.router,
         Method::DELETE,

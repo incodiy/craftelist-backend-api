@@ -12,11 +12,15 @@ use crate::services::recipe_hpp_types::map_db_err;
 pub const PERM_PROMO_VIEW: &str = "promotions.view";
 pub const PERM_PROMO_MANAGE_OUTLET: &str = "promotions.manage_outlet";
 pub const PERM_PROMO_MANAGE_GLOBAL: &str = "promotions.manage_global";
+pub const PERM_CATALOG_VIEW_COSTS: &str = "catalog.view_costs";
+pub const PERM_CATALOG_MANAGE: &str = "catalog.manage";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
     PERM_PROMO_MANAGE_OUTLET,
     PERM_PROMO_MANAGE_GLOBAL,
+    PERM_CATALOG_VIEW_COSTS,
+    PERM_CATALOG_MANAGE,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -48,6 +52,8 @@ pub struct MyPromoPermissionsDto {
     pub can_manage_outlet: bool,
     pub can_manage_global: bool,
     pub can_view_margin: bool,
+    pub can_view_catalog_costs: bool,
+    pub can_manage_catalog: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -71,6 +77,8 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_PROMO_VIEW => matches!(role, ROLE_ADMIN_OUTLET | ROLE_CASHIER),
         PERM_PROMO_MANAGE_OUTLET => role == ROLE_ADMIN_OUTLET,
         PERM_PROMO_MANAGE_GLOBAL => false,
+        PERM_CATALOG_VIEW_COSTS => role == ROLE_ADMIN_OUTLET,
+        PERM_CATALOG_MANAGE => role == ROLE_ADMIN_OUTLET,
         _ => false,
     }
 }
@@ -88,6 +96,14 @@ fn permission_meta(key: &'static str) -> (&'static str, &'static str) {
         PERM_PROMO_MANAGE_GLOBAL => (
             "Kelola Promo Global (Semua Cabang)",
             "Membuat, mengubah, dan menghapus promo lintas seluruh cabang tenant.",
+        ),
+        PERM_CATALOG_VIEW_COSTS => (
+            "Lihat Biaya Bahan & HPP Katalog",
+            "Menampilkan harga acuan bahan, HPP simulasi varian, dan indikator margin erosi.",
+        ),
+        PERM_CATALOG_MANAGE => (
+            "Kelola Bahan, Produk & Modifier",
+            "Membuat, mengubah, dan menghapus item persediaan, produk, varian, galeri, dan modifier.",
         ),
         _ => (key, ""),
     }
@@ -180,6 +196,36 @@ pub async fn ensure_promo_scope_access_in_tx(
     }
 }
 
+pub async fn can_view_catalog_costs_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+) -> AppResult<bool> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(true);
+    }
+    has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_VIEW_COSTS).await
+}
+
+pub async fn ensure_catalog_manage_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+) -> AppResult<()> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(());
+    }
+    if !has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_MANAGE).await? {
+        return Err(AppError::Forbidden(
+            "Peran akun tidak memiliki izin mengelola katalog ('catalog.manage'). OWNER dapat mengaturnya di Pengaturan Staf & RBAC."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn get_my_promo_permissions_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -191,6 +237,10 @@ pub async fn get_my_promo_permissions_in_tx(
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROMO_MANAGE_OUTLET).await?;
     let can_manage_global =
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROMO_MANAGE_GLOBAL).await?;
+    let can_view_catalog_costs =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_VIEW_COSTS).await?;
+    let can_manage_catalog =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_MANAGE).await?;
     let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
     let assigned_outlet_ids = if role == ROLE_OWNER {
         Vec::new()
@@ -203,6 +253,8 @@ pub async fn get_my_promo_permissions_in_tx(
         can_manage_outlet,
         can_manage_global,
         can_view_margin,
+        can_view_catalog_costs,
+        can_manage_catalog,
         assigned_outlet_ids,
     })
 }

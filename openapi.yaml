@@ -2430,6 +2430,10 @@ paths:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
         - { name: item_type, in: query, schema: { type: string, enum: [RAW_MATERIAL, PACKAGING, SUB_RECIPE, FINISHED_GOOD] } }
+        - { name: exclude_type, in: query, schema: { type: string, enum: [RAW_MATERIAL, PACKAGING, SUB_RECIPE, FINISHED_GOOD] } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: ids, in: query, schema: { type: string } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryItemListEnvelope' } } } }
     post:
@@ -2439,6 +2443,23 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryItemRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryItemEnvelope' } } } }
+  /inventory-items/summary:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Ringkasan jumlah item persediaan global bebas filter tabel
+      operationId: getInventoryItemsSummary
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InventoryItemSummaryEnvelope' } } } }
+  /inventory-items/check-sku:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Cek keunikan kode SKU item persediaan (case-insensitive)
+      operationId: checkInventoryItemSku
+      parameters:
+        - { name: sku, in: query, required: true, schema: { type: string } }
+        - { name: exclude_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AvailabilityCheckEnvelope' } } } }
   /inventory-items/{id}:
     get:
       tags: [Catalog, Modifiers & Recipes]
@@ -2498,6 +2519,8 @@ paths:
         - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
         - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
         - { name: in_stock_only, in: query, schema: { type: boolean } }
+        - { name: is_published_storefront, in: query, schema: { type: boolean } }
+        - { name: has_margin_erosion, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductListEnvelope' } } } }
     post:
@@ -2507,6 +2530,23 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ProductRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ProductEnvelope' } } } }
+  /products/summary:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Ringkasan KPI produk katalog global (terikat RBAC catalog.view_costs)
+      operationId: getProductsSummary
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProductSummaryEnvelope' } } } }
+  /products/check-slug:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Validasi & cek keunikan slug produk storefront
+      operationId: checkProductSlug
+      parameters:
+        - { name: slug, in: query, required: true, schema: { type: string } }
+        - { name: exclude_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AvailabilityCheckEnvelope' } } } }
   /products/with-recipe:
     post:
       tags: [Catalog, Modifiers & Recipes]
@@ -2597,12 +2637,7 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/PageParam' }
         - { $ref: '#/components/parameters/PerPageParam' }
-        - { name: q, in: query, schema: { type: string } }
-        - { name: category_id, in: query, schema: { type: string, format: uuid } }
-        - { name: barcode, in: query, schema: { type: string } }
-        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
-        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
-        - { name: in_stock_only, in: query, schema: { type: boolean } }
+        - { name: search, in: query, schema: { type: string } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierGroupListEnvelope' } } } }
     post:
@@ -2613,6 +2648,13 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierGroupEnvelope' } } } }
   /modifiers/groups/{id}:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Detail satu grup modifier
+      operationId: getModifierGroup
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierGroupEnvelope' } } } }
     patch:
       tags: [Catalog, Modifiers & Recipes]
       summary: Memperbarui grup modifier
@@ -2636,6 +2678,8 @@ paths:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
         - { name: modifier_group_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: stock_linked, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierListEnvelope' } } } }
     post:
@@ -2645,7 +2689,21 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierEnvelope' } } } }
+  /modifiers/summary:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Ringkasan jumlah grup dan opsi modifier global
+      operationId: getModifiersSummary
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierSummaryEnvelope' } } } }
   /modifiers/{id}:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Detail satu opsi modifier beserta info bahan & biaya (RBAC)
+      operationId: getProductModifier
+      parameters: [{ $ref: '#/components/parameters/ResourceIdPath' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModifierEnvelope' } } } }
     patch:
       tags: [Catalog, Modifiers & Recipes]
       summary: Memperbarui modifier
@@ -4853,9 +4911,11 @@ components:
       allOf:
         - { $ref: '#/components/schemas/InventoryItemRequest' }
         - type: object
-          required: [id]
+          required: [id, cost_visible]
           properties:
             id: { type: string, format: uuid }
+            cost_visible: { type: boolean }
+            reference_unit_cost: { type: string, nullable: true }
             image_url: { type: string, nullable: true }
             base_unit_code: { type: string }
             base_unit_name: { type: string }
@@ -4864,6 +4924,45 @@ components:
             grams_per_base_unit: { type: string, nullable: true }
             preferred_supplier_id: { type: string, format: uuid, nullable: true }
             preferred_supplier_name: { type: string, nullable: true }
+    InventoryItemSummaryDto:
+      type: object
+      required: [total, raw_material, packaging, sub_recipe, finished_good]
+      properties:
+        total: { type: integer }
+        raw_material: { type: integer }
+        packaging: { type: integer }
+        sub_recipe: { type: integer }
+        finished_good: { type: integer }
+    InventoryItemSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InventoryItemSummaryDto' } } }
+    ProductSummaryDto:
+      type: object
+      required: [total, published, draft, variants_total, margin_eroded, preorder, ready_stock, cost_visible]
+      properties:
+        total: { type: integer }
+        published: { type: integer }
+        draft: { type: integer }
+        variants_total: { type: integer }
+        margin_eroded: { type: integer }
+        preorder: { type: integer }
+        ready_stock: { type: integer }
+        cost_visible: { type: boolean }
+    ProductSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ProductSummaryDto' } } }
+    ModifierSummaryDto:
+      type: object
+      required: [groups_total, modifiers_total, stock_linked_total]
+      properties:
+        groups_total: { type: integer }
+        modifiers_total: { type: integer }
+        stock_linked_total: { type: integer }
+    ModifierSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ModifierSummaryDto' } } }
+    AvailabilityCheckDto:
+      type: object
+      required: [value, is_available]
+      properties:
+        value: { type: string }
+        is_available: { type: boolean }
+        conflict_label: { type: string, nullable: true }
+    AvailabilityCheckEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/AvailabilityCheckDto' } } }
     InventoryItemEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InventoryItemDto' } } }
     InventoryItemListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/InventoryItemDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
 
@@ -4920,6 +5019,7 @@ components:
           properties:
             id: { type: string, format: uuid }
             image_public_url: { type: string, nullable: true }
+            source_plan_id: { type: string, format: uuid, nullable: true }
             variants: { type: array, items: { $ref: '#/components/schemas/ProductVariantDto' } }
     ProductEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ProductDto' } } }
     ProductListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ProductDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
@@ -4996,7 +5096,17 @@ components:
         linked_inventory_item_id: { type: string, format: uuid }
         linked_qty_base: { $ref: '#/components/schemas/DecimalString' }
         deduction_trigger: { type: string, enum: [ON_PRODUCTION, ON_SALE_FULFILLMENT] }
-    ModifierDto: { allOf: [{ $ref: '#/components/schemas/ModifierRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    ModifierDto:
+      allOf:
+        - { $ref: '#/components/schemas/ModifierRequest' }
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+            linked_item_sku: { type: string, nullable: true }
+            linked_item_name: { type: string, nullable: true }
+            linked_unit_code: { type: string, nullable: true }
+            linked_unit_cost: { type: string, nullable: true }
     ModifierListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ModifierDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     ModifierEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ModifierDto' } } }
 
@@ -6663,13 +6773,15 @@ components:
               is_allowed: { type: boolean }
     MyPromoPermissionsDto:
       type: object
-      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, assigned_outlet_ids]
+      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, assigned_outlet_ids]
       properties:
         role: { type: string }
         can_view: { type: boolean }
         can_manage_outlet: { type: boolean }
         can_manage_global: { type: boolean }
         can_view_margin: { type: boolean }
+        can_view_catalog_costs: { type: boolean }
+        can_manage_catalog: { type: boolean }
         assigned_outlet_ids: { type: array, items: { type: string, format: uuid } }
     MyPromoPermissionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MyPromoPermissionsDto' } } }
 

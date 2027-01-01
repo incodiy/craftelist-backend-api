@@ -336,7 +336,7 @@ pub async fn list_public_products(
                     p.is_preorder_enabled, p.is_ready_stock_enabled \
              FROM products p \
              LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id AND c.deleted_at IS NULL \
-             LEFT JOIN public_media_assets m ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id \
+             LEFT JOIN public_media_assets m ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id AND m.deleted_at IS NULL \
              WHERE p.tenant_id=$1 AND p.is_published_storefront=TRUE AND p.deleted_at IS NULL \
                AND ($2::uuid IS NULL OR p.category_id=$2) \
                AND (NOT $3::boolean OR p.is_ready_stock_enabled=TRUE) \
@@ -417,7 +417,7 @@ pub async fn list_public_products(
 
             let gallery_rows: Vec<(String,)> = sqlx::query_as(
                 "SELECT m.public_url FROM product_images pi \
-                 JOIN public_media_assets m ON m.id = pi.media_asset_id AND m.tenant_id = pi.tenant_id \
+                 JOIN public_media_assets m ON m.id = pi.media_asset_id AND m.tenant_id = pi.tenant_id AND m.deleted_at IS NULL \
                  WHERE pi.tenant_id=$1 AND pi.product_id=$2 \
                  ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.created_at ASC",
             )

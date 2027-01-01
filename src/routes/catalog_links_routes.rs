@@ -7,12 +7,12 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::routes::catalog_routes::{map_product, ProductDto, ProductRow};
 use crate::routes::catalog_variant_routes::fetch_variants_for_product;
 use crate::services::catalog_service::{ensure_modifier_group_owned, insert_catalog_audit};
 use crate::services::recipe_hpp_types::map_db_err;
+use crate::services::tenant_rbac_service::{can_view_catalog_costs_in_tx, ensure_catalog_manage_in_tx};
 use crate::AppState;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -43,20 +43,25 @@ pub async fn get_product(
     ctx: TenantContext,
     Path(product_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<ProductDto>>> {
-    let include_cost = ctx.user.is_superadmin
-        || matches!(ctx.role.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_KITCHEN);
     let dto: Option<ProductDto> = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let include_cost = can_view_catalog_costs_in_tx(
+                &mut tx,
+                ctx.tenant_id,
+                &ctx.role,
+                ctx.user.is_superadmin,
+            )
+            .await?;
             let row: Option<ProductRow> = sqlx::query_as(
                 "SELECT p.id, p.category_id, p.name, p.slug, p.description, \
                         p.is_preorder_enabled, p.is_ready_stock_enabled, \
                         p.is_published_storefront, p.image_asset_id, m.public_url \
                  FROM products p \
                  LEFT JOIN public_media_assets m \
-                   ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id \
+                   ON m.id = p.image_asset_id AND m.tenant_id = p.tenant_id AND m.deleted_at IS NULL \
                  WHERE p.id = $1 AND p.tenant_id = $2 AND p.deleted_at IS NULL",
             )
             .bind(product_id)
@@ -132,7 +137,6 @@ pub async fn set_product_modifier_groups(
     Path(product_id): Path<Uuid>,
     Json(req): Json<SetProductModifierGroupsRequest>,
 ) -> AppResult<Json<ApiEnvelope<ProductModifierGroupLinksDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let unique_ids = dedup_group_ids(&req.modifier_group_ids);
     let saved_ids = unique_ids.clone();
 
@@ -141,6 +145,7 @@ pub async fn set_product_modifier_groups(
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            ensure_catalog_manage_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await?;
             let exists: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT id FROM products WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
             )

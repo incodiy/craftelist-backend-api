@@ -168,7 +168,7 @@ async fn get_supplier_price(State(st): State<AppState>, ctx: TenantContext, Path
 async fn create_supplier_price(State(st): State<AppState>, ctx: TenantContext, Json(req): Json<CreateSupplierItemPriceRequest>) -> AppResult<(StatusCode, Json<ApiEnvelope<SupplierItemPriceDto>>)> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let dto = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((supplier_price_service::create_in_tx(&mut tx, ctx.tenant_id, req).await?, tx))
+        Ok((supplier_price_service::create_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, req).await?, tx))
     }).await?;
     Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(dto, "Penawaran supplier ditambahkan"))))
 }
@@ -176,7 +176,7 @@ async fn create_supplier_price(State(st): State<AppState>, ctx: TenantContext, J
 async fn update_supplier_price(State(st): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Json(req): Json<UpdateSupplierItemPriceRequest>) -> AppResult<Json<ApiEnvelope<SupplierItemPriceDto>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let dto = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((supplier_price_service::update_in_tx(&mut tx, ctx.tenant_id, id, req).await?, tx))
+        Ok((supplier_price_service::update_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, id, req).await?, tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok(dto.ok_or_else(|| AppError::NotFound("Penawaran tidak ditemukan".to_owned()))?, "Penawaran supplier diperbarui")))
 }
@@ -184,7 +184,7 @@ async fn update_supplier_price(State(st): State<AppState>, ctx: TenantContext, P
 async fn delete_supplier_price(State(st): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>) -> AppResult<Json<ApiEnvelope<()>>> {
     ctx.require_roles(&[ROLE_OWNER])?;
     let ok = with_tenant_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((supplier_price_service::delete_in_tx(&mut tx, ctx.tenant_id, id).await?, tx))
+        Ok((supplier_price_service::delete_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, id).await?, tx))
     }).await?;
     if !ok { return Err(AppError::NotFound("Penawaran tidak ditemukan".to_owned())); }
     Ok(Json(ApiEnvelope::ok((), "Penawaran supplier dihapus")))

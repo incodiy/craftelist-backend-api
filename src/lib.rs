@@ -20,7 +20,7 @@ use crate::config::AppConfig;
 use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
-    admin_routes, auth, billing_routes, catalog_links_routes, catalog_routes,
+    admin_routes, auth, billing_routes, catalog_links_routes, catalog_ops_routes, catalog_routes,
     catalog_variant_routes, entitlement_routes, export_routes, finance_gl_routes, finance_routes, health, hr_full_routes, hr_kiosk_routes, hr_mutation_routes, hr_routes, import_routes,
     inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_payment_routes, master_routes, media, media_ingest_routes,
@@ -307,8 +307,12 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(inventory_item_routes::list_inventory_items)
                 .post(inventory_item_routes::create_inventory_item),
         )
+        .route("/api/v1/inventory-items/summary", get(catalog_ops_routes::get_inventory_items_summary))
+        .route("/api/v1/inventory-items/check-sku", get(catalog_ops_routes::check_inventory_item_sku))
         .route("/api/v1/inventory-items/{item_id}", get(inventory_item_routes::get_inventory_item).patch(inventory_item_routes::update_inventory_item).delete(inventory_item_routes::delete_inventory_item))
         .route("/api/v1/products", get(catalog_routes::list_products).post(catalog_routes::create_product))
+        .route("/api/v1/products/summary", get(catalog_ops_routes::get_products_summary))
+        .route("/api/v1/products/check-slug", get(catalog_ops_routes::check_product_slug))
         .route("/api/v1/products/with-recipe", post(catalog_routes::create_product_with_recipe))
         .route("/api/v1/products/{product_id}", get(catalog_links_routes::get_product).patch(catalog_routes::update_product).delete(catalog_routes::delete_product))
         .route("/api/v1/products/{product_id}/modifier-groups", get(catalog_links_routes::get_product_modifier_groups).put(catalog_links_routes::set_product_modifier_groups))
@@ -320,7 +324,8 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         )
         .route(
             "/api/v1/modifiers/groups/{group_id}",
-            patch(modifier_routes::update_modifier_group)
+            get(catalog_ops_routes::get_modifier_group)
+                .patch(modifier_routes::update_modifier_group)
                 .delete(modifier_routes::delete_modifier_group),
         )
         .route(
@@ -328,8 +333,14 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(modifier_routes::list_modifiers).post(modifier_routes::create_modifier),
         )
         .route(
+            "/api/v1/modifiers/summary",
+            get(catalog_ops_routes::get_modifiers_summary),
+        )
+        .route(
             "/api/v1/modifiers/{modifier_id}",
-            patch(modifier_routes::update_modifier).delete(modifier_routes::delete_modifier),
+            get(catalog_ops_routes::get_modifier)
+                .patch(modifier_routes::update_modifier)
+                .delete(modifier_routes::delete_modifier),
         )
         .route(
             "/api/v1/recipes",

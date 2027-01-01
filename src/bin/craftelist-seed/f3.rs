@@ -449,13 +449,39 @@ async fn seed_roti_nusantara_catalog(pool: &PgPool, actor_id: Uuid) -> AppResult
             if sku == "RN-FG-01" { fg_id = id; }
         }
         let pex: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM products WHERE tenant_id=$1 AND slug='roti-tawar-gandum' AND deleted_at IS NULL").bind(tid).fetch_optional(&mut *tx).await?;
-        if pex.is_none() {
+        let prod_id = if let Some((eid,)) = pex { eid } else {
             let pid = Uuid::now_v7();
             sqlx::query("INSERT INTO products (id,tenant_id,category_id,name,slug,description,is_preorder_enabled,is_ready_stock_enabled,is_published_storefront) VALUES ($1,$2,$3,'Roti Tawar Gandum','roti-tawar-gandum','Roti tawar gandum panggang segar harian.',true,true,true)")
                 .bind(pid).bind(tid).bind(cat_id).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO product_variants (id,tenant_id,product_id,sku_code,name,linked_inventory_item_id,product_fulfillment_mode,po_quota_weight,selling_price,is_active) VALUES ($1,$2,$3,'RN-RTG-01','Loaf 400g',$4,'HYBRID'::product_fulfillment_mode,1,26000,true)")
                 .bind(Uuid::now_v7()).bind(tid).bind(pid).bind(fg_id).execute(&mut *tx).await?;
+            pid
+        };
+        sqlx::query("UPDATE inventory_items SET reference_unit_cost=11000, updated_at=NOW() WHERE tenant_id=$1 AND id=$2 AND reference_unit_cost=0")
+            .bind(tid).bind(fg_id).execute(&mut *tx).await?;
+        let rn_bhn: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM inventory_items WHERE tenant_id=$1 AND UPPER(sku_code)='RN-BHN-01' AND deleted_at IS NULL LIMIT 1").bind(tid).fetch_optional(&mut *tx).await?;
+        let rn_rec: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM recipes WHERE tenant_id=$1 AND output_inventory_item_id=$2 AND is_active=TRUE AND deleted_at IS NULL LIMIT 1").bind(tid).bind(fg_id).fetch_optional(&mut *tx).await?;
+        if let (Some((bhn_id,)), None) = (rn_bhn, rn_rec) {
+            let rid = Uuid::now_v7();
+            sqlx::query("INSERT INTO recipes (id,tenant_id,output_inventory_item_id,name,version,is_active,base_recipe_multiplier,expected_yield_qty,labor_low_pct,labor_high_pct,ops_low_pct,ops_high_pct,risk_pct,profit_low_pct,profit_high_pct) VALUES ($1,$2,$3,'Resep Roti Tawar Gandum',1,TRUE,1,2,20,30,10,20,5,30,50)")
+                .bind(rid).bind(tid).bind(fg_id).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO recipe_ingredients (id,tenant_id,recipe_id,inventory_item_id,qty_per_base_recipe,scales_with_yield,is_packaging) VALUES ($1,$2,$3,$4,1,TRUE,FALSE)")
+                .bind(Uuid::now_v7()).bind(tid).bind(rid).bind(bhn_id).execute(&mut *tx).await?;
         }
+        let rn_grp: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM modifier_groups WHERE tenant_id=$1 AND name='Potongan & Olesan' AND deleted_at IS NULL LIMIT 1").bind(tid).fetch_optional(&mut *tx).await?;
+        let grp_id = if let Some((gid,)) = rn_grp { gid } else {
+            let gid = Uuid::now_v7();
+            sqlx::query("INSERT INTO modifier_groups (id,tenant_id,name,selection_mode,min_select,max_select,is_required) VALUES ($1,$2,'Potongan & Olesan','SINGLE'::modifier_selection_mode,0,1,FALSE)")
+                .bind(gid).bind(tid).execute(&mut *tx).await?;
+            gid
+        };
+        let rn_mod: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM product_modifiers WHERE tenant_id=$1 AND modifier_group_id=$2 AND name='Iris Tebal' AND deleted_at IS NULL LIMIT 1").bind(tid).bind(grp_id).fetch_optional(&mut *tx).await?;
+        if rn_mod.is_none() {
+            sqlx::query("INSERT INTO product_modifiers (id,tenant_id,modifier_group_id,name,price_delta) VALUES ($1,$2,$3,'Iris Tebal',2000)")
+                .bind(Uuid::now_v7()).bind(tid).bind(grp_id).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO product_modifier_group_links (id,tenant_id,product_id,modifier_group_id,sort_order) VALUES ($1,$2,$3,$4,1) ON CONFLICT (tenant_id,product_id,modifier_group_id) DO NOTHING")
+            .bind(Uuid::now_v7()).bind(tid).bind(prod_id).bind(grp_id).execute(&mut *tx).await?;
         Ok(((), tx))
     }).await
 }
