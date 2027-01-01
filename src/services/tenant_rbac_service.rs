@@ -14,6 +14,10 @@ pub const PERM_PROMO_MANAGE_OUTLET: &str = "promotions.manage_outlet";
 pub const PERM_PROMO_MANAGE_GLOBAL: &str = "promotions.manage_global";
 pub const PERM_CATALOG_VIEW_COSTS: &str = "catalog.view_costs";
 pub const PERM_CATALOG_MANAGE: &str = "catalog.manage";
+pub const PERM_INV_VIEW_COSTS: &str = "inventory.view_costs";
+pub const PERM_INV_MANAGE_PURCHASES: &str = "inventory.manage_purchases";
+pub const PERM_INV_MANAGE_OPNAME: &str = "inventory.manage_opname";
+pub const PERM_INV_MANAGE_TRANSFER: &str = "inventory.manage_transfer";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
@@ -21,6 +25,10 @@ pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_MANAGE_GLOBAL,
     PERM_CATALOG_VIEW_COSTS,
     PERM_CATALOG_MANAGE,
+    PERM_INV_VIEW_COSTS,
+    PERM_INV_MANAGE_PURCHASES,
+    PERM_INV_MANAGE_OPNAME,
+    PERM_INV_MANAGE_TRANSFER,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -54,6 +62,11 @@ pub struct MyPromoPermissionsDto {
     pub can_view_margin: bool,
     pub can_view_catalog_costs: bool,
     pub can_manage_catalog: bool,
+    pub can_view_inventory_costs: bool,
+    pub can_manage_purchases: bool,
+    pub can_manage_opname: bool,
+    pub can_post_opname: bool,
+    pub can_manage_transfer: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -79,6 +92,19 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_PROMO_MANAGE_GLOBAL => false,
         PERM_CATALOG_VIEW_COSTS => role == ROLE_ADMIN_OUTLET,
         PERM_CATALOG_MANAGE => role == ROLE_ADMIN_OUTLET,
+        PERM_INV_VIEW_COSTS => matches!(
+            role,
+            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_FINANCE_ADMIN
+        ),
+        PERM_INV_MANAGE_PURCHASES => matches!(
+            role,
+            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_KITCHEN_WAREHOUSE
+        ),
+        PERM_INV_MANAGE_OPNAME => matches!(
+            role,
+            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_KITCHEN_WAREHOUSE
+        ),
+        PERM_INV_MANAGE_TRANSFER => role == ROLE_ADMIN_OUTLET,
         _ => false,
     }
 }
@@ -104,6 +130,22 @@ fn permission_meta(key: &'static str) -> (&'static str, &'static str) {
         PERM_CATALOG_MANAGE => (
             "Kelola Bahan, Produk & Modifier",
             "Membuat, mengubah, dan menghapus item persediaan, produk, varian, galeri, dan modifier.",
+        ),
+        PERM_INV_VIEW_COSTS => (
+            "Lihat Biaya Pembelian & Nilai Stok",
+            "Menampilkan nominal nota pembelian, hutang supplier, biaya satuan lot, dan nilai stok Rp.",
+        ),
+        PERM_INV_MANAGE_PURCHASES => (
+            "Catat Pembelian & Write-Off",
+            "Mencatat nota pembelian bahan baru dan penghapusan stok (write-off lot FEFO).",
+        ),
+        PERM_INV_MANAGE_OPNAME => (
+            "Buat & Kelola Draf Stock Opname",
+            "Membuat, mengubah, dan membatalkan draf hitung fisik stok per gudang.",
+        ),
+        PERM_INV_MANAGE_TRANSFER => (
+            "Buat & Kelola Transfer Antar-Outlet",
+            "Membuat, mengubah, dan membatalkan draf mutasi transfer stok antar cabang.",
         ),
         _ => (key, ""),
     }
@@ -226,6 +268,81 @@ pub async fn ensure_catalog_manage_in_tx(
     Ok(())
 }
 
+pub async fn can_view_inventory_costs_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+) -> AppResult<bool> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(true);
+    }
+    has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_VIEW_COSTS).await
+}
+
+pub async fn ensure_inventory_perm_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    permission_key: &str,
+    err_msg: &str,
+) -> AppResult<()> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(());
+    }
+    if !has_tenant_permission_in_tx(tx, tenant_id, role, permission_key).await? {
+        return Err(AppError::Forbidden(err_msg.to_owned()));
+    }
+    Ok(())
+}
+
+/// Ensures non-OWNER roles assigned to specific outlets cannot read or mutate other outlets.
+pub async fn resolve_allowed_outlet_ids_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    requested_outlet_id: Option<Uuid>,
+) -> AppResult<Vec<Uuid>> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(requested_outlet_id.into_iter().collect());
+    }
+    let assigned = load_assigned_outlet_ids_in_tx(tx, tenant_id, user_id).await?;
+    match requested_outlet_id {
+        Some(oid) => {
+            if !assigned.is_empty() && !assigned.contains(&oid) {
+                return Err(AppError::Forbidden(
+                    "Akun Anda tidak memiliki akses ke outlet yang dipilih".to_owned(),
+                ));
+            }
+            Ok(vec![oid])
+        }
+        None => Ok(assigned),
+    }
+}
+
+pub async fn ensure_outlet_access_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    outlet_id: Uuid,
+) -> AppResult<()> {
+    let _ = resolve_allowed_outlet_ids_in_tx(
+        tx,
+        tenant_id,
+        user_id,
+        role,
+        is_superadmin,
+        Some(outlet_id),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn get_my_promo_permissions_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -241,6 +358,15 @@ pub async fn get_my_promo_permissions_in_tx(
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_VIEW_COSTS).await?;
     let can_manage_catalog =
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_MANAGE).await?;
+    let can_view_inventory_costs =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_VIEW_COSTS).await?;
+    let can_manage_purchases =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_PURCHASES).await?;
+    let can_manage_opname =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_OPNAME).await?;
+    let can_manage_transfer =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_TRANSFER).await?;
+    let can_post_opname = role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET;
     let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
     let assigned_outlet_ids = if role == ROLE_OWNER {
         Vec::new()
@@ -255,6 +381,11 @@ pub async fn get_my_promo_permissions_in_tx(
         can_view_margin,
         can_view_catalog_costs,
         can_manage_catalog,
+        can_view_inventory_costs,
+        can_manage_purchases,
+        can_manage_opname,
+        can_post_opname,
+        can_manage_transfer,
         assigned_outlet_ids,
     })
 }

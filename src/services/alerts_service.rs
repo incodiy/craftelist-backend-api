@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use chrono::{DateTime, NaiveDate, Utc};
 use redis::AsyncCommands;
 use rust_decimal::Decimal;
@@ -9,7 +7,8 @@ use uuid::Uuid;
 
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::AppResult;
-use crate::services::inventory_fefo_service::expand_recipe_demand_in_tx;
+use crate::services::alerts_po_helper::collect_po_shortage_alerts_in_tx;
+use crate::services::inventory_common::ALERTS_CACHE_PREFIX;
 use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_service::simulate_recipe_hpp_in_tx;
 use crate::services::recipe_hpp_types::{map_db_err, HppSimulateInput};
@@ -72,7 +71,6 @@ type LowStockRow = (
     Decimal,
 );
 type VariantCheckRow = (Uuid, String, String, Uuid, Decimal, Option<String>);
-type PoDemandRow = (Uuid, Decimal);
 
 fn fmt_clean_dec(v: Decimal) -> String {
     v.normalize().to_string()
@@ -99,7 +97,7 @@ pub async fn get_inventory_alerts_with_refresh(
     let scope = outlet_id
         .map(|u| u.to_string())
         .unwrap_or_else(|| "all".to_owned());
-    let cache_key = format!("craftelist:alerts:v3:{tenant_id}:{scope}");
+    let cache_key = format!("{ALERTS_CACHE_PREFIX}:{tenant_id}:{scope}");
     let mut conn = st.redis.clone();
     if !bypass_cache {
         if let Ok(Some(raw)) = conn.get::<_, Option<String>>(&cache_key).await {
@@ -351,71 +349,11 @@ pub async fn get_inventory_alerts_with_refresh(
                 });
             }
 
-            // 5. PO_MATERIAL_SHORTAGE (next 7 days CONFIRMED pre-orders)
-            let po_rows: Vec<PoDemandRow> = sqlx::query_as(
-                "SELECT r.id, SUM(oi.qty * (r.base_recipe_multiplier / r.expected_yield_qty)) \
-                 FROM orders o \
-                 JOIN order_items oi ON oi.order_id = o.id AND oi.tenant_id = o.tenant_id \
-                 JOIN product_variants pv ON pv.id = oi.product_variant_id AND pv.tenant_id = o.tenant_id \
-                 JOIN recipes r ON r.output_inventory_item_id = pv.linked_inventory_item_id \
-                    AND r.tenant_id = o.tenant_id AND r.is_active = true AND r.deleted_at IS NULL \
-                    AND r.expected_yield_qty > 0 \
-                 WHERE o.tenant_id=$1 AND o.order_type='PRE_ORDER' AND o.status='CONFIRMED' \
-                   AND ($2::uuid IS NULL OR o.outlet_id = $2) \
-                   AND o.pickup_date BETWEEN $3 AND ($3::date + 7) \
-                 GROUP BY r.id",
-            )
-            .bind(tenant_id).bind(outlet_id).bind(local_today)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_db_err)?;
-            let empty_sub = HashMap::new();
-            let mut po_demand: HashMap<Uuid, (String, Decimal)> = HashMap::new();
-            for (rid, mult) in po_rows {
-                match expand_recipe_demand_in_tx(&mut tx, tenant_id, rid, mult, &empty_sub).await {
-                    Ok(dem) => {
-                        for (iid, (name, qty)) in dem {
-                            po_demand.entry(iid).and_modify(|e| e.1 += qty).or_insert((name, qty));
-                        }
-                    }
-                    Err(err) => tracing::warn!(%tenant_id, recipe_id=%rid, error=%err, "PO shortage expansion failed"),
-                }
-            }
-            for (iid, (name, req)) in po_demand {
-                let avail: (Decimal,) = sqlx::query_as(
-                    "SELECT COALESCE(SUM(qty_remaining), 0) FROM inventory_lots \
-                     WHERE tenant_id=$1 AND inventory_item_id=$2 AND deleted_at IS NULL \
-                       AND qty_remaining > 0 AND ($3::uuid IS NULL OR outlet_id=$3) \
-                       AND (expiry_date IS NULL OR expiry_date >= $4)",
-                )
-                .bind(tenant_id)
-                .bind(iid)
-                .bind(outlet_id)
-                .bind(local_today)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(map_db_err)?;
-                if req > avail.0 {
-                    alerts.push(InventoryAlertItemDto {
-                        category: "PO_MATERIAL_SHORTAGE".to_owned(),
-                        severity: "WARN".to_owned(),
-                        title: name.clone(),
-                        message: format!("Kebutuhan PO {}, stok layak pakai {}", fmt_clean_dec(req), fmt_clean_dec(avail.0)),
-                        entity_id: iid,
-                        sku_code: None,
-                        item_name: Some(name),
-                        item_type: None,
-                        base_unit_code: None,
-                        image_url: None,
-                        lot_code: None,
-                        outlet_name: None,
-                        current_qty: Some(avail.0.to_string()),
-                        threshold_qty: Some(req.to_string()),
-                        expiry_date: None,
-                        recommended_action: Some("Segera pesan tambahan bahan untuk memenuhi Pre-Order 7 hari ke depan.".to_owned()),
-                    });
-                }
-            }
+            // 5. PO_MATERIAL_SHORTAGE (next 7 days CONFIRMED pre-orders, enriched via helper)
+            let po_alerts =
+                collect_po_shortage_alerts_in_tx(&mut tx, tenant_id, outlet_id, local_today).await?;
+            let po_shortage_cnt = po_alerts.len() as i64;
+            alerts.extend(po_alerts);
 
             // 6. MARGIN_EROSION (cap raised to 200 with explicit tenant JOINs)
             let variants: Vec<VariantCheckRow> = sqlx::query_as(
@@ -432,20 +370,14 @@ pub async fn get_inventory_alerts_with_refresh(
             .fetch_all(&mut *tx)
             .await
             .map_err(map_db_err)?;
-            let mut po_shortage_cnt: i64 = 0;
             let mut margin_eroded_cnt: i64 = 0;
-            for a in &alerts {
-                if a.category == "PO_MATERIAL_SHORTAGE" {
-                    po_shortage_cnt += 1;
-                }
-            }
             for (vid, sku, vname, rid, price, img) in variants {
                 let sim_in = HppSimulateInput {
                     custom_selling_price: Some(price.to_string()),
                     ..Default::default()
                 };
                 match simulate_recipe_hpp_in_tx(&mut tx, tenant_id, rid, &sim_in).await {
-                    Ok(sim) if sim.negative_margin_warning => {
+                    Ok(sim) if sim.negative_margin_warning && !sim.price_not_set => {
                         margin_eroded_cnt += 1;
                         alerts.push(InventoryAlertItemDto {
                             category: "MARGIN_EROSION".to_owned(),

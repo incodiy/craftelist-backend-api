@@ -183,7 +183,8 @@ pub async fn run_f3_extra_products(pool: &PgPool, tctx: &SeedTenantContext) -> A
             .bind(tid).bind(out_id).bind(&lot_code).fetch_optional(&mut *tx).await?;
             if lot_ex.is_none() {
                 let total_val = round_scale4(cogs * qty);
-                let exp = Utc::now().date_naive() + Duration::days(7);
+                let exp = Utc::now().date_naive() + Duration::days(30);
+                let lot_id = Uuid::now_v7();
                 sqlx::query(
                     "INSERT INTO inventory_lots \
                         (id, tenant_id, outlet_id, storage_location_id, inventory_item_id, lot_code, \
@@ -191,8 +192,18 @@ pub async fn run_f3_extra_products(pool: &PgPool, tctx: &SeedTenantContext) -> A
                          initial_total_value, remaining_value, actual_unit_cost) \
                      VALUES ($1,$2,$3,$4,$5,$6,'ADJUSTMENT'::inventory_lot_source_type,$7,$8,$8,$9,$9,$10)",
                 )
-                .bind(Uuid::now_v7()).bind(tid).bind(out_id).bind(etalase_id).bind(item_id)
+                .bind(lot_id).bind(tid).bind(out_id).bind(etalase_id).bind(item_id)
                 .bind(&lot_code).bind(exp).bind(qty).bind(total_val).bind(cogs)
+                .execute(&mut *tx).await?;
+                sqlx::query(
+                    "INSERT INTO stock_movements \
+                        (id, tenant_id, outlet_id, inventory_lot_id, inventory_item_id, movement_type, \
+                         qty_delta, value_delta, ref_table, ref_id, idempotency_key) \
+                     VALUES ($1,$2,$3,$4,$5,'OPNAME_ADJ'::stock_movement_type,$6,$7,'inventory_lots',$4,$8) \
+                     ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                )
+                .bind(Uuid::now_v7()).bind(tid).bind(out_id).bind(lot_id).bind(item_id)
+                .bind(qty).bind(total_val).bind(format!("seed-extra-lot-{lot_code}"))
                 .execute(&mut *tx).await?;
             }
 

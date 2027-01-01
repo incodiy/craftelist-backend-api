@@ -11,9 +11,12 @@ use uuid::Uuid;
 use crate::db::rls_tx::{with_auth_tx, with_tenant_tx};
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_FINANCE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::services::recipe_hpp_types::map_db_err;
+use crate::services::tenant_rbac_service::{
+    can_view_inventory_costs_in_tx, ensure_outlet_access_in_tx,
+};
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -21,7 +24,7 @@ pub struct LotMovementItemDto {
     pub id: Uuid,
     pub movement_type: String,
     pub qty_delta: String,
-    pub value_delta: String,
+    pub value_delta: Option<String>,
     pub ref_table: String,
     pub ref_id: Option<Uuid>,
     pub actor_name: Option<String>,
@@ -33,7 +36,7 @@ pub struct LotWriteOffHistoryDto {
     pub id: Uuid,
     pub waste_reason_name: String,
     pub qty_written_off: String,
-    pub value_written_off: String,
+    pub value_written_off: Option<String>,
     pub source_context: String,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -63,9 +66,10 @@ pub struct InventoryLotDetailDto {
     pub expiry_date: Option<NaiveDate>,
     pub qty_initial: String,
     pub qty_remaining: String,
-    pub initial_total_value: String,
-    pub remaining_value: String,
-    pub actual_unit_cost: String,
+    pub initial_total_value: Option<String>,
+    pub remaining_value: Option<String>,
+    pub actual_unit_cost: Option<String>,
+    pub cost_visible: bool,
     pub has_negative_conflict: bool,
     pub created_at: DateTime<Utc>,
     pub movements: Vec<LotMovementItemDto>,
@@ -95,13 +99,16 @@ pub async fn get_inventory_lot_detail(
     ctx: TenantContext,
     Path(lot_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<InventoryLotDetailDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN, ROLE_FINANCE_ADMIN])?;
 
-    let (h, movs, wos): (LotHdrRow, Vec<MovRow>, Vec<WoRow>) = with_tenant_tx(
+    let (h, movs, wos, cost_visible): (LotHdrRow, Vec<MovRow>, Vec<WoRow>, bool) = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let cost_visible = can_view_inventory_costs_in_tx(
+                &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin,
+            ).await?;
             let hdr: Option<LotHdrRow> = sqlx::query_as(
                 "SELECT l.id, l.lot_code, ii.id AS inventory_item_id, ii.sku_code AS item_sku, \
                         ii.name AS item_name, ii.item_type::text AS item_type, \
@@ -144,6 +151,9 @@ pub async fn get_inventory_lot_detail(
             let Some(h) = hdr else {
                 return Err(AppError::NotFound("Lot persediaan tidak ditemukan".to_owned()));
             };
+            ensure_outlet_access_in_tx(
+                &mut tx, ctx.tenant_id, ctx.user.user_id, &ctx.role, ctx.user.is_superadmin, h.outlet_id,
+            ).await?;
 
             let movs: Vec<MovRow> = sqlx::query_as(
                 "SELECT sm.id, sm.movement_type::text, sm.qty_delta, sm.value_delta, \
@@ -172,7 +182,7 @@ pub async fn get_inventory_lot_detail(
             .await
             .map_err(map_db_err)?;
 
-            Ok(((h, movs, wos), tx))
+            Ok(((h, movs, wos, cost_visible), tx))
         },
     )
     .await?;
@@ -222,9 +232,10 @@ pub async fn get_inventory_lot_detail(
         expiry_date: h.expiry_date,
         qty_initial: h.qty_initial.to_string(),
         qty_remaining: h.qty_remaining.to_string(),
-        initial_total_value: h.initial_total_value.to_string(),
-        remaining_value: h.remaining_value.to_string(),
-        actual_unit_cost: h.actual_unit_cost.to_string(),
+        initial_total_value: cost_visible.then(|| h.initial_total_value.to_string()),
+        remaining_value: cost_visible.then(|| h.remaining_value.to_string()),
+        actual_unit_cost: cost_visible.then(|| h.actual_unit_cost.to_string()),
+        cost_visible,
         has_negative_conflict: h.has_negative_conflict,
         created_at: h.created_at,
         movements: movs
@@ -233,7 +244,7 @@ pub async fn get_inventory_lot_detail(
                 id: m.0,
                 movement_type: m.1,
                 qty_delta: m.2.to_string(),
-                value_delta: m.3.to_string(),
+                value_delta: cost_visible.then(|| m.3.to_string()),
                 ref_table: m.4,
                 ref_id: m.5,
                 actor_name: m.6.and_then(|uid| actor_names.get(&uid).cloned()),
@@ -246,7 +257,7 @@ pub async fn get_inventory_lot_detail(
                 id: w.0,
                 waste_reason_name: w.1,
                 qty_written_off: w.2.to_string(),
-                value_written_off: w.3.to_string(),
+                value_written_off: cost_visible.then(|| w.3.to_string()),
                 source_context: w.4,
                 notes: w.5,
                 created_at: w.6,

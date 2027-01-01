@@ -406,9 +406,18 @@ async fn ensure_seed_supplier_payment(
         return Ok(());
     }
 
+    let owner_row: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT user_id FROM tenant_memberships WHERE tenant_id=$1 AND role='OWNER'::tenant_member_role AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let actor_id = owner_row.map(|r| r.0).unwrap_or(Uuid::nil());
+
     let _ = record_supplier_payment_in_tx(
         tx,
         tenant_id,
+        actor_id,
         po_id,
         "seed-w15-suppay-001",
         &RecordSupplierPaymentRequest {

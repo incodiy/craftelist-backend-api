@@ -353,18 +353,11 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route("/api/v1/recipes/{recipe_id}/clone", post(recipe_routes::clone_recipe))
         .route("/api/v1/recipes/{recipe_id}/simulate-hpp", post(recipe_routes::simulate_recipe_hpp))
         // PRD-F-06, PRD-F-07 & PRD-F-15 (Wave 1): Purchasing, FEFO Lots, Production & Alerts
-        .route(
-            "/api/v1/purchases",
-            get(purchase_routes::list_purchases).post(purchase_routes::create_purchase),
-        )
-        .route(
-            "/api/v1/purchases/{purchase_id}",
-            get(purchase_detail_routes::get_purchase_detail),
-        )
-        .route(
-            "/api/v1/inventory/lots",
-            get(inventory_lot_routes::list_inventory_lots),
-        )
+        .route("/api/v1/purchases", get(purchase_routes::list_purchases).post(purchase_routes::create_purchase))
+        .route("/api/v1/purchases/summary", get(purchase_routes::get_purchases_summary))
+        .route("/api/v1/purchases/{purchase_id}", get(purchase_detail_routes::get_purchase_detail))
+        .route("/api/v1/inventory/lots", get(inventory_lot_routes::list_inventory_lots))
+        .route("/api/v1/inventory/lots/summary", get(inventory_lot_routes::get_inventory_lots_summary))
         .route(
             "/api/v1/inventory/lots/{lot_id}/movements",
             get(inventory_lot_detail::get_inventory_lot_detail),

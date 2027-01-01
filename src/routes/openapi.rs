@@ -6,7 +6,7 @@ use crate::routes::catalog_links_routes::{ProductModifierGroupLinksDto, SetProdu
 use crate::routes::catalog_routes::{CreateProductRequest, CreateProductWithRecipeRequest, InlineRecipeInput, ProductDto, UpdateProductRequest};
 use crate::routes::catalog_variant_routes::{CreateProductVariantRequest, ProductVariantDto, UpdateProductVariantRequest};
 use crate::routes::inventory_item_routes::{CreateInventoryItemRequest, InventoryItemDto, UpdateInventoryItemRequest};
-use crate::routes::inventory_lot_routes::{InventoryLotDto, LotWriteOffDto, LotWriteOffRequest};
+use crate::routes::inventory_lot_routes::{InventoryLotDto, InventoryLotSummaryDto, LotWriteOffDto, LotWriteOffRequest};
 use crate::routes::master_courier_routes::{CourierDto, CreateCourierRequest, UpdateCourierRequest};
 use crate::routes::master_extra_routes::{ExpenseCategoryDto, SupplierDto, WasteReasonDto};
 use crate::routes::master_misc_routes::{DeliveryZoneDto, UnitConversionDto};
@@ -32,7 +32,7 @@ use crate::routes::public_storefront_dto::{
     PublicStorefrontDto, PublicVariantDto,
 };
 use crate::routes::purchase_routes::{
-    CreatePurchaseRequest, PurchaseOrderDto, PurchaseOrderItemInput,
+    CreatePurchaseRequest, PurchaseOrderDto, PurchaseOrderItemInput, PurchaseSummaryDto,
 };
 use crate::routes::recipe_dto::{
     ActivateRecipeRequest, CloneRecipeRequest, RecipeDto, RecipeHistoryDto,
@@ -109,10 +109,11 @@ use crate::services::operational_pulse_service::{
     PulseShiftDto, PulseStatusCountDto,
 };
 use crate::services::opname_service::{
-    CreateOpnameLineInput, CreateOpnameRequest, StockOpnameDto, StockOpnameLineDto,
+    CreateOpnameLineInput, CreateOpnameRequest, PostOpnameRequest, StockOpnameDto,
+    StockOpnameLineDto, StockOpnameSummaryDto, UpdateOpnameRequest,
 };
 use crate::services::payable_service::{
-    RecordSupplierPaymentRequest, SupplierPayableDto, SupplierPaymentDto,
+    RecordSupplierPaymentRequest, SupplierPayableDto, SupplierPayablesSummaryDto, SupplierPaymentDto,
 };
 use crate::services::payment_gateway_service::{
     PaymentGatewayMetadataDto, WebhookTokenRotationDto,
@@ -155,7 +156,8 @@ use crate::services::shift_summary_service::ShiftSummaryDto;
 use crate::services::tenant_service::{OutletDto, TenantProfileDto};
 use crate::services::transfer_service::{
     CreateTransferItemInput, CreateTransferRequest, ReceiveTransferItemInput,
-    ReceiveTransferRequest, StockTransferDto, StockTransferItemDto,
+    ReceiveTransferRequest, StockTransferDto, StockTransferItemDto, StockTransferSummaryDto,
+    UpdateTransferRequest,
 };
 use crate::services::waste_analytics_service::{WasteAnalyticsDto, WasteReasonBreakdownDto};
 use crate::services::product_plan_bep_service::{BepCapexAssetOptionDto, BepDefaultsDto, BepPreviewRequest, BepRecurringItemDto, BepScenarioConfigDto};
@@ -486,7 +488,9 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         UpsertScenarioRequest,
         CloneScenarioRequest,
         SimulatePlanRequest, PromotePlanRequest, PromotePlanResponseDto,
-        BepCapexAssetOptionDto, BepRecurringItemDto, BepScenarioConfigDto, BepDefaultsDto, BepPreviewRequest
+        BepCapexAssetOptionDto, BepRecurringItemDto, BepScenarioConfigDto, BepDefaultsDto, BepPreviewRequest,
+        PurchaseSummaryDto, InventoryLotSummaryDto, StockOpnameSummaryDto, UpdateOpnameRequest, PostOpnameRequest,
+        StockTransferSummaryDto, UpdateTransferRequest, SupplierPayablesSummaryDto
     ))
 )]
 pub struct ApiDoc;

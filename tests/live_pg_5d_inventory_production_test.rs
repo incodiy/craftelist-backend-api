@@ -162,7 +162,7 @@ async fn create_tenant_fixture(app: &TestApp, label: &str) -> TenantFixture {
             })),
         )
         .await;
-        assert_eq!(st, StatusCode::OK, "create outlet: {c}");
+        assert_eq!(st, StatusCode::CREATED, "create outlet: {c}");
         c["data"]["id"].as_str().unwrap().to_owned()
     };
     let (_, whs) = send(
@@ -449,7 +449,14 @@ async fn t_5d_01_purchase_idempotency_ref_cost_and_fefo_list() {
         None,
     )
     .await;
-    assert_eq!(items["data"][0]["reference_unit_cost"], "25.0000");
+    assert_eq!(
+        items["data"][0]["reference_unit_cost"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::from(25)
+    );
 
     let (st, lots) = send(
         &app.router,
@@ -482,10 +489,10 @@ async fn t_5d_02_fefo_residual_absorption_ac2_and_expired_skip() {
         "0",
     )
     .await;
-    let expired = (Utc::now().date_naive() - Duration::days(2)).to_string();
+    let expired_date = Utc::now().date_naive() - Duration::days(2);
     let valid = (Utc::now().date_naive() + Duration::days(10)).to_string();
 
-    buy_lot(
+    let (st_exp, _) = buy_lot(
         &app,
         &f,
         BuyLotSpec {
@@ -494,11 +501,21 @@ async fn t_5d_02_fefo_residual_absorption_ac2_and_expired_skip() {
             lot_code: "LOT-EXPIRED",
             qty: "500",
             total_cost: "5000",
-            exp: Some(expired),
+            exp: Some(valid.clone()),
             update_ref: false,
         },
     )
     .await;
+    assert_eq!(st_exp, StatusCode::CREATED);
+    // Simulate time passing so LOT-EXPIRED becomes expired while keeping POST /purchases SP-02 strict.
+    let mig_url = std::env::var("MIGRATION_DATABASE_URL").expect("MIGRATION_DATABASE_URL required");
+    let admin = sqlx::PgPool::connect(&mig_url).await.unwrap();
+    sqlx::query("UPDATE inventory_lots SET expiry_date=$1 WHERE tenant_id=$2::uuid AND lot_code='LOT-EXPIRED'")
+        .bind(expired_date)
+        .bind(&f.tid)
+        .execute(&admin)
+        .await
+        .unwrap();
     buy_lot(
         &app,
         &f,

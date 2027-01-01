@@ -13,6 +13,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::services::inventory_common::ALERTS_CACHE_PREFIX;
 use crate::services::recipe_hpp_types::map_db_err;
 
 type LockedLotRow = (Uuid, Decimal, Decimal, Option<NaiveDate>, DateTime<Utc>);
@@ -88,12 +89,42 @@ async fn resolve_substituted_item(
     .fetch_optional(&mut **tx)
     .await
     .map_err(map_db_err)?;
-    repl.ok_or_else(|| {
-        AppError::validation(
+    let Some((id, name)) = repl else {
+        return Err(AppError::validation(
             "substitution_map",
             "Bahan pengganti tidak ditemukan pada tenant ini",
+        ));
+    };
+    if id != row.0 {
+        // Validate replacement belongs to the same M:N pivot group (Enh-12) or legacy code.
+        let group_match: (bool,) = sqlx::query_as(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM inventory_item_substitution_groups g1 \
+               JOIN inventory_item_substitution_groups g2 \
+                 ON g2.tenant_id = g1.tenant_id AND g2.substitution_group_id = g1.substitution_group_id \
+               WHERE g1.tenant_id=$1 AND g1.inventory_item_id=$2 AND g2.inventory_item_id=$3 \
+             ) OR EXISTS ( \
+               SELECT 1 FROM inventory_items orig \
+               JOIN inventory_items alt ON alt.tenant_id = orig.tenant_id \
+               WHERE orig.tenant_id=$1 AND orig.id=$2 AND alt.id=$3 \
+                 AND orig.substitution_group IS NOT NULL AND orig.substitution_group <> '' \
+                 AND UPPER(orig.substitution_group) = UPPER(COALESCE(alt.substitution_group, '')) \
+             )",
         )
-    })
+        .bind(tenant_id)
+        .bind(row.0)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if !group_match.0 && sub_map.get(&row.1).copied() != Some(id) {
+            return Err(AppError::validation(
+                "substitution_map",
+                "Bahan pengganti tidak berada dalam grup substitusi yang sama",
+            ));
+        }
+    }
+    Ok((id, name))
 }
 
 fn add_demand(map: &mut BTreeMap<Uuid, (String, Decimal)>, id: Uuid, name: String, qty: Decimal) {
@@ -294,10 +325,10 @@ pub async fn invalidate_alerts_cache(
     outlet_id: Option<Uuid>,
 ) {
     let mut conn = redis.clone();
-    let all_key = format!("craftelist:alerts:v2:{tenant_id}:all");
+    let all_key = format!("{ALERTS_CACHE_PREFIX}:{tenant_id}:all");
     let _: Result<i64, _> = conn.del(&all_key).await;
     if let Some(oid) = outlet_id {
-        let oid_key = format!("craftelist:alerts:v2:{tenant_id}:{oid}");
+        let oid_key = format!("{ALERTS_CACHE_PREFIX}:{tenant_id}:{oid}");
         let _: Result<i64, _> = conn.del(&oid_key).await;
     }
 }

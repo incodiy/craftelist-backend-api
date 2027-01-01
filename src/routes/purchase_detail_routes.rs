@@ -13,9 +13,12 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_FINANCE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::services::recipe_hpp_types::map_db_err;
+use crate::services::tenant_rbac_service::{
+    can_view_inventory_costs_in_tx, ensure_outlet_access_in_tx,
+};
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -42,9 +45,9 @@ pub struct PurchaseOrderDetailItemDto {
     pub image_url: Option<String>,
     pub qty_purchased: String,
     pub qty_base_received: String,
-    pub pack_price: String,
-    pub actual_total_cost: String,
-    pub actual_unit_cost: String,
+    pub pack_price: Option<String>,
+    pub actual_total_cost: Option<String>,
+    pub actual_unit_cost: Option<String>,
     pub lot_code: String,
     pub expiry_date: Option<NaiveDate>,
     pub storage_location_id: Uuid,
@@ -72,6 +75,7 @@ pub struct PurchasePaymentHistoryDto {
     pub amount: String,
     pub paid_at: DateTime<Utc>,
     pub proof_asset_id: Option<Uuid>,
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -83,11 +87,13 @@ pub struct PurchaseOrderDetailDto {
     pub outlet_code: String,
     pub purchase_date: NaiveDate,
     pub due_date: Option<NaiveDate>,
-    pub total_amount: String,
-    pub paid_amount: String,
-    pub balance_due: String,
+    pub total_amount: Option<String>,
+    pub paid_amount: Option<String>,
+    pub balance_due: Option<String>,
+    pub cost_visible: bool,
     pub payment_status: String,
     pub status: String,
+    pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub supplier: PurchaseSupplierInfoDto,
     pub items: Vec<PurchaseOrderDetailItemDto>,
@@ -100,7 +106,7 @@ struct HeaderRow {
     id: Uuid, po_number: String, outlet_id: Uuid, outlet_name: String, outlet_code: String,
     purchase_date: NaiveDate, due_date: Option<NaiveDate>,
     total_amount: Decimal, paid_amount: Decimal,
-    payment_status: String, status: String, created_at: DateTime<Utc>,
+    payment_status: String, status: String, notes: Option<String>, created_at: DateTime<Utc>,
     supplier_id: Uuid, supplier_code: String, supplier_name: String,
     supplier_contact_name: Option<String>, supplier_phone: Option<String>,
     supplier_address: Option<String>, default_payment_terms_days: i32,
@@ -115,9 +121,9 @@ struct ItemRow {
     storage_location_id: Uuid, storage_location_name: String,
     warehouse_name: String, update_reference_cost: bool,
 }
-type PayRow = (Uuid, Uuid, String, Decimal, DateTime<Utc>, Option<Uuid>);
+type PayRow = (Uuid, Uuid, String, Decimal, DateTime<Utc>, Option<Uuid>, Option<String>);
 
-/// Fetches up to 3 item previews and total item counts per purchase order in one query.
+/// Fetches up to 50 item previews and total item counts per purchase order in one query.
 pub async fn fetch_po_previews_batch(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -176,18 +182,24 @@ pub async fn get_purchase_detail(
     ctx: TenantContext,
     Path(purchase_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<PurchaseOrderDetailDto>>> {
-    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
-    let show_payments = ctx.role == ROLE_OWNER || ctx.role == ROLE_ADMIN;
-
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN, ROLE_FINANCE_ADMIN])?;
     let dto: PurchaseOrderDetailDto = with_tenant_tx(
         &st.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
+            let cost_visible = can_view_inventory_costs_in_tx(
+                &mut tx,
+                ctx.tenant_id,
+                &ctx.role,
+                ctx.user.is_superadmin,
+            )
+            .await?;
+
             let hdr: Option<HeaderRow> = sqlx::query_as(
                 "SELECT po.id, po.po_number, po.outlet_id, o.name AS outlet_name, o.code AS outlet_code, \
                         po.purchase_date, po.due_date, po.total_amount, po.paid_amount, \
-                        po.payment_status::text AS payment_status, po.status::text AS status, po.created_at, \
+                        po.payment_status::text AS payment_status, po.status::text AS status, po.notes, po.created_at, \
                         s.id AS supplier_id, s.code AS supplier_code, s.name AS supplier_name, \
                         s.contact_name AS supplier_contact_name, s.phone AS supplier_phone, \
                         s.address AS supplier_address, s.default_payment_terms_days \
@@ -205,6 +217,15 @@ pub async fn get_purchase_detail(
             let Some(h) = hdr else {
                 return Err(AppError::NotFound("Pembelian tidak ditemukan".to_owned()));
             };
+            ensure_outlet_access_in_tx(
+                &mut tx,
+                ctx.tenant_id,
+                ctx.user.user_id,
+                &ctx.role,
+                ctx.user.is_superadmin,
+                h.outlet_id,
+            )
+            .await?;
 
             let item_rows: Vec<ItemRow> = sqlx::query_as(
                 "SELECT poi.id, ii.id AS inventory_item_id, ii.sku_code, ii.name AS item_name, \
@@ -238,9 +259,9 @@ pub async fn get_purchase_detail(
             .await
             .map_err(map_db_err)?;
 
-            let pay_rows: Vec<PayRow> = if show_payments {
+            let pay_rows: Vec<PayRow> = if cost_visible {
                 sqlx::query_as(
-                    "SELECT sp.id, sp.payment_method_id, pm.name, sp.amount, sp.paid_at, sp.proof_asset_id \
+                    "SELECT sp.id, sp.payment_method_id, pm.name, sp.amount, sp.paid_at, sp.proof_asset_id, sp.notes \
                      FROM supplier_payments sp \
                      JOIN payment_methods pm ON pm.id = sp.payment_method_id \
                      WHERE sp.tenant_id = $1 AND sp.purchase_order_id = $2 \
@@ -275,9 +296,9 @@ pub async fn get_purchase_detail(
                         image_url: r.image_url,
                         qty_purchased: r.qty_purchased.to_string(),
                         qty_base_received: r.qty_base_received.to_string(),
-                        pack_price: r.pack_price.to_string(),
-                        actual_total_cost: r.actual_total_cost.to_string(),
-                        actual_unit_cost: unit_cost.to_string(),
+                        pack_price: cost_visible.then(|| r.pack_price.to_string()),
+                        actual_total_cost: cost_visible.then(|| r.actual_total_cost.to_string()),
+                        actual_unit_cost: cost_visible.then(|| unit_cost.to_string()),
                         lot_code: r.lot_code,
                         expiry_date: r.expiry_date,
                         storage_location_id: r.storage_location_id,
@@ -297,6 +318,7 @@ pub async fn get_purchase_detail(
                     amount: p.3.to_string(),
                     paid_at: p.4,
                     proof_asset_id: p.5,
+                    notes: p.6,
                 })
                 .collect();
 
@@ -310,11 +332,13 @@ pub async fn get_purchase_detail(
                     outlet_code: h.outlet_code,
                     purchase_date: h.purchase_date,
                     due_date: h.due_date,
-                    total_amount: h.total_amount.to_string(),
-                    paid_amount: h.paid_amount.to_string(),
-                    balance_due: balance_due.to_string(),
+                    total_amount: cost_visible.then(|| h.total_amount.to_string()),
+                    paid_amount: cost_visible.then(|| h.paid_amount.to_string()),
+                    balance_due: cost_visible.then(|| balance_due.to_string()),
+                    cost_visible,
                     payment_status: h.payment_status,
                     status: h.status,
+                    notes: h.notes,
                     created_at: h.created_at,
                     supplier: PurchaseSupplierInfoDto {
                         id: h.supplier_id,

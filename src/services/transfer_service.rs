@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use craftelist_core::round_scale4;
 use rust_decimal::Decimal;
@@ -7,7 +9,6 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -22,6 +23,15 @@ pub struct CreateTransferItemInput {
 pub struct CreateTransferRequest {
     pub from_outlet_id: Uuid,
     pub to_outlet_id: Uuid,
+    #[serde(default)]
+    pub notes: Option<String>,
+    pub items: Vec<CreateTransferItemInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateTransferRequest {
+    #[serde(default)]
+    pub notes: Option<String>,
     pub items: Vec<CreateTransferItemInput>,
 }
 
@@ -61,12 +71,12 @@ pub struct StockTransferItemDto {
     #[serde(with = "rust_decimal::serde::str_option")]
     #[schema(value_type = Option<String>)]
     pub qty_received: Option<Decimal>,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub actual_unit_cost: Decimal,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub line_value: Decimal,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub actual_unit_cost: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub line_value: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -78,56 +88,64 @@ pub struct StockTransferDto {
     pub to_outlet_id: Uuid,
     pub to_outlet_name: String,
     pub status: String,
+    pub notes: Option<String>,
     pub shipped_at: Option<DateTime<Utc>>,
     pub received_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub total_transfer_value: Decimal,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub total_transfer_value: Option<Decimal>,
+    pub cost_visible: bool,
     pub items: Vec<StockTransferItemDto>,
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct StockTransferSummaryDto {
+    pub total_count: i64,
+    pub draft_count: i64,
+    pub in_transit_count: i64,
+    pub received_count: i64,
+    pub cancelled_count: i64,
+    pub total_transfer_value: Option<String>,
+    pub cost_visible: bool,
+}
+
 type TransferHdrRow = (
-    Uuid,
-    String,
-    Uuid,
-    String,
-    Uuid,
-    String,
-    String,
-    Option<DateTime<Utc>>,
-    Option<DateTime<Utc>>,
-    DateTime<Utc>,
+    Uuid, String, Uuid, String, Uuid, String, String, Option<String>,
+    Option<DateTime<Utc>>, Option<DateTime<Utc>>, DateTime<Utc>,
 );
-type TransferItemRow = (
-    Uuid,
-    Uuid,
-    Option<Uuid>,
-    Option<String>,
-    Option<String>,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<NaiveDate>,
-    Decimal,
-    Option<Decimal>,
-    Decimal,
-);
+#[derive(sqlx::FromRow)]
+struct TransferItemRow {
+    id: Uuid,
+    source_lot_id: Uuid,
+    dest_lot_id: Option<Uuid>,
+    dest_lot_code: Option<String>,
+    dest_location_name: Option<String>,
+    lot_code: String,
+    sku_code: String,
+    item_name: String,
+    item_type: String,
+    base_unit_code: String,
+    base_unit_name: String,
+    image_url: Option<String>,
+    expiry_date: Option<NaiveDate>,
+    qty_sent: Decimal,
+    qty_received: Option<Decimal>,
+    actual_unit_cost: Decimal,
+    shipped_value: Option<Decimal>,
+}
 
 async fn load_transfer_items_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     transfer_id: Uuid,
+    cost_visible: bool,
 ) -> AppResult<Vec<StockTransferItemDto>> {
     let rows: Vec<TransferItemRow> = sqlx::query_as(
-        "SELECT ti.id, ti.source_lot_id, ti.dest_lot_id, dl.lot_code, dsl.name, \
-                il.lot_code, ii.sku_code, ii.name, ii.item_type::text, \
-                u.code, u.name, COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
-                il.expiry_date, ti.qty_sent, ti.qty_received, il.actual_unit_cost \
+        "SELECT ti.id, ti.source_lot_id, ti.dest_lot_id, dl.lot_code AS dest_lot_code, dsl.name AS dest_location_name, \
+                il.lot_code, ii.sku_code, ii.name AS item_name, ii.item_type::text AS item_type, \
+                u.code AS base_unit_code, u.name AS base_unit_name, COALESCE(pma_item.public_url, pma_prod.public_url) AS image_url, \
+                il.expiry_date, ti.qty_sent, ti.qty_received, il.actual_unit_cost, ti.shipped_value \
          FROM stock_transfer_items ti \
          JOIN inventory_lots il ON il.id = ti.source_lot_id \
          JOIN inventory_items ii ON ii.id = il.inventory_item_id \
@@ -145,54 +163,37 @@ async fn load_transfer_items_in_tx(
          WHERE ti.tenant_id=$1 AND ti.stock_transfer_id=$2 AND ti.deleted_at IS NULL \
          ORDER BY ti.created_at ASC",
     )
-    .bind(tenant_id)
-    .bind(transfer_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(tenant_id).bind(transfer_id).fetch_all(&mut **tx).await.map_err(map_db_err)?;
 
     Ok(rows
         .into_iter()
         .map(|r| {
-            let line_value = round_scale4(r.13 * r.15);
+            let line_value = r.shipped_value.unwrap_or_else(|| round_scale4(r.qty_sent * r.actual_unit_cost));
             StockTransferItemDto {
-                id: r.0,
-                source_lot_id: r.1,
-                dest_lot_id: r.2,
-                dest_lot_code: r.3,
-                dest_location_name: r.4,
-                lot_code: r.5,
-                sku_code: r.6,
-                item_name: r.7,
-                item_type: r.8,
-                base_unit_code: r.9,
-                base_unit_name: r.10,
-                image_url: r.11,
-                expiry_date: r.12,
-                qty_sent: r.13,
-                qty_received: r.14,
-                actual_unit_cost: r.15,
-                line_value,
+                id: r.id, source_lot_id: r.source_lot_id, dest_lot_id: r.dest_lot_id, dest_lot_code: r.dest_lot_code,
+                dest_location_name: r.dest_location_name, lot_code: r.lot_code, sku_code: r.sku_code, item_name: r.item_name,
+                item_type: r.item_type, base_unit_code: r.base_unit_code, base_unit_name: r.base_unit_name, image_url: r.image_url,
+                expiry_date: r.expiry_date, qty_sent: r.qty_sent, qty_received: r.qty_received,
+                actual_unit_cost: cost_visible.then_some(r.actual_unit_cost),
+                line_value: cost_visible.then_some(line_value),
             }
         })
         .collect())
 }
 
-fn build_transfer_dto(h: TransferHdrRow, items: Vec<StockTransferItemDto>) -> StockTransferDto {
-    let total_transfer_value = round_scale4(items.iter().map(|i| i.line_value).sum::<Decimal>());
+fn build_transfer_dto(
+    h: TransferHdrRow,
+    items: Vec<StockTransferItemDto>,
+    cost_visible: bool,
+) -> StockTransferDto {
+    let total_transfer_value = cost_visible.then(|| {
+        round_scale4(items.iter().filter_map(|i| i.line_value).sum::<Decimal>())
+    });
     StockTransferDto {
-        id: h.0,
-        transfer_code: h.1,
-        from_outlet_id: h.2,
-        from_outlet_name: h.3,
-        to_outlet_id: h.4,
-        to_outlet_name: h.5,
-        status: h.6,
-        shipped_at: h.7,
-        received_at: h.8,
-        created_at: h.9,
-        total_transfer_value,
-        items,
+        id: h.0, transfer_code: h.1, from_outlet_id: h.2, from_outlet_name: h.3,
+        to_outlet_id: h.4, to_outlet_name: h.5, status: h.6, notes: h.7,
+        shipped_at: h.8, received_at: h.9, created_at: h.10,
+        total_transfer_value, cost_visible, items,
     }
 }
 
@@ -200,180 +201,153 @@ pub async fn load_transfer_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     transfer_id: Uuid,
+    cost_visible: bool,
 ) -> AppResult<StockTransferDto> {
     let hdr: Option<TransferHdrRow> = sqlx::query_as(
         "SELECT st.id, st.transfer_code, st.from_outlet_id, ofr.name, st.to_outlet_id, oto.name, \
-                st.status::text, st.shipped_at, st.received_at, st.created_at \
+                st.status::text, st.notes, st.shipped_at, st.received_at, st.created_at \
          FROM stock_transfers st \
          JOIN outlets ofr ON ofr.id = st.from_outlet_id \
          JOIN outlets oto ON oto.id = st.to_outlet_id \
          WHERE st.id=$1 AND st.tenant_id=$2 AND st.deleted_at IS NULL",
     )
-    .bind(transfer_id)
-    .bind(tenant_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(transfer_id).bind(tenant_id).fetch_optional(&mut **tx).await.map_err(map_db_err)?;
     let Some(h) = hdr else {
-        return Err(AppError::NotFound(
-            "Mutasi transfer stok tidak ditemukan".to_owned(),
-        ));
+        return Err(AppError::NotFound("Mutasi transfer stok tidak ditemukan".to_owned()));
     };
-    let items = load_transfer_items_in_tx(tx, tenant_id, transfer_id).await?;
-    Ok(build_transfer_dto(h, items))
+    let items = load_transfer_items_in_tx(tx, tenant_id, transfer_id, cost_visible).await?;
+    Ok(build_transfer_dto(h, items, cost_visible))
+}
+
+pub async fn get_transfer_summary_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    allowed_outlets: &[Uuid],
+    cost_visible: bool,
+) -> AppResult<StockTransferSummaryDto> {
+    let r: (i64, i64, i64, i64, i64, Decimal) = sqlx::query_as(
+        "SELECT \
+           COUNT(*), \
+           COUNT(*) FILTER (WHERE st.status = 'DRAFT'::stock_transfer_status), \
+           COUNT(*) FILTER (WHERE st.status = 'IN_TRANSIT'::stock_transfer_status), \
+           COUNT(*) FILTER (WHERE st.status = 'RECEIVED'::stock_transfer_status), \
+           COUNT(*) FILTER (WHERE st.status = 'CANCELLED'::stock_transfer_status), \
+           COALESCE((SELECT SUM(COALESCE(ti.shipped_value, ti.qty_sent * il.actual_unit_cost)) \
+                     FROM stock_transfer_items ti \
+                     JOIN stock_transfers s2 ON s2.id = ti.stock_transfer_id \
+                     JOIN inventory_lots il ON il.id = ti.source_lot_id \
+                     WHERE ti.tenant_id=$1 AND ti.deleted_at IS NULL AND s2.deleted_at IS NULL \
+                       AND s2.status <> 'CANCELLED'::stock_transfer_status \
+                       AND (cardinality($2::uuid[]) = 0 OR s2.from_outlet_id = ANY($2::uuid[]) OR s2.to_outlet_id = ANY($2::uuid[]))), 0) \
+         FROM stock_transfers st \
+         WHERE st.tenant_id=$1 AND st.deleted_at IS NULL \
+           AND (cardinality($2::uuid[]) = 0 OR st.from_outlet_id = ANY($2::uuid[]) OR st.to_outlet_id = ANY($2::uuid[]))",
+    )
+    .bind(tenant_id).bind(allowed_outlets).fetch_one(&mut **tx).await.map_err(map_db_err)?;
+    Ok(StockTransferSummaryDto {
+        total_count: r.0, draft_count: r.1, in_transit_count: r.2,
+        received_count: r.3, cancelled_count: r.4,
+        total_transfer_value: cost_visible.then(|| round_scale4(r.5).to_string()),
+        cost_visible,
+    })
+}
+
+pub struct TransferListFilter<'a> {
+    pub allowed_outlets: &'a [Uuid],
+    pub status: Option<&'a str>,
+    pub search_pat: Option<&'a str>,
+    pub page: i64,
+    pub per_page: i64,
 }
 
 pub async fn list_transfers_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    outlet_id: Option<Uuid>,
-    page: i64,
-    per_page: i64,
+    filter: TransferListFilter<'_>,
+    cost_visible: bool,
 ) -> AppResult<(Vec<StockTransferDto>, i64)> {
-    let limit = per_page.clamp(1, 100);
-    let offset = (page.max(1) - 1) * limit;
+    let limit = filter.per_page.clamp(1, 100);
+    let offset = (filter.page.max(1) - 1) * limit;
 
     let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM stock_transfers \
-         WHERE tenant_id=$1 AND deleted_at IS NULL \
-           AND ($2::uuid IS NULL OR from_outlet_id=$2 OR to_outlet_id=$2)",
+        "SELECT COUNT(*) FROM stock_transfers st \
+         JOIN outlets ofr ON ofr.id = st.from_outlet_id \
+         JOIN outlets oto ON oto.id = st.to_outlet_id \
+         WHERE st.tenant_id=$1 AND st.deleted_at IS NULL \
+           AND (cardinality($2::uuid[]) = 0 OR st.from_outlet_id = ANY($2::uuid[]) OR st.to_outlet_id = ANY($2::uuid[])) \
+           AND ($3::text IS NULL OR st.status::text = $3) \
+           AND ($4::text IS NULL OR st.transfer_code ILIKE $4 OR ofr.name ILIKE $4 OR oto.name ILIKE $4)",
     )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(tenant_id).bind(filter.allowed_outlets).bind(filter.status).bind(filter.search_pat)
+    .fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
     let headers: Vec<TransferHdrRow> = sqlx::query_as(
         "SELECT st.id, st.transfer_code, st.from_outlet_id, ofr.name, st.to_outlet_id, oto.name, \
-                st.status::text, st.shipped_at, st.received_at, st.created_at \
+                st.status::text, st.notes, st.shipped_at, st.received_at, st.created_at \
          FROM stock_transfers st \
          JOIN outlets ofr ON ofr.id = st.from_outlet_id \
          JOIN outlets oto ON oto.id = st.to_outlet_id \
          WHERE st.tenant_id=$1 AND st.deleted_at IS NULL \
-           AND ($2::uuid IS NULL OR st.from_outlet_id=$2 OR st.to_outlet_id=$2) \
-         ORDER BY st.created_at DESC LIMIT $3 OFFSET $4",
+           AND (cardinality($2::uuid[]) = 0 OR st.from_outlet_id = ANY($2::uuid[]) OR st.to_outlet_id = ANY($2::uuid[])) \
+           AND ($3::text IS NULL OR st.status::text = $3) \
+           AND ($4::text IS NULL OR st.transfer_code ILIKE $4 OR ofr.name ILIKE $4 OR oto.name ILIKE $4) \
+         ORDER BY st.created_at DESC LIMIT $5 OFFSET $6",
     )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    .bind(tenant_id).bind(filter.allowed_outlets).bind(filter.status).bind(filter.search_pat)
+    .bind(limit).bind(offset).fetch_all(&mut **tx).await.map_err(map_db_err)?;
 
     let mut out = Vec::with_capacity(headers.len());
     for h in headers {
-        let items = load_transfer_items_in_tx(tx, tenant_id, h.0).await?;
-        out.push(build_transfer_dto(h, items));
+        let items = load_transfer_items_in_tx(tx, tenant_id, h.0, cost_visible).await?;
+        out.push(build_transfer_dto(h, items, cost_visible));
     }
     Ok((out, total))
 }
 
-pub async fn create_transfer_in_tx(
+pub async fn validate_and_insert_transfer_items_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    req: &CreateTransferRequest,
-) -> AppResult<StockTransferDto> {
-    if req.from_outlet_id == req.to_outlet_id {
-        return Err(AppError::validation(
-            "to_outlet_id",
-            "Outlet tujuan harus berbeda dengan outlet asal",
-        ));
+    transfer_id: Uuid,
+    from_outlet_id: Uuid,
+    today: NaiveDate,
+    items: &[CreateTransferItemInput],
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Err(AppError::validation("items", "Minimal 1 lot wajib dipilih untuk mutasi transfer"));
     }
-    if req.items.is_empty() {
-        return Err(AppError::validation(
-            "items",
-            "Minimal 1 lot wajib dipilih untuk mutasi transfer",
-        ));
-    }
-
-    let (outlet_cnt,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM outlets \
-         WHERE tenant_id=$1 AND id IN ($2,$3) AND deleted_at IS NULL",
-    )
-    .bind(tenant_id)
-    .bind(req.from_outlet_id)
-    .bind(req.to_outlet_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    if outlet_cnt != 2 {
-        return Err(AppError::NotFound(
-            "Outlet asal atau tujuan tidak ditemukan".to_owned(),
-        ));
-    }
-
-    let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
-    let transfer_id = Uuid::now_v7();
-    let short = &transfer_id.simple().to_string()[24..];
-    let code = format!("TRF-{}-{}", today.format("%Y%m%d"), short.to_uppercase());
-
-    sqlx::query(
-        "INSERT INTO stock_transfers \
-            (id, tenant_id, transfer_code, from_outlet_id, to_outlet_id, status) \
-         VALUES ($1,$2,$3,$4,$5,'DRAFT'::stock_transfer_status)",
-    )
-    .bind(transfer_id)
-    .bind(tenant_id)
-    .bind(&code)
-    .bind(req.from_outlet_id)
-    .bind(req.to_outlet_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    for item in &req.items {
+    let mut seen_lots = HashSet::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        if !seen_lots.insert(item.source_lot_id) {
+            return Err(AppError::validation("items", format!("Baris {}: lot sumber duplikat dalam satu transfer", idx + 1)));
+        }
         if item.qty_sent <= Decimal::ZERO {
-            return Err(AppError::validation(
-                "qty_sent",
-                "Kuantitas transfer harus lebih besar dari 0",
-            ));
+            return Err(AppError::validation("qty_sent", format!("Baris {}: kuantitas transfer harus lebih besar dari 0", idx + 1)));
         }
         let lot: Option<(Decimal, Option<NaiveDate>)> = sqlx::query_as(
             "SELECT qty_remaining, expiry_date FROM inventory_lots \
              WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND deleted_at IS NULL",
         )
-        .bind(item.source_lot_id)
-        .bind(tenant_id)
-        .bind(req.from_outlet_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
+        .bind(item.source_lot_id).bind(tenant_id).bind(from_outlet_id)
+        .fetch_optional(&mut **tx).await.map_err(map_db_err)?;
         let Some((qty_rem, expiry)) = lot else {
-            return Err(AppError::NotFound(
-                "Lot sumber tidak ditemukan di outlet asal".to_owned(),
-            ));
+            return Err(AppError::NotFound(format!("Baris {}: lot sumber tidak ditemukan di outlet asal", idx + 1)));
         };
         if let Some(exp) = expiry {
             if exp < today {
-                return Err(AppError::Conflict(
-                    "Lot kedaluwarsa tidak boleh ditransfer antar-outlet (SP-02); lakukan Write-Off"
-                        .to_owned(),
-                ));
+                return Err(AppError::Conflict("Lot kedaluwarsa tidak boleh ditransfer antar-outlet (SP-02); lakukan Write-Off".to_owned()));
             }
         }
         if item.qty_sent > qty_rem {
-            return Err(AppError::validation(
-                "qty_sent",
-                "Kuantitas kirim melebihi sisa stok lot sumber",
-            ));
+            return Err(AppError::validation("qty_sent", format!("Baris {}: kuantitas kirim melebihi sisa stok lot sumber", idx + 1)));
         }
-
         sqlx::query(
-            "INSERT INTO stock_transfer_items \
-                (id, tenant_id, stock_transfer_id, source_lot_id, qty_sent) \
+            "INSERT INTO stock_transfer_items (id, tenant_id, stock_transfer_id, source_lot_id, qty_sent) \
              VALUES ($1,$2,$3,$4,$5)",
         )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(transfer_id)
-        .bind(item.source_lot_id)
-        .bind(round_scale4(item.qty_sent))
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
+        .bind(Uuid::now_v7()).bind(tenant_id).bind(transfer_id).bind(item.source_lot_id)
+        .bind(round_scale4(item.qty_sent)).execute(&mut **tx).await.map_err(map_db_err)?;
     }
-
-    load_transfer_in_tx(tx, tenant_id, transfer_id).await
+    Ok(())
 }
+
+pub use crate::services::transfer_ops_service::{create_transfer_in_tx, update_transfer_in_tx};

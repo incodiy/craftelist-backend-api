@@ -20,6 +20,16 @@ pub fn build_w15_router() -> Router<AppState> {
             get(opname_routes::list_opnames).post(opname_routes::create_opname),
         )
         .route(
+            "/api/v1/inventory/opnames/summary",
+            get(opname_routes::get_opnames_summary),
+        )
+        .route(
+            "/api/v1/inventory/opnames/{opname_id}",
+            get(opname_routes::get_opname)
+                .patch(opname_routes::update_opname)
+                .delete(opname_routes::cancel_opname),
+        )
+        .route(
             "/api/v1/inventory/opnames/{opname_id}/post",
             post(opname_routes::post_opname),
         )
@@ -32,6 +42,16 @@ pub fn build_w15_router() -> Router<AppState> {
             get(transfer_routes::list_transfers).post(transfer_routes::create_transfer),
         )
         .route(
+            "/api/v1/inventory/transfers/summary",
+            get(transfer_routes::get_transfers_summary),
+        )
+        .route(
+            "/api/v1/inventory/transfers/{transfer_id}",
+            get(transfer_routes::get_transfer)
+                .patch(transfer_routes::update_transfer)
+                .delete(transfer_routes::cancel_transfer),
+        )
+        .route(
             "/api/v1/inventory/transfers/{transfer_id}/ship",
             post(transfer_routes::ship_transfer),
         )
@@ -42,6 +62,10 @@ pub fn build_w15_router() -> Router<AppState> {
         .route(
             "/api/v1/purchases/payables",
             get(payable_routes::list_payables),
+        )
+        .route(
+            "/api/v1/purchases/payables/summary",
+            get(payable_routes::get_payables_summary),
         )
         .route(
             "/api/v1/purchases/{purchase_id}/payments",

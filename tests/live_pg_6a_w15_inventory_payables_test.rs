@@ -4,15 +4,16 @@ use craftelist_api::error::AppError;
 use craftelist_api::services::finance_service::compute_pnl_in_tx;
 use craftelist_api::services::opname_service::{
     create_opname_in_tx, list_opnames_in_tx, post_opname_in_tx, CreateOpnameLineInput,
-    CreateOpnameRequest,
+    CreateOpnameRequest, OpnameListFilter,
 };
 use craftelist_api::services::payable_service::{
-    list_payables_in_tx, record_supplier_payment_in_tx, RecordSupplierPaymentRequest,
+    list_payables_in_tx, record_supplier_payment_in_tx, PayableListFilter,
+    RecordSupplierPaymentRequest,
 };
 use craftelist_api::services::transfer_ops_service::{receive_transfer_in_tx, ship_transfer_in_tx};
 use craftelist_api::services::transfer_service::{
     create_transfer_in_tx, list_transfers_in_tx, CreateTransferItemInput, CreateTransferRequest,
-    ReceiveTransferRequest,
+    ReceiveTransferRequest, TransferListFilter,
 };
 use craftelist_api::services::waste_analytics_service::compute_waste_analytics_in_tx;
 use rust_decimal::Decimal;
@@ -223,9 +224,11 @@ async fn t_6a_01_opname_zero_absorption_waste_analytics_and_409() {
         let opn = create_opname_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             &CreateOpnameRequest {
                 outlet_id: f.out1,
                 warehouse_id: f.wh1,
+                notes: None,
                 lines: vec![
                     CreateOpnameLineInput {
                         inventory_lot_id: lot1,
@@ -239,18 +242,20 @@ async fn t_6a_01_opname_zero_absorption_waste_analytics_and_409() {
                     },
                 ],
             },
+            true,
         )
         .await
         .unwrap();
         assert_eq!(opn.status, "DRAFT");
 
-        let posted = post_opname_in_tx(&mut tx, f.tid, f.uid, opn.id, "idem-opn-1")
+        let (posted, replayed) = post_opname_in_tx(&mut tx, f.tid, f.uid, opn.id, "idem-opn-1", false, true)
             .await
             .unwrap();
+        assert!(!replayed);
         assert_eq!(posted.status, "POSTED");
 
-        // Re-posting must return 409 Conflict
-        let repost = post_opname_in_tx(&mut tx, f.tid, f.uid, opn.id, "idem-opn-2").await;
+        // Re-posting with a new idempotency key must return 409 Conflict
+        let repost = post_opname_in_tx(&mut tx, f.tid, f.uid, opn.id, "idem-opn-2", false, true).await;
         assert!(matches!(repost, Err(AppError::Conflict(_))));
 
         // Verify 0g == Rp 0 on lot2
@@ -318,14 +323,17 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         let exp_res = create_transfer_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             &CreateTransferRequest {
                 from_outlet_id: f.out1,
                 to_outlet_id: f.out2,
+                notes: None,
                 items: vec![CreateTransferItemInput {
                     source_lot_id: expired_lot,
                     qty_sent: dec("10"),
                 }],
             },
+            true,
         )
         .await;
         assert!(matches!(exp_res, Err(AppError::Conflict(_))));
@@ -334,27 +342,31 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         let trf = create_transfer_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             &CreateTransferRequest {
                 from_outlet_id: f.out1,
                 to_outlet_id: f.out2,
+                notes: None,
                 items: vec![CreateTransferItemInput {
                     source_lot_id: fresh_lot,
                     qty_sent: dec("40"),
                 }],
             },
+            true,
         )
         .await
         .unwrap();
-        let shipped = ship_transfer_in_tx(&mut tx, f.tid, f.uid, trf.id, "idem-ship-1")
+        let (shipped, ship_replayed) = ship_transfer_in_tx(&mut tx, f.tid, f.uid, trf.id, "idem-ship-1", true)
             .await
             .unwrap();
+        assert!(!ship_replayed);
         assert_eq!(shipped.status, "IN_TRANSIT");
 
-        // Double-ship must return 409 Conflict
-        let reship = ship_transfer_in_tx(&mut tx, f.tid, f.uid, trf.id, "idem-ship-2").await;
+        // Double-ship with a different key must return 409 Conflict
+        let reship = ship_transfer_in_tx(&mut tx, f.tid, f.uid, trf.id, "idem-ship-2", true).await;
         assert!(matches!(reship, Err(AppError::Conflict(_))));
 
-        let received = receive_transfer_in_tx(
+        let (received, rec_replayed) = receive_transfer_in_tx(
             &mut tx,
             f.tid,
             f.uid,
@@ -364,9 +376,11 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
                 dest_storage_location_id: f.loc2,
                 items: None,
             },
+            true,
         )
         .await
         .unwrap();
+        assert!(!rec_replayed);
         assert_eq!(received.status, "RECEIVED");
         let dest_lot_id = received.items[0].dest_lot_id.unwrap();
         let (dest_exp, dest_cost, dest_qty): (Option<chrono::NaiveDate>, Decimal, Decimal) =
@@ -399,9 +413,21 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         .await
         .unwrap();
 
-        let (payables, tot_p) = list_payables_in_tx(&mut tx, f.tid, None, false, 1, 20)
-            .await
-            .unwrap();
+        let (payables, tot_p) = list_payables_in_tx(
+            &mut tx,
+            f.tid,
+            PayableListFilter {
+                allowed_outlets: &[],
+                supplier_id: None,
+                search_pat: None,
+                overdue_only: false,
+                include_settled: false,
+                page: 1,
+                per_page: 20,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(tot_p, 1);
         assert!(payables[0].is_overdue);
 
@@ -409,6 +435,7 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         let over = record_supplier_payment_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             po_id,
             "idem-over",
             &RecordSupplierPaymentRequest {
@@ -426,6 +453,7 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         let (p1, c1) = record_supplier_payment_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             po_id,
             "idem-pay-1",
             &RecordSupplierPaymentRequest {
@@ -446,6 +474,7 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
         let (p2, _) = record_supplier_payment_in_tx(
             &mut tx,
             f.tid,
+            f.uid,
             po_id,
             "idem-pay-2",
             &RecordSupplierPaymentRequest {
@@ -473,15 +502,50 @@ async fn t_6a_02_inter_outlet_transfer_fefo_sp02_and_payables_no_double_count() 
 
     // Cross-tenant RLS isolation: Tenant B sees 0 records of Tenant A
     with_tenant_tx(&pool, fb.tid, fb.uid, move |mut tx| async move {
-        let (_, opn_b) = list_opnames_in_tx(&mut tx, fb.tid, None, 1, 20)
-            .await
-            .unwrap();
-        let (_, trf_b) = list_transfers_in_tx(&mut tx, fb.tid, None, 1, 20)
-            .await
-            .unwrap();
-        let (_, pay_b) = list_payables_in_tx(&mut tx, fb.tid, None, true, 1, 20)
-            .await
-            .unwrap();
+        let (_, opn_b) = list_opnames_in_tx(
+            &mut tx,
+            fb.tid,
+            OpnameListFilter {
+                allowed_outlets: &[],
+                warehouse_id: None,
+                status: None,
+                search_pat: None,
+                page: 1,
+                per_page: 20,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let (_, trf_b) = list_transfers_in_tx(
+            &mut tx,
+            fb.tid,
+            TransferListFilter {
+                allowed_outlets: &[],
+                status: None,
+                search_pat: None,
+                page: 1,
+                per_page: 20,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let (_, pay_b) = list_payables_in_tx(
+            &mut tx,
+            fb.tid,
+            PayableListFilter {
+                allowed_outlets: &[],
+                supplier_id: None,
+                search_pat: None,
+                overdue_only: false,
+                include_settled: true,
+                page: 1,
+                per_page: 20,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(opn_b, 0);
         assert_eq!(trf_b, 0);
         assert_eq!(pay_b, 0);

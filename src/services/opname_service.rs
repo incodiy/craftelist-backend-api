@@ -7,6 +7,11 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::services::inventory_common::clean_optional_note;
+pub use crate::services::opname_ops_service::{
+    cancel_opname_in_tx, post_opname_in_tx, update_opname_in_tx,
+    validate_and_insert_opname_lines_in_tx,
+};
 use crate::services::order_service::tenant_local_now_in_tx;
 use crate::services::recipe_hpp_types::map_db_err;
 
@@ -23,7 +28,22 @@ pub struct CreateOpnameLineInput {
 pub struct CreateOpnameRequest {
     pub outlet_id: Uuid,
     pub warehouse_id: Uuid,
+    #[serde(default)]
+    pub notes: Option<String>,
     pub lines: Vec<CreateOpnameLineInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateOpnameRequest {
+    #[serde(default)]
+    pub notes: Option<String>,
+    pub lines: Vec<CreateOpnameLineInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, ToSchema)]
+pub struct PostOpnameRequest {
+    #[serde(default)]
+    pub accept_drift: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -48,12 +68,12 @@ pub struct StockOpnameLineDto {
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String)]
     pub variance_qty: Decimal,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub actual_unit_cost: Decimal,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub value_delta: Decimal,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub actual_unit_cost: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub value_delta: Option<Decimal>,
     pub waste_reason_id: Option<Uuid>,
     pub waste_reason_name: Option<String>,
 }
@@ -67,31 +87,63 @@ pub struct StockOpnameDto {
     pub warehouse_id: Uuid,
     pub warehouse_name: String,
     pub status: String,
+    pub notes: Option<String>,
     pub posted_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub total_variance_value: Decimal,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>)]
+    pub total_variance_value: Option<Decimal>,
+    pub cost_visible: bool,
     pub shortage_line_count: i64,
     pub lines: Vec<StockOpnameLineDto>,
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct StockOpnameSummaryDto {
+    pub total_count: i64,
+    pub draft_count: i64,
+    pub posted_count: i64,
+    pub cancelled_count: i64,
+}
+
 type OpnameHeaderRow = (
-    Uuid, String, Uuid, String, Uuid, String, String, Option<DateTime<Utc>>, DateTime<Utc>,
+    Uuid,
+    String,
+    Uuid,
+    String,
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
 );
 #[derive(sqlx::FromRow)]
 struct OpnameLineRow {
-    id: Uuid, inventory_lot_id: Uuid, lot_code: String, sku_code: String,
-    item_name: String, item_type: String, base_unit_code: String, base_unit_name: String,
-    image_url: Option<String>, storage_location_name: String, expiry_date: Option<chrono::NaiveDate>,
-    system_qty: Decimal, counted_qty: Decimal, variance_qty: Decimal,
-    actual_unit_cost: Decimal, waste_reason_id: Option<Uuid>, waste_reason_name: Option<String>,
+    id: Uuid,
+    inventory_lot_id: Uuid,
+    lot_code: String,
+    sku_code: String,
+    item_name: String,
+    item_type: String,
+    base_unit_code: String,
+    base_unit_name: String,
+    image_url: Option<String>,
+    storage_location_name: String,
+    expiry_date: Option<chrono::NaiveDate>,
+    system_qty: Decimal,
+    counted_qty: Decimal,
+    variance_qty: Decimal,
+    actual_unit_cost: Decimal,
+    waste_reason_id: Option<Uuid>,
+    waste_reason_name: Option<String>,
 }
 
 async fn load_opname_lines_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     opname_id: Uuid,
+    cost_visible: bool,
 ) -> AppResult<Vec<StockOpnameLineDto>> {
     let rows: Vec<OpnameLineRow> = sqlx::query_as(
         "SELECT l.id, l.inventory_lot_id, il.lot_code, ii.sku_code, ii.name AS item_name, \
@@ -141,8 +193,8 @@ async fn load_opname_lines_in_tx(
                 system_qty: r.system_qty,
                 counted_qty: r.counted_qty,
                 variance_qty: r.variance_qty,
-                actual_unit_cost: r.actual_unit_cost,
-                value_delta,
+                actual_unit_cost: cost_visible.then_some(r.actual_unit_cost),
+                value_delta: cost_visible.then_some(value_delta),
                 waste_reason_id: r.waste_reason_id,
                 waste_reason_name: r.waste_reason_name,
             }
@@ -150,10 +202,23 @@ async fn load_opname_lines_in_tx(
         .collect())
 }
 
-fn build_opname_dto(h: OpnameHeaderRow, lines: Vec<StockOpnameLineDto>) -> StockOpnameDto {
-    let total_variance_value =
-        round_scale4(lines.iter().map(|l| l.value_delta).sum::<Decimal>());
-    let shortage_line_count = lines.iter().filter(|l| l.variance_qty < Decimal::ZERO).count() as i64;
+fn build_opname_dto(
+    h: OpnameHeaderRow,
+    lines: Vec<StockOpnameLineDto>,
+    cost_visible: bool,
+) -> StockOpnameDto {
+    let total_variance_value = cost_visible.then(|| {
+        round_scale4(
+            lines
+                .iter()
+                .filter_map(|l| l.value_delta)
+                .sum::<Decimal>(),
+        )
+    });
+    let shortage_line_count = lines
+        .iter()
+        .filter(|l| l.variance_qty < Decimal::ZERO)
+        .count() as i64;
     StockOpnameDto {
         id: h.0,
         opname_code: h.1,
@@ -162,9 +227,11 @@ fn build_opname_dto(h: OpnameHeaderRow, lines: Vec<StockOpnameLineDto>) -> Stock
         warehouse_id: h.4,
         warehouse_name: h.5,
         status: h.6,
-        posted_at: h.7,
-        created_at: h.8,
+        notes: h.7,
+        posted_at: h.8,
+        created_at: h.9,
         total_variance_value,
+        cost_visible,
         shortage_line_count,
         lines,
     }
@@ -174,10 +241,11 @@ pub async fn load_opname_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     opname_id: Uuid,
+    cost_visible: bool,
 ) -> AppResult<StockOpnameDto> {
     let hdr: Option<OpnameHeaderRow> = sqlx::query_as(
         "SELECT so.id, so.opname_code, so.outlet_id, o.name, so.warehouse_id, w.name, \
-                so.status::text, so.posted_at, so.created_at \
+                so.status::text, so.notes, so.posted_at, so.created_at \
          FROM stock_opnames so \
          JOIN outlets o ON o.id = so.outlet_id \
          JOIN warehouses w ON w.id = so.warehouse_id \
@@ -193,41 +261,92 @@ pub async fn load_opname_in_tx(
             "Sesi stock opname tidak ditemukan".to_owned(),
         ));
     };
-    let lines = load_opname_lines_in_tx(tx, tenant_id, opname_id).await?;
-    Ok(build_opname_dto(h, lines))
+    let lines = load_opname_lines_in_tx(tx, tenant_id, opname_id, cost_visible).await?;
+    Ok(build_opname_dto(h, lines, cost_visible))
+}
+
+pub async fn get_opname_summary_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    allowed_outlets: &[Uuid],
+) -> AppResult<StockOpnameSummaryDto> {
+    let r: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+           COUNT(*), \
+           COUNT(*) FILTER (WHERE status IN ('DRAFT'::stock_opname_status, 'COUNTING'::stock_opname_status)), \
+           COUNT(*) FILTER (WHERE status = 'POSTED'::stock_opname_status), \
+           COUNT(*) FILTER (WHERE status = 'CANCELLED'::stock_opname_status) \
+         FROM stock_opnames \
+         WHERE tenant_id=$1 AND deleted_at IS NULL \
+           AND (cardinality($2::uuid[]) = 0 OR outlet_id = ANY($2::uuid[]))",
+    )
+    .bind(tenant_id)
+    .bind(allowed_outlets)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(StockOpnameSummaryDto {
+        total_count: r.0,
+        draft_count: r.1,
+        posted_count: r.2,
+        cancelled_count: r.3,
+    })
+}
+
+pub struct OpnameListFilter<'a> {
+    pub allowed_outlets: &'a [Uuid],
+    pub warehouse_id: Option<Uuid>,
+    pub status: Option<&'a str>,
+    pub search_pat: Option<&'a str>,
+    pub page: i64,
+    pub per_page: i64,
 }
 
 pub async fn list_opnames_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    outlet_id: Option<Uuid>,
-    page: i64,
-    per_page: i64,
+    f: OpnameListFilter<'_>,
+    cost_visible: bool,
 ) -> AppResult<(Vec<StockOpnameDto>, i64)> {
-    let limit = per_page.clamp(1, 100);
-    let offset = (page.max(1) - 1) * limit;
+    let limit = f.per_page.clamp(1, 100);
+    let offset = (f.page.max(1) - 1) * limit;
 
     let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM stock_opnames \
-         WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR outlet_id=$2)",
+        "SELECT COUNT(*) FROM stock_opnames so \
+         JOIN warehouses w ON w.id = so.warehouse_id \
+         WHERE so.tenant_id=$1 AND so.deleted_at IS NULL \
+           AND (cardinality($2::uuid[]) = 0 OR so.outlet_id = ANY($2::uuid[])) \
+           AND ($3::uuid IS NULL OR so.warehouse_id = $3) \
+           AND ($4::text IS NULL OR so.status::text = $4) \
+           AND ($5::text IS NULL OR so.opname_code ILIKE $5 OR w.name ILIKE $5)",
     )
     .bind(tenant_id)
-    .bind(outlet_id)
+    .bind(f.allowed_outlets)
+    .bind(f.warehouse_id)
+    .bind(f.status)
+    .bind(f.search_pat)
     .fetch_one(&mut **tx)
     .await
     .map_err(map_db_err)?;
 
     let headers: Vec<OpnameHeaderRow> = sqlx::query_as(
         "SELECT so.id, so.opname_code, so.outlet_id, o.name, so.warehouse_id, w.name, \
-                so.status::text, so.posted_at, so.created_at \
+                so.status::text, so.notes, so.posted_at, so.created_at \
          FROM stock_opnames so \
          JOIN outlets o ON o.id = so.outlet_id \
          JOIN warehouses w ON w.id = so.warehouse_id \
-         WHERE so.tenant_id=$1 AND so.deleted_at IS NULL AND ($2::uuid IS NULL OR so.outlet_id=$2) \
-         ORDER BY so.created_at DESC LIMIT $3 OFFSET $4",
+         WHERE so.tenant_id=$1 AND so.deleted_at IS NULL \
+           AND (cardinality($2::uuid[]) = 0 OR so.outlet_id = ANY($2::uuid[])) \
+           AND ($3::uuid IS NULL OR so.warehouse_id = $3) \
+           AND ($4::text IS NULL OR so.status::text = $4) \
+           AND ($5::text IS NULL OR so.opname_code ILIKE $5 OR w.name ILIKE $5) \
+         ORDER BY so.created_at DESC LIMIT $6 OFFSET $7",
     )
     .bind(tenant_id)
-    .bind(outlet_id)
+    .bind(f.allowed_outlets)
+    .bind(f.warehouse_id)
+    .bind(f.status)
+    .bind(f.search_pat)
     .bind(limit)
     .bind(offset)
     .fetch_all(&mut **tx)
@@ -236,8 +355,8 @@ pub async fn list_opnames_in_tx(
 
     let mut out = Vec::with_capacity(headers.len());
     for h in headers {
-        let lines = load_opname_lines_in_tx(tx, tenant_id, h.0).await?;
-        out.push(build_opname_dto(h, lines));
+        let lines = load_opname_lines_in_tx(tx, tenant_id, h.0, cost_visible).await?;
+        out.push(build_opname_dto(h, lines, cost_visible));
     }
     Ok((out, total))
 }
@@ -245,15 +364,10 @@ pub async fn list_opnames_in_tx(
 pub async fn create_opname_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     req: &CreateOpnameRequest,
+    cost_visible: bool,
 ) -> AppResult<StockOpnameDto> {
-    if req.lines.is_empty() {
-        return Err(AppError::validation(
-            "lines",
-            "Minimal 1 lot wajib dihitung pada sesi stock opname",
-        ));
-    }
-
     let wh_ok: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM warehouses WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND deleted_at IS NULL",
     )
@@ -273,225 +387,33 @@ pub async fn create_opname_in_tx(
     let short = &opname_id.simple().to_string()[24..];
     let (today, _) = tenant_local_now_in_tx(tx, tenant_id).await?;
     let opname_code = format!("OPN-{}-{}", today.format("%Y%m%d"), short.to_uppercase());
+    let notes = clean_optional_note(req.notes.as_deref());
 
     sqlx::query(
-        "INSERT INTO stock_opnames (id, tenant_id, outlet_id, warehouse_id, opname_code, status) \
-         VALUES ($1,$2,$3,$4,$5,'DRAFT'::stock_opname_status)",
+        "INSERT INTO stock_opnames \
+            (id, tenant_id, outlet_id, warehouse_id, opname_code, status, created_by_user_id, notes) \
+         VALUES ($1,$2,$3,$4,$5,'DRAFT'::stock_opname_status,$6,$7)",
     )
     .bind(opname_id)
     .bind(tenant_id)
     .bind(req.outlet_id)
     .bind(req.warehouse_id)
     .bind(&opname_code)
+    .bind(actor_user_id)
+    .bind(notes)
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;
 
-    for line in &req.lines {
-        if line.counted_qty < Decimal::ZERO {
-            return Err(AppError::validation(
-                "counted_qty",
-                "Kuantitas hitung fisik tidak boleh negatif",
-            ));
-        }
-        let lot: Option<(Decimal,)> = sqlx::query_as(
-            "SELECT qty_remaining FROM inventory_lots \
-             WHERE id=$1 AND tenant_id=$2 AND outlet_id=$3 AND deleted_at IS NULL",
-        )
-        .bind(line.inventory_lot_id)
-        .bind(tenant_id)
-        .bind(req.outlet_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-        let Some((sys_qty,)) = lot else {
-            return Err(AppError::NotFound(
-                "Lot persediaan tidak ditemukan pada outlet ini".to_owned(),
-            ));
-        };
-
-        let counted = round_scale4(line.counted_qty);
-        let variance = round_scale4(counted - sys_qty);
-        if variance < Decimal::ZERO && line.waste_reason_id.is_none() {
-            return Err(AppError::validation(
-                "waste_reason_id",
-                "Selisih stok kurang (minus) wajib memilih alasan waste",
-            ));
-        }
-
-        sqlx::query(
-            "INSERT INTO stock_opname_lines \
-                (id, tenant_id, stock_opname_id, inventory_lot_id, system_qty, counted_qty, variance_qty, waste_reason_id) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(opname_id)
-        .bind(line.inventory_lot_id)
-        .bind(sys_qty)
-        .bind(counted)
-        .bind(variance)
-        .bind(line.waste_reason_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-    }
-
-    load_opname_in_tx(tx, tenant_id, opname_id).await
-}
-
-pub async fn post_opname_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    actor_user_id: Uuid,
-    opname_id: Uuid,
-    idem_key: &str,
-) -> AppResult<StockOpnameDto> {
-    let hdr: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT outlet_id, status::text FROM stock_opnames \
-         WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL FOR UPDATE",
+    validate_and_insert_opname_lines_in_tx(
+        tx,
+        tenant_id,
+        opname_id,
+        req.outlet_id,
+        req.warehouse_id,
+        &req.lines,
     )
-    .bind(opname_id)
-    .bind(tenant_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    let Some((outlet_id, status)) = hdr else {
-        return Err(AppError::NotFound(
-            "Sesi stock opname tidak ditemukan".to_owned(),
-        ));
-    };
+    .await?;
 
-    if status != "DRAFT" && status != "COUNTING" {
-        return Err(AppError::Conflict(format!(
-            "Sesi stock opname berstatus {status} tidak dapat diposting ulang"
-        )));
-    }
-
-    let lines: Vec<(Uuid, Uuid, Decimal, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, inventory_lot_id, counted_qty, waste_reason_id \
-         FROM stock_opname_lines \
-         WHERE tenant_id=$1 AND stock_opname_id=$2 AND deleted_at IS NULL \
-         ORDER BY created_at ASC",
-    )
-    .bind(tenant_id)
-    .bind(opname_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    for (idx, (line_id, lot_id, counted_qty, waste_reason_id)) in lines.into_iter().enumerate() {
-        let (item_id, cur_qty, cur_val, unit_cost): (Uuid, Decimal, Decimal, Decimal) =
-            sqlx::query_as(
-                "SELECT inventory_item_id, qty_remaining, remaining_value, actual_unit_cost \
-                 FROM inventory_lots WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
-            )
-            .bind(lot_id)
-            .bind(tenant_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(map_db_err)?;
-
-        let variance = round_scale4(counted_qty - cur_qty);
-        // ADR-015: proportional remaining_value to absorb residual rounding (0g == Rp 0).
-        let new_val = if counted_qty == Decimal::ZERO {
-            Decimal::ZERO
-        } else if counted_qty < cur_qty && cur_qty > Decimal::ZERO {
-            round_scale4((cur_val * counted_qty) / cur_qty).min(cur_val)
-        } else if counted_qty == cur_qty {
-            cur_val
-        } else {
-            round_scale4(cur_val + (counted_qty - cur_qty) * unit_cost)
-        };
-        let val_delta = round_scale4(new_val - cur_val);
-
-        sqlx::query(
-            "UPDATE stock_opname_lines SET system_qty=$3, variance_qty=$4, updated_at=NOW() \
-             WHERE id=$1 AND tenant_id=$2",
-        )
-        .bind(line_id)
-        .bind(tenant_id)
-        .bind(cur_qty)
-        .bind(variance)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-
-        if variance == Decimal::ZERO && val_delta == Decimal::ZERO {
-            continue;
-        }
-
-        sqlx::query(
-            "UPDATE inventory_lots SET qty_remaining=$3, remaining_value=$4, updated_at=NOW() \
-             WHERE id=$1 AND tenant_id=$2",
-        )
-        .bind(lot_id)
-        .bind(tenant_id)
-        .bind(counted_qty)
-        .bind(new_val)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-
-        sqlx::query(
-            "INSERT INTO stock_movements \
-                (id, tenant_id, outlet_id, inventory_lot_id, inventory_item_id, \
-                 movement_type, qty_delta, value_delta, ref_table, ref_id, \
-                 idempotency_key, created_by_user_id) \
-             VALUES ($1,$2,$3,$4,$5,'OPNAME_ADJ'::stock_movement_type,$6,$7,\
-                     'stock_opnames',$8,$9,$10)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(outlet_id)
-        .bind(lot_id)
-        .bind(item_id)
-        .bind(variance)
-        .bind(val_delta)
-        .bind(opname_id)
-        .bind(format!("{idem_key}:adj:{idx}"))
-        .bind(actor_user_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-
-        if variance < Decimal::ZERO {
-            let Some(reason_id) = waste_reason_id else {
-                return Err(AppError::validation(
-                    "waste_reason_id",
-                    "Selisih kurang wajib memiliki waste_reason_id",
-                ));
-            };
-            sqlx::query(
-                "INSERT INTO lot_write_offs \
-                    (id, tenant_id, outlet_id, inventory_lot_id, waste_reason_id, \
-                     qty_written_off, value_written_off, source_context, notes, idempotency_key) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,'SPOILAGE'::write_off_source_context,\
-                         'Selisih kurang stock opname',$8)",
-            )
-            .bind(Uuid::now_v7())
-            .bind(tenant_id)
-            .bind(outlet_id)
-            .bind(lot_id)
-            .bind(reason_id)
-            .bind(round_scale4(-variance))
-            .bind(round_scale4((-val_delta).max(Decimal::ZERO)))
-            .bind(format!("{idem_key}:wo:{idx}"))
-            .execute(&mut **tx)
-            .await
-            .map_err(map_db_err)?;
-        }
-    }
-
-    sqlx::query(
-        "UPDATE stock_opnames SET status='POSTED'::stock_opname_status, posted_at=NOW(), updated_at=NOW() \
-         WHERE id=$1 AND tenant_id=$2",
-    )
-    .bind(opname_id)
-    .bind(tenant_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    load_opname_in_tx(tx, tenant_id, opname_id).await
+    load_opname_in_tx(tx, tenant_id, opname_id, cost_visible).await
 }

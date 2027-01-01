@@ -167,6 +167,33 @@ async fn seed_arsip_pos(
         .bind(Uuid::now_v7()).bind(tid).bind(po_id).bind(item_id).bind(qp).bind(qty_base)
         .bind(pp).bind(total).bind(format!("{} ({})", r.po_no, r.note_label)).bind(r.date).bind(tctx.rak_kering_id)
         .execute(&mut **tx).await?;
+
+        // Pra-cutover historical supplier payment (keeps paid_amount == SUM(supplier_payments) without touching current cash).
+        let pm_row: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM payment_methods WHERE tenant_id=$1 AND deleted_at IS NULL ORDER BY CASE WHEN code='CASH' THEN 0 ELSE 1 END, created_at ASC LIMIT 1",
+        )
+        .bind(tid)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((pm_id,)) = pm_row {
+            let paid_ts = r.date.and_hms_opt(12, 0, 0).map(|dt| dt.and_utc()).unwrap_or_else(chrono::Utc::now);
+            sqlx::query(
+                "INSERT INTO supplier_payments \
+                 (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, notes) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
+                 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tid)
+            .bind(po_id)
+            .bind(pm_id)
+            .bind(total)
+            .bind(paid_ts)
+            .bind(format!("brocit-archive-pay-{}", r.po_no.to_ascii_lowercase()))
+            .bind("Pembayaran historis pra-cutover BROCIT_SYSTEM_v2.1.xlsx")
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     Ok(())
 }
