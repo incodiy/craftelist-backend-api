@@ -80,7 +80,7 @@ pub async fn fetch_gl_trial_balance_rows(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<Vec<String>>> {
-    let tb = get_trial_balance_in_tx(tx, tenant_id).await?;
+    let (tb, _summary) = get_trial_balance_in_tx(tx, tenant_id, None, None, None).await?;
     Ok(tb
         .into_iter()
         .map(|r| {
@@ -101,7 +101,7 @@ pub async fn fetch_gateway_inv_recon_rows(
     tenant_id: Uuid,
     f: &ReportExportFilter,
 ) -> AppResult<Vec<Vec<String>>> {
-    let inv = get_inventory_gl_reconciliation_in_tx(tx, tenant_id).await?;
+    let inv = get_inventory_gl_reconciliation_in_tx(tx, tenant_id, f.outlet_id).await?;
     let mut out = vec![
         vec![
             "INVENTORY_RECON".to_owned(),

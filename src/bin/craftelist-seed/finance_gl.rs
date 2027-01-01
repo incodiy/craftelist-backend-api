@@ -15,7 +15,7 @@ use craftelist_api::services::gl_types::{
 
 use crate::f1_f2::SeedTenantContext;
 
-/// Idempotent Wave D Finance FULL demo seeder (`CoA`, 16 mapping rules, sample B2B AR,
+/// Idempotent Wave D Finance FULL demo seeder (`CoA`, 18 mapping rules, sample B2B AR,
 /// recurring expense, and gateway settlement with payment + negative refund).
 pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
     let tid = tctx.oven_tenant_id;

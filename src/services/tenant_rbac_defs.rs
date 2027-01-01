@@ -30,6 +30,9 @@ pub const PERM_FIN_MANAGE_RECEIVABLES: &str = "finance.manage_receivables";
 pub const PERM_FIN_VIEW_CAPEX: &str = "finance.view_capex";
 pub const PERM_FIN_MANAGE_CAPEX: &str = "finance.manage_capex";
 pub const PERM_FIN_DISPOSE_CAPEX: &str = "finance.dispose_capex";
+pub const PERM_FIN_VIEW_GL: &str = "finance.view_gl";
+pub const PERM_FIN_MANAGE_GL: &str = "finance.manage_gl";
+pub const PERM_FIN_CLOSE_PERIOD: &str = "finance.close_period";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
@@ -53,6 +56,9 @@ pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_FIN_VIEW_CAPEX,
     PERM_FIN_MANAGE_CAPEX,
     PERM_FIN_DISPOSE_CAPEX,
+    PERM_FIN_VIEW_GL,
+    PERM_FIN_MANAGE_GL,
+    PERM_FIN_CLOSE_PERIOD,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -103,6 +109,9 @@ pub struct MyPromoPermissionsDto {
     pub can_view_capex: bool,
     pub can_manage_capex: bool,
     pub can_dispose_capex: bool,
+    pub can_view_gl: bool,
+    pub can_manage_gl: bool,
+    pub can_close_period: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -144,6 +153,9 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_FIN_VIEW_CAPEX => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_FIN_MANAGE_CAPEX => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_FIN_DISPOSE_CAPEX => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_VIEW_GL => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_MANAGE_GL => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_CLOSE_PERIOD => role == ROLE_FINANCE_ADMIN,
         _ => false,
     }
 }
@@ -233,6 +245,18 @@ pub(crate) fn permission_meta(key: &'static str) -> (&'static str, &'static str)
         PERM_FIN_DISPOSE_CAPEX => (
             "Pelepasan (Disposal) & Hapus CapEx",
             "Melepas aset tetap (DISPOSED), menghapus aset belum disusutkan (dengan reversal kas), serta mengelola kategori CapEx.",
+        ),
+        PERM_FIN_VIEW_GL => (
+            "Lihat Akuntansi Double-Entry GL",
+            "Melihat Neraca Saldo, Jurnal GL, CoA, aturan mapping, Cutover, dan riwayat Tutup Buku Tahunan.",
+        ),
+        PERM_FIN_MANAGE_GL => (
+            "Kelola Jurnal, CoA & Mapping GL",
+            "Membuat/memposting jurnal manual, membuat reversal (wajib alasan), mengelola akun CoA, aturan mapping, beban rutin, dan settlement gateway.",
+        ),
+        PERM_FIN_CLOSE_PERIOD => (
+            "Tutup Periode, Cutover & Tutup Buku Tahunan",
+            "Mengaktifkan Cutover GL LITE ke FULL, menutup periode fiskal bulanan, serta menjalankan Tutup Buku Tahunan ke Laba Ditahan (3300).",
         ),
         _ => (key, ""),
     }

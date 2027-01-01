@@ -13,6 +13,7 @@ pub fn map_gl_db_err(err: sqlx::Error) -> AppError {
             Some("23505") => return AppError::Conflict("Data keuangan/GL sudah terdaftar".to_owned()),
             Some("23514") => return AppError::validation("journal", db.message().to_owned()),
             Some("23503") => return AppError::validation("reference", "Referensi akun/outlet/customer/aset tidak valid".to_owned()),
+            Some("55000") => return AppError::Conflict(db.message().to_owned()),
             _ => {}
         }
     }
@@ -65,6 +66,8 @@ pub struct AccountMappingRuleDto {
     pub credit_account_id: Uuid,
     pub credit_account_code: String,
     pub credit_account_name: String,
+    #[serde(default)]
+    pub wiring_status: String,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -101,6 +104,9 @@ pub struct CutoverSummaryDto {
     pub capex_net_book_value: Decimal,
     #[schema(value_type = String)]
     pub unpaid_tempo_po_amount: Decimal,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub unpaid_b2b_receivables_amount: Decimal,
     #[schema(value_type = String)]
     pub active_cash_advances: Decimal,
     #[schema(value_type = String)]
@@ -139,6 +145,25 @@ pub struct CreateJournalRequest {
     pub lines: Vec<JournalLineInputDto>,
 }
 
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ReverseJournalRequest {
+    pub reason: String,
+    #[serde(default)]
+    pub reversal_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JournalListFilter {
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    pub status: Option<String>,
+    pub entry_source: Option<String>,
+    pub search: Option<String>,
+    pub outlet_id: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct JournalLineDto {
     pub id: Uuid,
@@ -161,7 +186,16 @@ pub struct JournalEntryDto {
     pub entry_source: String,
     pub status: String,
     pub reversal_of_entry_id: Option<Uuid>,
+    #[serde(default)]
+    pub reversal_reason: Option<String>,
     pub description: String,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub total_amount: Decimal,
+    #[serde(default)]
+    pub created_by_user_id: Option<Uuid>,
+    #[serde(default)]
+    pub created_by_name: Option<String>,
     pub posted_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub lines: Vec<JournalLineDto>,
@@ -182,6 +216,16 @@ pub struct TrialBalanceRowDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TrialBalanceSummaryDto {
+    #[schema(value_type = String)]
+    pub total_debit: Decimal,
+    #[schema(value_type = String)]
+    pub total_credit: Decimal,
+    pub is_balanced: bool,
+    pub accounts_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct InventoryGlReconciliationDto {
     #[schema(value_type = String)]
     pub inventory_lots_value: Decimal,
@@ -189,6 +233,39 @@ pub struct InventoryGlReconciliationDto {
     pub gl_inventory_balance: Decimal,
     #[schema(value_type = String)]
     pub variance: Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct YearEndClosingPreviewDto {
+    pub fiscal_year: i32,
+    pub already_closed: bool,
+    #[schema(value_type = String)]
+    pub total_revenue: Decimal,
+    #[schema(value_type = String)]
+    pub total_expense: Decimal,
+    #[schema(value_type = String)]
+    pub net_income: Decimal,
+    pub open_periods_count: i64,
+    pub accounts_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct YearEndClosingRunDto {
+    pub id: Uuid,
+    pub fiscal_year: i32,
+    pub journal_entry_id: Uuid,
+    #[schema(value_type = String)]
+    pub net_income: Decimal,
+    pub closed_by_user_id: Uuid,
+    #[serde(default)]
+    pub closed_by_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct RunYearEndClosingRequest {
+    pub fiscal_year: i32,
+    pub idempotency_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -221,6 +298,10 @@ pub struct CreateReceivableRequest {
 pub struct PayReceivableRequest {
     #[schema(value_type = String)]
     pub amount: Decimal,
+    #[serde(default)]
+    pub payment_method_id: Option<Uuid>,
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

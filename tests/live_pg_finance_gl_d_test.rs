@@ -119,13 +119,13 @@ async fn live_pg_finance_gl_cutover_pribadi_block_trigger_and_settlement() {
         assert_eq!(st, StatusCode::OK);
     }
 
-    // 3. Provision default bakery CoA & 16 mapping rules
+    // 3. Provision default bakery CoA & 18 mapping rules
     let (st, prov) = call_req(&app, "POST", "/api/v1/finance/gl/provision", Some(&tok_a), Some(&tid_a_str), None).await;
     assert_eq!(st, StatusCode::OK, "{prov}");
     assert_eq!(prov["data"]["accounts_count"], 22);
     let (st, maps) = call_req(&app, "GET", "/api/v1/finance/gl/mappings", Some(&tok_a), Some(&tid_a_str), None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(maps["data"].as_array().unwrap().len(), 16);
+    assert_eq!(maps["data"].as_array().unwrap().len(), 18);
 
     let (st, coa) = call_req(&app, "GET", "/api/v1/finance/gl/coa", Some(&tok_a), Some(&tid_a_str), None).await;
     assert_eq!(st, StatusCode::OK);
@@ -184,7 +184,9 @@ async fn live_pg_finance_gl_cutover_pribadi_block_trigger_and_settlement() {
     }))).await;
     assert_eq!(st, StatusCode::CREATED, "{je}");
     let je_id = je["data"]["id"].as_str().unwrap().to_owned();
-    let (st, rev) = call_req(&app, "POST", &format!("/api/v1/finance/gl/journals/{je_id}/reverse"), Some(&tok_a), Some(&tid_a_str), None).await;
+    let (st, rev) = call_req(&app, "POST", &format!("/api/v1/finance/gl/journals/{je_id}/reverse"), Some(&tok_a), Some(&tid_a_str), Some(json!({
+        "reason": "Koreksi nominal uji live GL"
+    }))).await;
     assert_eq!(st, StatusCode::CREATED, "{rev}");
 
     // 8. Gateway settlement with positive payment + negative refund + variance auto-journaled
@@ -227,15 +229,18 @@ async fn live_pg_finance_gl_cutover_pribadi_block_trigger_and_settlement() {
     assert_eq!(st, StatusCode::OK);
     let (st, ro_get) = call_req(&app, "GET", "/api/v1/finance/gl/trial-balance", Some(&tok_a), Some(&tid_a_str), None).await;
     assert_eq!(st, StatusCode::OK, "{ro_get}");
+    assert!(ro_get["data"]["rows"].is_array(), "{ro_get}");
+    assert!(ro_get["data"]["summary"]["is_balanced"].as_bool().unwrap_or(false), "{ro_get}");
     let (st, ro_post) = call_req(&app, "POST", "/api/v1/finance/gl/provision", Some(&tok_a), Some(&tid_a_str), None).await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{ro_post}");
     assert_eq!(ro_post["errors"]["code"][0], "ARCHIVE_READ_ONLY");
 
-    // 11. Atomic cleanup via MIGRATION_DATABASE_URL (single tx respects deferred journal balance trigger)
+    // 11. Atomic cleanup via MIGRATION_DATABASE_URL (SET LOCAL auto-reverts at COMMIT/ROLLBACK)
     let cleanup_url = env::var("MIGRATION_DATABASE_URL").expect("MIGRATION_DATABASE_URL required");
     let cleanup_pg = PgPoolOptions::new().max_connections(2).connect(&cleanup_url).await.unwrap();
     let tenant_ids = vec![tid_a, tid_b];
     let mut tx = cleanup_pg.begin().await.unwrap();
+    sqlx::query("SET LOCAL session_replication_role = 'replica'").execute(&mut *tx).await.unwrap();
     for stmt in [
         "DELETE FROM gateway_settlement_items WHERE tenant_id = ANY($1)",
         "DELETE FROM gateway_settlements WHERE tenant_id = ANY($1)",

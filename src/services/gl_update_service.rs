@@ -296,6 +296,8 @@ pub async fn get_account_ledger_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     account_id: Uuid,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
     page: i64,
     per_page: i64,
 ) -> AppResult<(Vec<AccountLedgerLineDto>, i64)> {
@@ -317,10 +319,14 @@ pub async fn get_account_ledger_in_tx(
     let (total,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM journal_lines l \
          JOIN journal_entries e ON e.id = l.journal_entry_id \
-         WHERE l.tenant_id = $1 AND l.account_id = $2 AND e.status IN ('POSTED','REVERSED')",
+         WHERE l.tenant_id = $1 AND l.account_id = $2 AND e.status IN ('POSTED','REVERSED') \
+           AND ($3::date IS NULL OR e.entry_date >= $3) \
+           AND ($4::date IS NULL OR e.entry_date <= $4)",
     )
     .bind(tenant_id)
     .bind(account_id)
+    .bind(date_from)
+    .bind(date_to)
     .fetch_one(&mut **tx)
     .await
     .map_err(map_gl_db_err)?;
@@ -332,11 +338,15 @@ pub async fn get_account_ledger_in_tx(
          FROM journal_lines l \
          JOIN journal_entries e ON e.id = l.journal_entry_id \
          WHERE l.tenant_id = $1 AND l.account_id = $2 AND e.status IN ('POSTED','REVERSED') \
+           AND ($3::date IS NULL OR e.entry_date >= $3) \
+           AND ($4::date IS NULL OR e.entry_date <= $4) \
          ORDER BY e.entry_date DESC, e.created_at DESC \
-         LIMIT $3 OFFSET $4",
+         LIMIT $5 OFFSET $6",
     )
     .bind(tenant_id)
     .bind(account_id)
+    .bind(date_from)
+    .bind(date_to)
     .bind(limit)
     .bind(offset)
     .fetch_all(&mut **tx)

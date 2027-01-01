@@ -103,6 +103,7 @@ pub async fn create_cash_advance_in_tx(
 pub async fn disburse_cash_advance_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     id: Uuid,
     post_cash_ledger: bool,
 ) -> AppResult<()> {
@@ -134,6 +135,13 @@ pub async fn disburse_cash_advance_in_tx(
         .bind("Pencairan kasbon karyawan (piutang, bukan beban gaji)")
         .bind(format!("hr-kasbon-disb-{idem}"))
         .execute(&mut **tx).await.map_err(map_hr_db_err)?;
+    }
+    {
+        use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+        let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, outlet_id, MappedEventJournalInput {
+            actor_user_id, event_type: "cash_advance_disbursement", entry_date: chrono::Utc::now().date_naive(),
+            amount, description: "Pencairan kasbon karyawan", idempotency_key: &format!("hr-kasbon-gl-{id}"),
+        }).await?;
     }
     Ok(())
 }

@@ -245,6 +245,19 @@ pub async fn record_order_payment_in_tx(
             .map_err(map_db_err)?;
         }
     } else {
+        {
+            use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+            let evt = if craftelist_core::is_online_gateway_channel(&channel_type) {
+                "gateway_clearing_sale"
+            } else {
+                "pos_sale"
+            };
+            let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(outlet_id), MappedEventJournalInput {
+                actor_user_id: user_id, event_type: evt, entry_date: paid_at.date_naive(),
+                amount, description: &format!("Penerimaan pembayaran order {order_id}"),
+                idempotency_key: &format!("opay-gl-{pay_id}"),
+            }).await?;
+        }
         apply_verified_payment_in_tx(
             tx,
             tenant_id,
@@ -351,7 +364,18 @@ async fn apply_verified_payment_in_tx(
             .execute(&mut **tx)
             .await
             .map_err(map_db_err)?;
+            if cogs > Decimal::ZERO {
+                use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(outlet_id), MappedEventJournalInput {
+                    actor_user_id: user_id, event_type: "pos_cogs", entry_date: Utc::now().date_naive(),
+                    amount: cogs, description: &format!("HPP langsung pesanan {order_id}"),
+                    idempotency_key: &format!("ocogs-gl-{order_id}"),
+                }).await?;
+            }
         } else {
+            let walk_cogs: Decimal = sqlx::query_scalar(
+                "SELECT total_direct_cogs_snapshot FROM orders WHERE id=$1 AND tenant_id=$2",
+            ).bind(order_id).bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_db_err)?;
             sqlx::query(
                 "UPDATE orders \
                  SET paid_amount=$3, deposit_liability_amount=0, \
@@ -364,6 +388,14 @@ async fn apply_verified_payment_in_tx(
             .execute(&mut **tx)
             .await
             .map_err(map_db_err)?;
+            if walk_cogs > Decimal::ZERO {
+                use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(outlet_id), MappedEventJournalInput {
+                    actor_user_id: user_id, event_type: "pos_cogs", entry_date: Utc::now().date_naive(),
+                    amount: walk_cogs, description: &format!("HPP langsung pesanan {order_id}"),
+                    idempotency_key: &format!("ocogs-gl-{order_id}"),
+                }).await?;
+            }
         }
     } else {
         sqlx::query(

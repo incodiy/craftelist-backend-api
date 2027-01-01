@@ -1037,7 +1037,7 @@ paths:
   /finance/gl/provision:
     post:
       tags: [Finance GL]
-      summary: Provision default bakery CoA and 16 canonical mapping rules
+      summary: Provision default bakery CoA and 18 canonical mapping rules
       operationId: provisionFinanceGlCoa
       responses: { '200': { description: Provisioned } }
   /finance/gl/coa:
@@ -1083,6 +1083,8 @@ paths:
       operationId: getFinanceGlAccountLedger
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: date_from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: false, schema: { type: string, format: date } }
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
       responses:
@@ -1092,7 +1094,7 @@ paths:
   /finance/gl/mappings:
     get:
       tags: [Finance GL]
-      summary: List 16 event mapping rules
+      summary: List 18 event mapping rules
       operationId: listFinanceGlMappings
       responses:
         '200':
@@ -1149,11 +1151,59 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/ActivateCutoverRequest' }
       responses: { '200': { description: Cutover activated } }
+  /finance/gl/year-end-close/preview:
+    get:
+      tags: [Finance GL]
+      summary: Preview net income closing balance for a fiscal year
+      operationId: previewFinanceGlYearEndClose
+      parameters:
+        - { name: fiscal_year, in: query, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Year-end closing preview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/YearEndClosingPreviewEnvelope' }
+  /finance/gl/year-end-close:
+    get:
+      tags: [Finance GL]
+      summary: List year-end closing runs
+      operationId: listFinanceGlYearEndCloses
+      responses:
+        '200':
+          description: Year-end closing history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/YearEndClosingRunListEnvelope' }
+    post:
+      tags: [Finance GL]
+      summary: Execute year-end closing into retained earnings (3300)
+      operationId: runFinanceGlYearEndClose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RunYearEndClosingRequest' }
+      responses:
+        '201':
+          description: Year-end closing executed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/YearEndClosingRunEnvelope' }
   /finance/gl/journals:
     get:
       tags: [Finance GL]
-      summary: List journal entries with lines
+      summary: List journal entries with filters, pagination, and lines
       operationId: listFinanceGlJournals
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: date_from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: false, schema: { type: string, format: date } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [DRAFT, POSTED, REVERSED] } }
+        - { name: entry_source, in: query, required: false, schema: { type: string } }
+        - { name: search, in: query, required: false, schema: { type: string } }
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Journal entries
@@ -1175,12 +1225,31 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/gl/journals/{id}:
+    delete:
+      tags: [Finance GL]
+      summary: Delete a DRAFT journal entry (POSTED/REVERSED blocked)
+      operationId: deleteFinanceGlDraftJournal
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/gl/journals/{id}/post:
+    post:
+      tags: [Finance GL]
+      summary: Post a DRAFT journal entry (checks fiscal period OPEN)
+      operationId: postFinanceGlDraftJournal
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /finance/gl/journals/{id}/reverse:
     post:
       tags: [Finance GL]
-      summary: Create reversing journal entry (append-only)
+      summary: Create reversing journal entry with mandatory reason (append-only)
       operationId: reverseFinanceGlJournal
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReverseJournalRequest' }
       responses:
         '201':
           description: Reversal created
@@ -1192,17 +1261,23 @@ paths:
       tags: [Finance GL]
       summary: Compute trial balance from POSTED/REVERSED journal lines
       operationId: getFinanceGlTrialBalance
+      parameters:
+        - { name: date_from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: date_to, in: query, required: false, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Trial balance
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TrialBalanceListEnvelope' }
+              schema: { $ref: '#/components/schemas/TrialBalanceResponseEnvelope' }
   /finance/gl/inventory-reconciliation:
     get:
       tags: [Finance GL]
       summary: Reconcile inventory_lots value vs GL account 1300
       operationId: getFinanceGlInventoryReconciliation
+      parameters:
+        - { name: outlet_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Inventory vs GL reconciliation
@@ -1257,6 +1332,17 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
   /finance/gl/recurring-expenses/{id}:
+    get:
+      tags: [Finance GL]
+      summary: Get single recurring expense detail
+      operationId: getFinanceGlRecurringExpense
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Recurring expense detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecurringExpenseEnvelope' }
     patch:
       tags: [Finance GL]
       summary: Update recurring expense
@@ -8367,7 +8453,7 @@ components:
               is_allowed: { type: boolean }
     MyPromoPermissionsDto:
       type: object
-      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, can_view_ledger, can_manage_ledger, can_reverse_ledger, can_view_payables, can_manage_payables, can_view_receivables, can_manage_receivables, can_view_capex, can_manage_capex, can_dispose_capex, assigned_outlet_ids]
+      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, can_view_ledger, can_manage_ledger, can_reverse_ledger, can_view_payables, can_manage_payables, can_view_receivables, can_manage_receivables, can_view_capex, can_manage_capex, can_dispose_capex, can_view_gl, can_manage_gl, can_close_period, assigned_outlet_ids]
       properties:
         role: { type: string }
         can_view: { type: boolean }
@@ -8393,6 +8479,9 @@ components:
         can_view_capex: { type: boolean }
         can_manage_capex: { type: boolean }
         can_dispose_capex: { type: boolean }
+        can_view_gl: { type: boolean }
+        can_manage_gl: { type: boolean }
+        can_close_period: { type: boolean }
         assigned_outlet_ids: { type: array, items: { type: string, format: uuid } }
     MyPromoPermissionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MyPromoPermissionsDto' } } }
 
@@ -9163,118 +9252,6 @@ components:
       properties:
         success: { type: boolean, const: true }
         message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/JobPositionDto' } }
-    WorkShiftTemplateEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/WorkShiftTemplateDto' }
-    WorkShiftTemplateListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/WorkShiftTemplateDto' } }
-    PublicHolidayEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/PublicHolidayDto' }
-    PublicHolidayListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/PublicHolidayDto' } }
-    EmployeeEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/EmployeeDto' }
-    EmployeeListEnvelope:
-      type: object
-      required: [success, message, data, meta]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/EmployeeDto' } }
-        meta: { $ref: '#/components/schemas/PaginatedMeta' }
-    EmployeeQrTokenEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/EmployeeQrTokenDto' }
-    KioskDeviceListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/KioskDeviceDto' } }
-    KioskDeviceCreatedEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/KioskDeviceCreatedDto' }
-    EmployeeScheduleListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/EmployeeScheduleDto' } }
-    AttendanceLogListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/AttendanceLogDto' } }
-    KioskScheduleEntryListEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { type: array, items: { $ref: '#/components/schemas/KioskScheduleEntryDto' } }
-    KioskClockResultEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data: { $ref: '#/components/schemas/KioskClockResultDto' }
-    HrIdEnvelope:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data:
-          type: object
-          required: [id]
-          properties:
-            id: { type: string, format: uuid }
-    LeaveTypeDto:
-      type: object
-      required: [id, code, name, is_paid, annual_quota_days, is_active]
-      properties:
-        id: { type: string, format: uuid }
-        code: { type: string }
-        name: { type: string }
-        is_paid: { type: boolean }
         annual_quota_days: { type: integer }
         is_active: { type: boolean }
     CreateLeaveTypeRequest:
@@ -9567,7 +9544,7 @@ components:
         normal_balance: { type: string }
     AccountMappingRuleDto:
       type: object
-      required: [id, event_type, debit_account_id, debit_account_code, debit_account_name, credit_account_id, credit_account_code, credit_account_name]
+      required: [id, event_type, debit_account_id, debit_account_code, debit_account_name, credit_account_id, credit_account_code, credit_account_name, wiring_status]
       properties:
         id: { type: string, format: uuid }
         event_type: { type: string }
@@ -9578,6 +9555,7 @@ components:
         credit_account_id: { type: string, format: uuid }
         credit_account_code: { type: string }
         credit_account_name: { type: string }
+        wiring_status: { type: string }
     UpsertMappingRuleRequest:
       type: object
       required: [event_type, debit_account_id, credit_account_id]
@@ -9599,7 +9577,7 @@ components:
         closed_at: { type: string, format: date-time, nullable: true }
     CutoverSummaryDto:
       type: object
-      required: [gl_cutover_status, inventory_lots_value, capex_assets_cost, unpaid_tempo_po_amount, active_cash_advances, unsettled_gateway_amount]
+      required: [gl_cutover_status, inventory_lots_value, capex_assets_cost, capex_accumulated_depreciation, capex_net_book_value, unpaid_tempo_po_amount, unpaid_b2b_receivables_amount, active_cash_advances, unsettled_gateway_amount]
       properties:
         gl_cutover_status: { type: string }
         inventory_lots_value: { type: string }
@@ -9607,6 +9585,7 @@ components:
         capex_accumulated_depreciation: { type: string }
         capex_net_book_value: { type: string }
         unpaid_tempo_po_amount: { type: string }
+        unpaid_b2b_receivables_amount: { type: string }
         active_cash_advances: { type: string }
         unsettled_gateway_amount: { type: string }
     ActivateCutoverRequest:
@@ -9649,9 +9628,16 @@ components:
         debit: { type: string }
         credit: { type: string }
         memo: { type: string, nullable: true }
+    ReverseJournalRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 5 }
+        reversal_date: { type: string, format: date, nullable: true }
+        idempotency_key: { type: string, nullable: true }
     JournalEntryDto:
       type: object
-      required: [id, entry_no, entry_date, entry_source, status, description, created_at, lines]
+      required: [id, entry_no, entry_date, entry_source, status, description, total_amount, created_at, lines]
       properties:
         id: { type: string, format: uuid }
         entry_no: { type: string }
@@ -9659,7 +9645,11 @@ components:
         entry_source: { type: string }
         status: { type: string }
         reversal_of_entry_id: { type: string, format: uuid, nullable: true }
+        reversal_reason: { type: string, nullable: true }
         description: { type: string }
+        total_amount: { type: string }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
         posted_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         lines: { type: array, items: { $ref: '#/components/schemas/JournalLineDto' } }
@@ -9674,6 +9664,48 @@ components:
         total_debit: { type: string }
         total_credit: { type: string }
         ending_balance: { type: string }
+    TrialBalanceSummaryDto:
+      type: object
+      required: [total_debit, total_credit, is_balanced, accounts_count]
+      properties:
+        total_debit: { type: string }
+        total_credit: { type: string }
+        is_balanced: { type: boolean }
+        accounts_count: { type: integer }
+    TrialBalancePayloadDto:
+      type: object
+      required: [rows, summary]
+      properties:
+        rows: { type: array, items: { $ref: '#/components/schemas/TrialBalanceRowDto' } }
+        summary: { $ref: '#/components/schemas/TrialBalanceSummaryDto' }
+    YearEndClosingPreviewDto:
+      type: object
+      required: [fiscal_year, already_closed, total_revenue, total_expense, net_income, open_periods_count, accounts_count]
+      properties:
+        fiscal_year: { type: integer }
+        already_closed: { type: boolean }
+        total_revenue: { type: string }
+        total_expense: { type: string }
+        net_income: { type: string }
+        open_periods_count: { type: integer }
+        accounts_count: { type: integer }
+    YearEndClosingRunDto:
+      type: object
+      required: [id, fiscal_year, journal_entry_id, net_income, closed_by_user_id, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        fiscal_year: { type: integer }
+        journal_entry_id: { type: string, format: uuid }
+        net_income: { type: string }
+        closed_by_user_id: { type: string, format: uuid }
+        closed_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    RunYearEndClosingRequest:
+      type: object
+      required: [fiscal_year, idempotency_key]
+      properties:
+        fiscal_year: { type: integer }
+        idempotency_key: { type: string }
     InventoryGlReconciliationDto:
       type: object
       required: [inventory_lots_value, gl_inventory_balance, variance]
@@ -9707,7 +9739,10 @@ components:
     PayReceivableRequest:
       type: object
       required: [amount]
-      properties: { amount: { type: string } }
+      properties:
+        amount: { type: string }
+        payment_method_id: { type: string, format: uuid, nullable: true }
+        notes: { type: string, nullable: true }
     AssetDepreciationRunDto:
       type: object
       required: [id, capex_asset_id, asset_name, period_year, period_month, amount]
@@ -9804,12 +9839,32 @@ components:
       properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CutoverSummaryDto' } }
     JournalEntryListEnvelope:
       type: object
-      required: [success, message, data]
-      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/JournalEntryDto' } } }
-    TrialBalanceListEnvelope:
+      required: [success, message, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/JournalEntryDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    TrialBalanceResponseEnvelope:
       type: object
       required: [success, message, data]
-      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/TrialBalanceRowDto' } } }
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/TrialBalancePayloadDto' } }
+    YearEndClosingPreviewEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/YearEndClosingPreviewDto' } }
+    YearEndClosingRunEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/YearEndClosingRunDto' } }
+    YearEndClosingRunListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/YearEndClosingRunDto' } } }
+    RecurringExpenseEnvelope:
+      type: object
+      required: [success, message, data]
+      properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecurringExpenseDto' } }
     InventoryGlReconciliationEnvelope:
       type: object
       required: [success, message, data]

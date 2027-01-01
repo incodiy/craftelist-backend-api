@@ -179,6 +179,15 @@ pub async fn ship_transfer_in_tx(
         .bind(item_id).bind(round_scale4(-qty_sent)).bind(round_scale4(-val_out))
         .bind(transfer_id).bind(format!("{idem_key}:out:{idx}")).bind(actor_user_id)
         .execute(&mut **tx).await.map_err(map_db_err)?;
+
+        if val_out > Decimal::ZERO {
+            use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+            let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(from_outlet_id), MappedEventJournalInput {
+                actor_user_id, event_type: "stock_transfer_inter_outlet", entry_date: today,
+                amount: val_out, description: &format!("Transfer antar-outlet lot #{idx}"),
+                idempotency_key: &format!("trf-gl-{transfer_id}-{idx}"),
+            }).await?;
+        }
     }
 
     sqlx::query(

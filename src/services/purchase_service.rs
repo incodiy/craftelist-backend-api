@@ -244,6 +244,15 @@ pub async fn create_purchase_in_tx(
         }
     }
 
+    if val.total_amount > Decimal::ZERO {
+        use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+        let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(req.outlet_id), MappedEventJournalInput {
+            actor_user_id: user_id, event_type: "purchase_receive", entry_date: req.purchase_date,
+            amount: val.total_amount, description: &format!("Penerimaan PO {po_number}"),
+            idempotency_key: &format!("po-recv-gl-{po_id}"),
+        }).await?;
+    }
+
     if val.paid_amount > Decimal::ZERO {
         let pm_id = val.payment_method_id.ok_or_else(|| {
             AppError::validation(

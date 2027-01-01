@@ -102,6 +102,47 @@ pub async fn verify_manual_payment_in_tx(
         if order_type == "PRE_ORDER" && is_initial_verify {
             confirm_po_quota_in_tx(tx, tenant_id, outlet_id, pickup_date, order_id).await?;
         }
+
+        let pay_meta: Option<(Option<String>, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT pm.channel_type::text, op.paid_at \
+             FROM order_payments op \
+             LEFT JOIN payment_methods pm ON pm.id = op.payment_method_id AND pm.tenant_id = op.tenant_id \
+             WHERE op.id = $1 AND op.tenant_id = $2",
+        )
+        .bind(payment_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if let Some((channel_opt, paid_at_opt)) = pay_meta {
+            use crate::services::gl_journal_service::{
+                post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput,
+            };
+            let is_gw = channel_opt
+                .as_deref()
+                .map(craftelist_core::is_online_gateway_channel)
+                .unwrap_or(false);
+            let evt = if is_gw {
+                "gateway_clearing_sale"
+            } else {
+                "pos_sale"
+            };
+            let entry_date = paid_at_opt.unwrap_or_else(Utc::now).date_naive();
+            let _ = post_mapped_event_journal_with_outlet_in_tx(
+                tx,
+                tenant_id,
+                Some(outlet_id),
+                MappedEventJournalInput {
+                    actor_user_id,
+                    event_type: evt,
+                    entry_date,
+                    amount: pay_amount,
+                    description: &format!("Verifikasi pembayaran manual order {order_id}"),
+                    idempotency_key: &format!("opay-gl-{payment_id}"),
+                },
+            )
+            .await?;
+        }
     } else {
         sqlx::query(
             "UPDATE order_payments SET verification_status='REJECTED'::payment_verification_status \

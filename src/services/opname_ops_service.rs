@@ -356,6 +356,7 @@ pub async fn post_opname_in_tx(
             };
             let _ = assert_active_waste_reason_in_tx(tx, tenant_id, reason_id).await?;
             let wo_ctx = resolve_opname_write_off_context(expiry_date, today);
+            let wo_val = round_scale4((-val_delta).max(Decimal::ZERO));
             sqlx::query(
                 "INSERT INTO lot_write_offs \
                     (id, tenant_id, outlet_id, inventory_lot_id, waste_reason_id, \
@@ -369,13 +370,21 @@ pub async fn post_opname_in_tx(
             .bind(lot_id)
             .bind(reason_id)
             .bind(round_scale4(-variance))
-            .bind(round_scale4((-val_delta).max(Decimal::ZERO)))
+            .bind(wo_val)
             .bind(wo_ctx)
             .bind(format!("{idem_key}:wo:{idx}"))
             .bind(actor_user_id)
             .execute(&mut **tx)
             .await
             .map_err(map_db_err)?;
+            if wo_val > Decimal::ZERO {
+                use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(outlet_id), MappedEventJournalInput {
+                    actor_user_id, event_type: "stock_opname_adjustment", entry_date: today,
+                    amount: wo_val, description: &format!("Penyesuaian kurang opname #{idx}"),
+                    idempotency_key: &format!("opn-gl-{opname_id}-{idx}"),
+                }).await?;
+            }
         }
     }
 

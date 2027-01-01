@@ -370,6 +370,9 @@ pub async fn get_my_promo_permissions_in_tx(
         can_view_capex: can(PERM_FIN_VIEW_CAPEX),
         can_manage_capex: can(PERM_FIN_MANAGE_CAPEX),
         can_dispose_capex: can(PERM_FIN_DISPOSE_CAPEX),
+        can_view_gl: can(PERM_FIN_VIEW_GL),
+        can_manage_gl: can(PERM_FIN_MANAGE_GL),
+        can_close_period: can(PERM_FIN_CLOSE_PERIOD),
         assigned_outlet_ids,
     })
 }

@@ -24,6 +24,7 @@ pub mod finance_ledger_summary;
 pub mod finance_ledger_types;
 pub mod finance_service;
 pub mod gl_ar_gateway_service;
+pub mod gl_closing_service;
 pub mod gl_core_service;
 pub mod gl_journal_service;
 pub mod gl_types;

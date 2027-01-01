@@ -449,6 +449,13 @@ pub async fn write_off_inventory_lot(
             .bind(item_id).bind(-qty_wo).bind(-val_wo).bind(wo_id)
             .bind(format!("wo:{idem}")).bind(ctx.user.user_id)
             .execute(&mut *tx).await.map_err(map_db_err)?;
+            if val_wo > Decimal::ZERO {
+                use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                let _ = post_mapped_event_journal_with_outlet_in_tx(&mut tx, ctx.tenant_id, Some(outlet_id), MappedEventJournalInput {
+                    actor_user_id: ctx.user.user_id, event_type: "waste_write_off", entry_date: chrono::Utc::now().date_naive(),
+                    amount: val_wo, description: "Write-off lot persediaan", idempotency_key: &format!("wo-gl-{wo_id}"),
+                }).await?;
+            }
 
             Ok((
                 (

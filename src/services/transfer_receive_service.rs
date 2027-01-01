@@ -172,6 +172,14 @@ pub async fn receive_transfer_in_tx(
             .bind(item_id).bind(-shrink_qty).bind(-shrink_val).bind(wo_id)
             .bind(format!("{idem_key}:shrink-mov:{idx}")).bind(actor_user_id)
             .execute(&mut **tx).await.map_err(map_db_err)?;
+            if shrink_val > Decimal::ZERO {
+                use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, Some(to_outlet_id), MappedEventJournalInput {
+                    actor_user_id, event_type: "waste_write_off", entry_date: chrono::Utc::now().date_naive(),
+                    amount: shrink_val, description: "Susut perjalanan transfer antar-outlet",
+                    idempotency_key: &format!("wo-gl-{wo_id}"),
+                }).await?;
+            }
         }
 
         sqlx::query(

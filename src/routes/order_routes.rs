@@ -381,6 +381,20 @@ pub async fn transition_order_status(
                 .execute(&mut *tx)
                 .await
                 .map_err(map_db_err)?;
+                let eff_cogs: Decimal = if cogs_snapshot > Decimal::ZERO {
+                    cogs_snapshot
+                } else {
+                    sqlx::query_scalar("SELECT total_direct_cogs_snapshot FROM orders WHERE id=$1 AND tenant_id=$2")
+                        .bind(order_id).bind(t.tenant_id).fetch_one(&mut *tx).await.map_err(map_db_err)?
+                };
+                if eff_cogs > Decimal::ZERO {
+                    use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+                    let _ = post_mapped_event_journal_with_outlet_in_tx(&mut tx, t.tenant_id, Some(outlet_id), MappedEventJournalInput {
+                        actor_user_id: t.user.user_id, event_type: "pos_cogs", entry_date: chrono::Utc::now().date_naive(),
+                        amount: eff_cogs, description: &format!("HPP langsung pesanan {order_id}"),
+                        idempotency_key: &format!("ocogs-gl-{order_id}"),
+                    }).await?;
+                }
             } else {
                 sqlx::query(
                     "UPDATE orders SET status=$3::order_status, updated_at=NOW() \

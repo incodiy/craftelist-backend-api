@@ -243,7 +243,7 @@ pub async fn disburse_cash_advance(
     guard_hr_full(&state, &ctx, true).await?;
     let post_cash = active_finance_tier(&state, &ctx).await != "OFF";
     with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        disburse_cash_advance_in_tx(&mut tx, ctx.tenant_id, id, post_cash).await?;
+        disburse_cash_advance_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, id, post_cash).await?;
         Ok(((), tx))
     })
     .await?;

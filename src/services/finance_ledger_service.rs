@@ -254,6 +254,22 @@ pub async fn create_cash_ledger_entry_in_tx(
         "allocation": allocation, "direction": direction, "entry_kind": entry_kind, "amount": rounded_amt.to_string(),
     })).await?;
 
+    if allocation == "BISNIS" {
+        let gl_evt = match entry_kind {
+            "OWNER_DRAW" => Some("owner_draw_prive"),
+            "CAPITAL_INJECTION" => Some("owner_capital_deposit"),
+            _ => None,
+        };
+        if let Some(evt) = gl_evt {
+            use crate::services::gl_journal_service::{post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput};
+            let _ = post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, req.outlet_id, MappedEventJournalInput {
+                actor_user_id, event_type: evt, entry_date: req.occurred_at.date_naive(),
+                amount: rounded_amt, description: &format!("Buku Kas {entry_kind}: {}", clean_notes.as_deref().unwrap_or("-")),
+                idempotency_key: &format!("cash-gl-{id}"),
+            }).await?;
+        }
+    }
+
     let dto = get_cash_ledger_detail_in_tx(tx, tenant_id, id, &CashLedgerScope { allow_pribadi: true, ..Default::default() }).await?;
     Ok((dto, true))
 }
