@@ -1,155 +1,12 @@
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::middleware::rbac::{ALL_TENANT_ROLES, ROLE_ADMIN_OUTLET, ROLE_CASHIER, ROLE_OWNER};
+use crate::middleware::rbac::{ALL_TENANT_ROLES, ROLE_ADMIN_OUTLET, ROLE_OWNER};
 use crate::services::recipe_hpp_types::map_db_err;
-
-pub const PERM_PROMO_VIEW: &str = "promotions.view";
-pub const PERM_PROMO_MANAGE_OUTLET: &str = "promotions.manage_outlet";
-pub const PERM_PROMO_MANAGE_GLOBAL: &str = "promotions.manage_global";
-pub const PERM_CATALOG_VIEW_COSTS: &str = "catalog.view_costs";
-pub const PERM_CATALOG_MANAGE: &str = "catalog.manage";
-pub const PERM_INV_VIEW_COSTS: &str = "inventory.view_costs";
-pub const PERM_INV_MANAGE_PURCHASES: &str = "inventory.manage_purchases";
-pub const PERM_INV_MANAGE_OPNAME: &str = "inventory.manage_opname";
-pub const PERM_INV_MANAGE_TRANSFER: &str = "inventory.manage_transfer";
-
-pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
-    PERM_PROMO_VIEW,
-    PERM_PROMO_MANAGE_OUTLET,
-    PERM_PROMO_MANAGE_GLOBAL,
-    PERM_CATALOG_VIEW_COSTS,
-    PERM_CATALOG_MANAGE,
-    PERM_INV_VIEW_COSTS,
-    PERM_INV_MANAGE_PURCHASES,
-    PERM_INV_MANAGE_OPNAME,
-    PERM_INV_MANAGE_TRANSFER,
-];
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RbacPermissionMetaDto {
-    pub permission_key: String,
-    pub label: String,
-    pub description: String,
-    pub role_states: Vec<RbacRoleStateDto>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RbacRoleStateDto {
-    pub role: String,
-    pub is_allowed: bool,
-    pub is_locked: bool,
-    pub is_override: bool,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RbacMatrixDto {
-    pub permissions: Vec<RbacPermissionMetaDto>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct MyPromoPermissionsDto {
-    pub role: String,
-    pub can_view: bool,
-    pub can_manage_outlet: bool,
-    pub can_manage_global: bool,
-    pub can_view_margin: bool,
-    pub can_view_catalog_costs: bool,
-    pub can_manage_catalog: bool,
-    pub can_view_inventory_costs: bool,
-    pub can_manage_purchases: bool,
-    pub can_manage_opname: bool,
-    pub can_post_opname: bool,
-    pub can_manage_transfer: bool,
-    pub assigned_outlet_ids: Vec<Uuid>,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct UpdateRbacPolicyItem {
-    pub permission_key: String,
-    pub role: String,
-    pub is_allowed: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct UpdateRbacPoliciesRequest {
-    pub updates: Vec<UpdateRbacPolicyItem>,
-}
-
-pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
-    if role == ROLE_OWNER {
-        return true;
-    }
-    match permission_key {
-        PERM_PROMO_VIEW => matches!(role, ROLE_ADMIN_OUTLET | ROLE_CASHIER),
-        PERM_PROMO_MANAGE_OUTLET => role == ROLE_ADMIN_OUTLET,
-        PERM_PROMO_MANAGE_GLOBAL => false,
-        PERM_CATALOG_VIEW_COSTS => role == ROLE_ADMIN_OUTLET,
-        PERM_CATALOG_MANAGE => role == ROLE_ADMIN_OUTLET,
-        PERM_INV_VIEW_COSTS => matches!(
-            role,
-            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_FINANCE_ADMIN
-        ),
-        PERM_INV_MANAGE_PURCHASES => matches!(
-            role,
-            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_KITCHEN_WAREHOUSE
-        ),
-        PERM_INV_MANAGE_OPNAME => matches!(
-            role,
-            ROLE_ADMIN_OUTLET | crate::middleware::rbac::ROLE_KITCHEN_WAREHOUSE
-        ),
-        PERM_INV_MANAGE_TRANSFER => role == ROLE_ADMIN_OUTLET,
-        _ => false,
-    }
-}
-
-fn permission_meta(key: &'static str) -> (&'static str, &'static str) {
-    match key {
-        PERM_PROMO_VIEW => (
-            "Lihat Promo & Voucher",
-            "Mengizinkan peran melihat daftar, analitik ringkas, dan kode promo aktif.",
-        ),
-        PERM_PROMO_MANAGE_OUTLET => (
-            "Kelola Promo Cabang",
-            "Membuat, mengubah, dan menghapus promo khusus cabang yang ditugaskan.",
-        ),
-        PERM_PROMO_MANAGE_GLOBAL => (
-            "Kelola Promo Global (Semua Cabang)",
-            "Membuat, mengubah, dan menghapus promo lintas seluruh cabang tenant.",
-        ),
-        PERM_CATALOG_VIEW_COSTS => (
-            "Lihat Biaya Bahan & HPP Katalog",
-            "Menampilkan harga acuan bahan, HPP simulasi varian, dan indikator margin erosi.",
-        ),
-        PERM_CATALOG_MANAGE => (
-            "Kelola Bahan, Produk & Modifier",
-            "Membuat, mengubah, dan menghapus item persediaan, produk, varian, galeri, dan modifier.",
-        ),
-        PERM_INV_VIEW_COSTS => (
-            "Lihat Biaya Pembelian & Nilai Stok",
-            "Menampilkan nominal nota pembelian, hutang supplier, biaya satuan lot, dan nilai stok Rp.",
-        ),
-        PERM_INV_MANAGE_PURCHASES => (
-            "Catat Pembelian & Write-Off",
-            "Mencatat nota pembelian bahan baru dan penghapusan stok (write-off lot FEFO).",
-        ),
-        PERM_INV_MANAGE_OPNAME => (
-            "Buat & Kelola Draf Stock Opname",
-            "Membuat, mengubah, dan membatalkan draf hitung fisik stok per gudang.",
-        ),
-        PERM_INV_MANAGE_TRANSFER => (
-            "Buat & Kelola Transfer Antar-Outlet",
-            "Membuat, mengubah, dan membatalkan draf mutasi transfer stok antar cabang.",
-        ),
-        _ => (key, ""),
-    }
-}
+pub use crate::services::tenant_rbac_defs::*;
 
 pub async fn has_tenant_permission_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -280,6 +137,36 @@ pub async fn can_view_inventory_costs_in_tx(
     has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_VIEW_COSTS).await
 }
 
+pub async fn can_view_production_costs_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+) -> AppResult<bool> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(true);
+    }
+    has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_VIEW_COSTS).await
+}
+
+pub async fn ensure_production_manage_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+) -> AppResult<()> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(());
+    }
+    if !has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_MANAGE).await? {
+        return Err(AppError::Forbidden(
+            "Peran akun tidak memiliki izin mengelola batch produksi ('production.manage'). OWNER dapat mengaturnya di Pengaturan Staf & RBAC."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn ensure_inventory_perm_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -366,6 +253,10 @@ pub async fn get_my_promo_permissions_in_tx(
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_OPNAME).await?;
     let can_manage_transfer =
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_TRANSFER).await?;
+    let can_view_production_costs =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_VIEW_COSTS).await?;
+    let can_manage_production =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_MANAGE).await?;
     let can_post_opname = role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET;
     let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
     let assigned_outlet_ids = if role == ROLE_OWNER {
@@ -386,6 +277,8 @@ pub async fn get_my_promo_permissions_in_tx(
         can_manage_opname,
         can_post_opname,
         can_manage_transfer,
+        can_view_production_costs,
+        can_manage_production,
         assigned_outlet_ids,
     })
 }
@@ -408,9 +301,7 @@ pub async fn get_rbac_matrix_in_tx(
         let (label, description) = permission_meta(key);
         let mut role_states = Vec::with_capacity(ALL_TENANT_ROLES.len());
         for role in ALL_TENANT_ROLES {
-            let found = rows
-                .iter()
-                .find(|(k, r, _, _)| k == key && r == role);
+            let found = rows.iter().find(|(k, r, _, _)| k == key && r == role);
             let is_locked = *role == ROLE_OWNER;
             let (is_allowed, is_override, updated_at) = if is_locked {
                 (true, false, None)

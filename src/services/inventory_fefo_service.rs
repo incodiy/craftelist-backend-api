@@ -50,9 +50,8 @@ pub fn parse_batch_status(raw: &str) -> AppResult<ProductionBatchStatus> {
         "PLANNED" => Ok(ProductionBatchStatus::Planned),
         "IN_PROGRESS" => Ok(ProductionBatchStatus::InProgress),
         "COMPLETED" => Ok(ProductionBatchStatus::Completed),
-        "CANCELLED" | "FAILED_WRITTEN_OFF" => Err(AppError::Conflict(format!(
-            "Batch produksi sudah berada di status terminal '{raw}'"
-        ))),
+        "FAILED_WRITTEN_OFF" => Ok(ProductionBatchStatus::FailedWrittenOff),
+        "CANCELLED" => Ok(ProductionBatchStatus::Cancelled),
         other => Err(AppError::Conflict(format!(
             "Status batch produksi tidak dikenal: '{other}'"
         ))),
@@ -64,20 +63,37 @@ pub fn guard_batch_transition(raw_from: &str, to: ProductionBatchStatus) -> AppR
     validate_production_transition(from, to).map_err(|e| AppError::Conflict(e.to_string()))
 }
 
-/// Resolves an ingredient row against an optional substitution map inside the tenant.
+/// Resolves an ingredient row against an optional substitution map inside the tenant
+/// (supports M:N pivot `substitution_groups.code`, legacy string code, and item SKU).
 async fn resolve_substituted_item(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     row: &RecipeIngDemandRow,
     sub_map: &HashMap<String, Uuid>,
 ) -> AppResult<(Uuid, String)> {
-    let target = row
-        .6
-        .as_deref()
-        .or(row.7.as_deref())
-        .and_then(|g| sub_map.get(g))
-        .or_else(|| sub_map.get(&row.1))
-        .copied();
+    let mut target = sub_map
+        .get(&row.1)
+        .copied()
+        .or_else(|| row.6.as_deref().and_then(|g| sub_map.get(g)).copied())
+        .or_else(|| row.7.as_deref().and_then(|g| sub_map.get(g)).copied());
+
+    if target.is_none() && !sub_map.is_empty() {
+        let pivot_codes: Vec<(String,)> = sqlx::query_as(
+            "SELECT sg.code FROM inventory_item_substitution_groups m \
+             JOIN substitution_groups sg ON sg.id = m.substitution_group_id AND sg.tenant_id = m.tenant_id \
+             WHERE m.tenant_id = $1 AND m.inventory_item_id = $2 \
+               AND m.deleted_at IS NULL AND sg.deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(row.0)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        target = pivot_codes
+            .into_iter()
+            .find_map(|(c,)| sub_map.get(&c).copied());
+    }
+
     let Some(repl_id) = target else {
         return Ok((row.0, row.2.clone()));
     };
@@ -242,20 +258,50 @@ pub async fn deduct_fefo_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     p: FefoDeductParams<'_>,
 ) -> AppResult<Decimal> {
-    let locked: Vec<LockedLotRow> = sqlx::query_as(
-        "SELECT id, qty_remaining, remaining_value, expiry_date, created_at \
-         FROM inventory_lots \
-         WHERE tenant_id=$1 AND outlet_id=$2 AND inventory_item_id=$3 \
-           AND qty_remaining > 0 AND deleted_at IS NULL \
-         ORDER BY id ASC \
-         FOR UPDATE",
-    )
-    .bind(p.tenant_id)
-    .bind(p.outlet_id)
-    .bind(p.item_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
+    deduct_fefo_from_source_in_tx(tx, p, None).await
+}
+
+/// Same as `deduct_fefo_in_tx`, additionally allowing lots stored inside the outlet's configured
+/// central-kitchen / production source warehouse (`outlets.production_source_warehouse_id`).
+pub async fn deduct_fefo_from_source_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    p: FefoDeductParams<'_>,
+    source_warehouse_id: Option<Uuid>,
+) -> AppResult<Decimal> {
+    let locked: Vec<LockedLotRow> = if let Some(wh_id) = source_warehouse_id {
+        sqlx::query_as(
+            "SELECT l.id, l.qty_remaining, l.remaining_value, l.expiry_date, l.created_at \
+             FROM inventory_lots l \
+             LEFT JOIN storage_locations sl ON sl.id = l.storage_location_id AND sl.tenant_id = l.tenant_id \
+             WHERE l.tenant_id=$1 AND l.inventory_item_id=$3 \
+               AND l.qty_remaining > 0 AND l.deleted_at IS NULL \
+               AND (l.outlet_id=$2 OR sl.warehouse_id=$4) \
+             ORDER BY l.id ASC \
+             FOR UPDATE OF l",
+        )
+        .bind(p.tenant_id)
+        .bind(p.outlet_id)
+        .bind(p.item_id)
+        .bind(wh_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?
+    } else {
+        sqlx::query_as(
+            "SELECT id, qty_remaining, remaining_value, expiry_date, created_at \
+             FROM inventory_lots \
+             WHERE tenant_id=$1 AND outlet_id=$2 AND inventory_item_id=$3 \
+               AND qty_remaining > 0 AND deleted_at IS NULL \
+             ORDER BY id ASC \
+             FOR UPDATE",
+        )
+        .bind(p.tenant_id)
+        .bind(p.outlet_id)
+        .bind(p.item_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?
+    };
 
     let item_key = p.item_id.to_string();
     let inputs: Vec<InventoryLotInput> = locked

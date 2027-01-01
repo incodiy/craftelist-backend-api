@@ -7,6 +7,7 @@ mod f3_brocit;
 mod f3_brocit_archive;
 mod f3_extra_products;
 mod f4;
+mod f4_batches;
 mod f5;
 mod f5_queue_couriers;
 mod f6;

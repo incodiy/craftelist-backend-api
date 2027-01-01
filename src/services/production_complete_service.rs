@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use craftelist_core::{compute_actual_unit_cogs, round_scale4, ProductionBatchStatus};
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
@@ -9,9 +9,13 @@ use crate::routes::production_dto::{
     parse_sub_map, CompleteProductionBatchRequest, ProductionBatchDto,
 };
 use crate::services::inventory_fefo_service::{
-    deduct_fefo_in_tx, expand_recipe_demand_in_tx, guard_batch_transition, FefoDeductParams,
+    deduct_fefo_from_source_in_tx, expand_recipe_demand_in_tx, guard_batch_transition,
+    FefoDeductParams,
 };
 use crate::services::production_service::{escape_like, fetch_one_batch_in_tx, sanitize_notes};
+use crate::services::production_stock_helper::{
+    fetch_tenant_today_in_tx, resolve_production_source_warehouse,
+};
 use crate::services::recipe_hpp_types::{map_db_err, parse_non_neg_dec};
 
 async fn resolve_output_location(
@@ -66,10 +70,12 @@ async fn resolve_output_location(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn deduct_on_production_modifiers_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     outlet_id: Uuid,
+    source_wh_id: Option<Uuid>,
     batch_id: Uuid,
     reference_date: NaiveDate,
     idem: &str,
@@ -99,7 +105,7 @@ async fn deduct_on_production_modifiers_in_tx(
                 continue;
             }
             let prefix = format!("prod_complete:{idem}:mod:{oim_id}");
-            let cost = deduct_fefo_in_tx(
+            let cost = deduct_fefo_from_source_in_tx(
                 tx,
                 FefoDeductParams {
                     tenant_id,
@@ -113,6 +119,7 @@ async fn deduct_on_production_modifiers_in_tx(
                     idem_prefix: &prefix,
                     user_id: Some(user_id),
                 },
+                source_wh_id,
             )
             .await?;
             sqlx::query(
@@ -129,7 +136,7 @@ async fn deduct_on_production_modifiers_in_tx(
             total_mod_cost += cost;
         }
     }
-    Ok(total_mod_cost)
+    Ok(round_scale4(total_mod_cost))
 }
 
 pub async fn complete_batch_in_tx(
@@ -138,11 +145,12 @@ pub async fn complete_batch_in_tx(
     user_id: Uuid,
     batch_id: Uuid,
     idem: &str,
+    cost_visible: bool,
     req: &CompleteProductionBatchRequest,
 ) -> AppResult<(bool, Option<Uuid>, ProductionBatchDto)> {
     let actual_yield = parse_non_neg_dec("actual_yield_qty", &req.actual_yield_qty)?;
     let notes = sanitize_notes(req.notes.clone())?;
-    let today = Utc::now().date_naive();
+    let today = fetch_tenant_today_in_tx(tx, tenant_id).await?;
 
     if actual_yield.is_zero() && req.waste_reason_id.is_none() {
         return Err(AppError::validation(
@@ -197,11 +205,16 @@ pub async fn complete_batch_in_tx(
     .await
     .map_err(map_db_err)?;
     if seen.0 > 0 {
-        let dto = fetch_one_batch_in_tx(tx, tenant_id, batch_id).await?;
+        let dto = fetch_one_batch_in_tx(tx, tenant_id, batch_id, cost_visible).await?;
         return Ok((true, None, dto));
     }
 
-    guard_batch_transition(&status_str, ProductionBatchStatus::Completed)?;
+    let target_fsm = if actual_yield.is_zero() {
+        ProductionBatchStatus::FailedWrittenOff
+    } else {
+        ProductionBatchStatus::Completed
+    };
+    guard_batch_transition(&status_str, target_fsm)?;
 
     let effective_waste_reason = if actual_yield.is_zero() {
         let wr_id = req.waste_reason_id.ok_or_else(|| {
@@ -226,12 +239,16 @@ pub async fn complete_batch_in_tx(
         None
     };
 
+    // Central kitchen warehouse support (Enh-25 P0-2): consistent with Shortage Board.
+    let (source_wh_id, _) =
+        resolve_production_source_warehouse(tx, tenant_id, outlet_id).await?;
+
     let sub_map = parse_sub_map(sub_raw);
     let demand = expand_recipe_demand_in_tx(tx, tenant_id, recipe_id, mult, &sub_map).await?;
-    let mut total_cost = Decimal::ZERO;
+    let mut recipe_cost = Decimal::ZERO;
     for (item_id, (_name, req_qty)) in demand {
         let prefix = format!("prod_complete:{idem}:{item_id}");
-        total_cost += deduct_fefo_in_tx(
+        recipe_cost += deduct_fefo_from_source_in_tx(
             tx,
             FefoDeductParams {
                 tenant_id,
@@ -245,19 +262,33 @@ pub async fn complete_batch_in_tx(
                 idem_prefix: &prefix,
                 user_id: Some(user_id),
             },
+            source_wh_id,
         )
         .await?;
     }
+    recipe_cost = round_scale4(recipe_cost);
 
-    // P0-2: Deduct ON_PRODUCTION modifiers linked via production_batch_orders
-    total_cost += deduct_on_production_modifiers_in_tx(
-        tx, tenant_id, outlet_id, batch_id, today, idem, user_id,
+    // Enh-25 P0-6: Track PO-specific ON_PRODUCTION modifier cost separately so generic
+    // finished-good inventory_lots.actual_unit_cost is NOT polluted for walk-in/excess units.
+    let modifier_cost = deduct_on_production_modifiers_in_tx(
+        tx,
+        tenant_id,
+        outlet_id,
+        source_wh_id,
+        batch_id,
+        today,
+        idem,
+        user_id,
     )
     .await?;
+    let total_cost = round_scale4(recipe_cost + modifier_cost);
 
-    let costing = compute_actual_unit_cogs(total_cost, actual_yield)
+    let recipe_costing = compute_actual_unit_cogs(recipe_cost, actual_yield)
         .map_err(|e| AppError::validation("actual_yield_qty", e.to_string()))?;
-    let (new_status, unit_cogs, waste_exp, out_lot_id) = if let Some(u_cogs) = costing.unit_cogs {
+
+    let (new_status, unit_cogs, waste_exp, out_lot_id) = if let Some(u_cogs) =
+        recipe_costing.unit_cogs
+    {
         let out_item: (Uuid, Option<Uuid>) = sqlx::query_as(
             "SELECT ii.id, ii.default_storage_location_id FROM recipes r
              JOIN inventory_items ii ON ii.id = r.output_inventory_item_id
@@ -294,7 +325,7 @@ pub async fn complete_batch_in_tx(
         )
         .bind(lid).bind(tenant_id).bind(outlet_id).bind(loc_id).bind(out_item.0)
         .bind(&lot_code).bind(batch_id).bind(req.output_expiry_date).bind(actual_yield)
-        .bind(total_cost).bind(u_cogs)
+        .bind(recipe_cost).bind(u_cogs)
         .execute(&mut **tx).await.map_err(map_db_err)?;
 
         sqlx::query(
@@ -304,28 +335,24 @@ pub async fn complete_batch_in_tx(
              VALUES ($1,$2,$3,$4,$5,'PRODUCTION_OUT'::stock_movement_type,$6,$7,'production_batches',$8,$9,$10)",
         )
         .bind(Uuid::now_v7()).bind(tenant_id).bind(outlet_id).bind(lid).bind(out_item.0)
-        .bind(actual_yield).bind(total_cost).bind(batch_id)
+        .bind(actual_yield).bind(recipe_cost).bind(batch_id)
         .bind(format!("prod_complete:{idem}:out")).bind(user_id)
         .execute(&mut **tx).await.map_err(map_db_err)?;
 
         ("COMPLETED", u_cogs, Decimal::ZERO, Some(lid))
     } else {
         // ADR-017 / AC #5: Single-source waste ONLY on production_batches (ZERO lot_write_offs row!)
-        (
-            "FAILED_WRITTEN_OFF",
-            Decimal::ZERO,
-            costing.waste_spoilage_expense,
-            None,
-        )
+        ("FAILED_WRITTEN_OFF", Decimal::ZERO, total_cost, None)
     };
 
     let final_notes = notes.or(existing_notes);
     sqlx::query(
         "UPDATE production_batches
          SET status = $3::production_batch_status, actual_yield_qty = $4,
-             total_actual_material_cost = $5, unit_direct_cogs = $6,
-             waste_spoilage_expense = $7, waste_reason_id = $8,
-             output_lot_id = $9, notes = $10, completed_at = NOW(), updated_at = NOW()
+             total_actual_material_cost = $5, modifier_material_cost = $6,
+             unit_direct_cogs = $7, waste_spoilage_expense = $8, waste_reason_id = $9,
+             output_lot_id = $10, notes = $11, completed_by_user_id = $12,
+             completed_at = NOW(), updated_at = NOW()
          WHERE id = $1 AND tenant_id = $2",
     )
     .bind(batch_id)
@@ -333,15 +360,17 @@ pub async fn complete_batch_in_tx(
     .bind(new_status)
     .bind(actual_yield)
     .bind(total_cost)
+    .bind(modifier_cost)
     .bind(unit_cogs)
     .bind(waste_exp)
     .bind(effective_waste_reason)
     .bind(out_lot_id)
     .bind(final_notes)
+    .bind(user_id)
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;
 
-    let dto = fetch_one_batch_in_tx(tx, tenant_id, batch_id).await?;
+    let dto = fetch_one_batch_in_tx(tx, tenant_id, batch_id, cost_visible).await?;
     Ok((false, Some(outlet_id), dto))
 }

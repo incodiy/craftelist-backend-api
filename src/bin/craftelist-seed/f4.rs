@@ -269,113 +269,6 @@ async fn ensure_purchase(
     Ok(true)
 }
 
-async fn ensure_batches(
-    tx: &mut Transaction<'_, Postgres>,
-    tctx: &SeedTenantContext,
-    f3: &SeedF3Context,
-) -> AppResult<()> {
-    let today = Utc::now().date_naive();
-    let bcg_recipe_id = f3.recipes["BCG-REG"];
-    let bcg_item_id = f3.items["BCG-REG"];
-    let rsk_recipe_id = f3.recipes["RSK-06"];
-    let cfp_recipe_id = f3.recipes["CFP-01"];
-    let gosong_id = tctx
-        .waste_reasons
-        .get("GOSONG")
-        .copied()
-        .ok_or_else(|| AppError::Internal("waste reason GOSONG missing".to_owned()))?;
-
-    // 1. COMPLETED batch producing finished-good lot for BCG-REG
-    let b1_exists: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM production_batches WHERE tenant_id = $1 AND batch_code = 'SEED-BATCH-001' AND deleted_at IS NULL",
-    ).bind(tctx.oven_tenant_id).fetch_optional(&mut **tx).await?;
-    if b1_exists.is_none() {
-        let batch_id = Uuid::now_v7();
-        let lot_id = Uuid::now_v7();
-        let yield_qty = dec("5");
-        let mat_cost = dec("103335.0000");
-        let unit_cogs = (mat_cost / yield_qty).round_dp(4);
-        sqlx::query(
-            "INSERT INTO inventory_lots \
-             (id, tenant_id, outlet_id, storage_location_id, inventory_item_id, lot_code, \
-              source_type, source_ref_id, produced_at, expiry_date, qty_initial, qty_remaining, \
-              initial_total_value, remaining_value, actual_unit_cost) \
-             VALUES ($1, $2, $3, $4, $5, 'LOT-SEED-BCG-001', 'PRODUCTION'::inventory_lot_source_type, \
-                     $6, NOW(), $7, $8, $8, $9, $9, $10)",
-        )
-        .bind(lot_id).bind(tctx.oven_tenant_id).bind(tctx.out_pusat_id).bind(tctx.etalase_id)
-        .bind(bcg_item_id).bind(batch_id).bind(today + Duration::days(7))
-        .bind(yield_qty).bind(mat_cost).bind(unit_cogs)
-        .execute(&mut **tx).await?;
-
-        sqlx::query(
-            "INSERT INTO production_batches \
-             (id, tenant_id, outlet_id, recipe_id, batch_code, multiplier, expected_yield_qty, \
-              actual_yield_qty, total_actual_material_cost, unit_direct_cogs, waste_spoilage_expense, \
-              status, output_lot_id, completed_at) \
-             VALUES ($1, $2, $3, $4, 'SEED-BATCH-001', 1, $5, $5, $6, $7, 0, \
-                     'COMPLETED'::production_batch_status, $8, NOW())",
-        )
-        .bind(batch_id).bind(tctx.oven_tenant_id).bind(tctx.out_pusat_id).bind(bcg_recipe_id)
-        .bind(yield_qty).bind(mat_cost).bind(unit_cogs).bind(lot_id)
-        .execute(&mut **tx).await?;
-
-        sqlx::query(
-            "INSERT INTO stock_movements \
-             (id, tenant_id, outlet_id, inventory_lot_id, inventory_item_id, movement_type, \
-              qty_delta, value_delta, ref_table, ref_id, idempotency_key, created_by_user_id) \
-             VALUES ($1, $2, $3, $4, $5, 'PRODUCTION_OUT'::stock_movement_type, \
-                     $6, $7, 'production_batches', $8, 'seed-batch-001-out', $9) \
-             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tctx.oven_tenant_id)
-        .bind(tctx.out_pusat_id)
-        .bind(lot_id)
-        .bind(bcg_item_id)
-        .bind(yield_qty)
-        .bind(mat_cost)
-        .bind(batch_id)
-        .bind(tctx.owner_id)
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    // 2. PLANNED batch ready to test Check Stock -> Start -> Complete from UI
-    sqlx::query(
-        "INSERT INTO production_batches \
-         (id, tenant_id, outlet_id, recipe_id, batch_code, multiplier, expected_yield_qty, status) \
-         VALUES ($1, $2, $3, $4, 'SEED-BATCH-002', 1, 6, 'PLANNED'::production_batch_status) \
-         ON CONFLICT (tenant_id, batch_code) DO NOTHING",
-    )
-    .bind(Uuid::now_v7())
-    .bind(tctx.oven_tenant_id)
-    .bind(tctx.out_pusat_id)
-    .bind(rsk_recipe_id)
-    .execute(&mut **tx)
-    .await?;
-
-    // 3. FAILED_WRITTEN_OFF batch (actual_yield = 0, single-source waste AC #5, zero lot_write_offs row)
-    sqlx::query(
-        "INSERT INTO production_batches \
-         (id, tenant_id, outlet_id, recipe_id, batch_code, multiplier, expected_yield_qty, \
-          actual_yield_qty, total_actual_material_cost, unit_direct_cogs, waste_spoilage_expense, \
-          waste_reason_id, status, completed_at) \
-         VALUES ($1, $2, $3, $4, 'SEED-BATCH-003', 1, 4, 0, 48000, 0, 48000, \
-                 $5, 'FAILED_WRITTEN_OFF'::production_batch_status, NOW()) \
-         ON CONFLICT (tenant_id, batch_code) DO NOTHING",
-    )
-    .bind(Uuid::now_v7())
-    .bind(tctx.oven_tenant_id)
-    .bind(tctx.out_pusat_id)
-    .bind(cfp_recipe_id)
-    .bind(gosong_id)
-    .execute(&mut **tx)
-    .await?;
-
-    Ok(())
-}
-
 pub async fn run_f4(pool: &PgPool, tctx: &SeedTenantContext, f3: &SeedF3Context) -> AppResult<()> {
     let tctx_c = tctx.clone();
     let f3_c = f3.clone();
@@ -480,7 +373,7 @@ pub async fn run_f4(pool: &PgPool, tctx: &SeedTenantContext, f3: &SeedF3Context)
             )
             .await?;
 
-            ensure_batches(&mut tx, &tctx_c, &f3_c).await?;
+            crate::f4_batches::ensure_batches(&mut tx, &tctx_c, &f3_c).await?;
             Ok(((), tx))
         },
     )

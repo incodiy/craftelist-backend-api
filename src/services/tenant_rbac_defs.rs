@@ -1,0 +1,159 @@
+//! Permission constants, metadata, defaults, and DTO types for dynamic tenant RBAC.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::middleware::rbac::{
+    ROLE_ADMIN_OUTLET, ROLE_CASHIER, ROLE_FINANCE_ADMIN, ROLE_KITCHEN_WAREHOUSE, ROLE_OWNER,
+};
+
+pub const PERM_PROMO_VIEW: &str = "promotions.view";
+pub const PERM_PROMO_MANAGE_OUTLET: &str = "promotions.manage_outlet";
+pub const PERM_PROMO_MANAGE_GLOBAL: &str = "promotions.manage_global";
+pub const PERM_CATALOG_VIEW_COSTS: &str = "catalog.view_costs";
+pub const PERM_CATALOG_MANAGE: &str = "catalog.manage";
+pub const PERM_INV_VIEW_COSTS: &str = "inventory.view_costs";
+pub const PERM_INV_MANAGE_PURCHASES: &str = "inventory.manage_purchases";
+pub const PERM_INV_MANAGE_OPNAME: &str = "inventory.manage_opname";
+pub const PERM_INV_MANAGE_TRANSFER: &str = "inventory.manage_transfer";
+pub const PERM_PROD_VIEW_COSTS: &str = "production.view_costs";
+pub const PERM_PROD_MANAGE: &str = "production.manage";
+
+pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
+    PERM_PROMO_VIEW,
+    PERM_PROMO_MANAGE_OUTLET,
+    PERM_PROMO_MANAGE_GLOBAL,
+    PERM_CATALOG_VIEW_COSTS,
+    PERM_CATALOG_MANAGE,
+    PERM_INV_VIEW_COSTS,
+    PERM_INV_MANAGE_PURCHASES,
+    PERM_INV_MANAGE_OPNAME,
+    PERM_INV_MANAGE_TRANSFER,
+    PERM_PROD_VIEW_COSTS,
+    PERM_PROD_MANAGE,
+];
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RbacPermissionMetaDto {
+    pub permission_key: String,
+    pub label: String,
+    pub description: String,
+    pub role_states: Vec<RbacRoleStateDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RbacRoleStateDto {
+    pub role: String,
+    pub is_allowed: bool,
+    pub is_locked: bool,
+    pub is_override: bool,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RbacMatrixDto {
+    pub permissions: Vec<RbacPermissionMetaDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MyPromoPermissionsDto {
+    pub role: String,
+    pub can_view: bool,
+    pub can_manage_outlet: bool,
+    pub can_manage_global: bool,
+    pub can_view_margin: bool,
+    pub can_view_catalog_costs: bool,
+    pub can_manage_catalog: bool,
+    pub can_view_inventory_costs: bool,
+    pub can_manage_purchases: bool,
+    pub can_manage_opname: bool,
+    pub can_post_opname: bool,
+    pub can_manage_transfer: bool,
+    pub can_view_production_costs: bool,
+    pub can_manage_production: bool,
+    pub assigned_outlet_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateRbacPolicyItem {
+    pub permission_key: String,
+    pub role: String,
+    pub is_allowed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateRbacPoliciesRequest {
+    pub updates: Vec<UpdateRbacPolicyItem>,
+}
+
+pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
+    if role == ROLE_OWNER {
+        return true;
+    }
+    match permission_key {
+        PERM_PROMO_VIEW => matches!(role, ROLE_ADMIN_OUTLET | ROLE_CASHIER),
+        PERM_PROMO_MANAGE_OUTLET => role == ROLE_ADMIN_OUTLET,
+        PERM_PROMO_MANAGE_GLOBAL => false,
+        PERM_CATALOG_VIEW_COSTS => role == ROLE_ADMIN_OUTLET,
+        PERM_CATALOG_MANAGE => role == ROLE_ADMIN_OUTLET,
+        PERM_INV_VIEW_COSTS => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_INV_MANAGE_PURCHASES => matches!(role, ROLE_ADMIN_OUTLET | ROLE_KITCHEN_WAREHOUSE),
+        PERM_INV_MANAGE_OPNAME => matches!(role, ROLE_ADMIN_OUTLET | ROLE_KITCHEN_WAREHOUSE),
+        PERM_INV_MANAGE_TRANSFER => role == ROLE_ADMIN_OUTLET,
+        PERM_PROD_VIEW_COSTS => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_PROD_MANAGE => matches!(role, ROLE_ADMIN_OUTLET | ROLE_KITCHEN_WAREHOUSE),
+        _ => false,
+    }
+}
+
+pub(crate) fn permission_meta(key: &'static str) -> (&'static str, &'static str) {
+    match key {
+        PERM_PROMO_VIEW => (
+            "Lihat Promo & Voucher",
+            "Mengizinkan peran melihat daftar, analitik ringkas, dan kode promo aktif.",
+        ),
+        PERM_PROMO_MANAGE_OUTLET => (
+            "Kelola Promo Cabang",
+            "Membuat, mengubah, dan menghapus promo khusus cabang yang ditugaskan.",
+        ),
+        PERM_PROMO_MANAGE_GLOBAL => (
+            "Kelola Promo Global (Semua Cabang)",
+            "Membuat, mengubah, dan menghapus promo lintas seluruh cabang tenant.",
+        ),
+        PERM_CATALOG_VIEW_COSTS => (
+            "Lihat Biaya Bahan & HPP Katalog",
+            "Menampilkan harga acuan bahan, HPP simulasi varian, dan indikator margin erosi.",
+        ),
+        PERM_CATALOG_MANAGE => (
+            "Kelola Bahan, Produk & Modifier",
+            "Membuat, mengubah, dan menghapus item persediaan, produk, varian, galeri, dan modifier.",
+        ),
+        PERM_INV_VIEW_COSTS => (
+            "Lihat Biaya Pembelian & Nilai Stok",
+            "Menampilkan nominal nota pembelian, hutang supplier, biaya satuan lot, dan nilai stok Rp.",
+        ),
+        PERM_INV_MANAGE_PURCHASES => (
+            "Catat Pembelian & Write-Off",
+            "Mencatat nota pembelian bahan baru dan penghapusan stok (write-off lot FEFO).",
+        ),
+        PERM_INV_MANAGE_OPNAME => (
+            "Buat & Kelola Draf Stock Opname",
+            "Membuat, mengubah, dan membatalkan draf hitung fisik stok per gudang.",
+        ),
+        PERM_INV_MANAGE_TRANSFER => (
+            "Buat & Kelola Transfer Antar-Outlet",
+            "Membuat, mengubah, dan membatalkan draf mutasi transfer stok antar cabang.",
+        ),
+        PERM_PROD_VIEW_COSTS => (
+            "Lihat Biaya Bahan & HPP Batch Produksi",
+            "Menampilkan total biaya bahan aktual, biaya modifier, HPP/unit lot hasil, dan beban waste produksi.",
+        ),
+        PERM_PROD_MANAGE => (
+            "Kelola Batch Produksi Dapur",
+            "Menjadwalkan, mengubah draf, memulai, membatalkan, dan menyelesaikan batch produksi serta melihat Shortage Board PO.",
+        ),
+        _ => (key, ""),
+    }
+}

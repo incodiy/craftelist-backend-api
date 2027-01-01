@@ -41,6 +41,28 @@ async fn ensure_order(
             .fetch_optional(&mut **tx)
             .await?;
     if let Some((oid,)) = exists {
+        let today = Utc::now().date_naive();
+        if s.order_type == "PRE_ORDER"
+            && matches!(
+                s.status,
+                "AWAITING_VERIFICATION" | "CONFIRMED" | "IN_PRODUCTION" | "READY"
+            )
+        {
+            if let Some(off) = s.pickup_offset_days {
+                let target_pickup = today + Duration::days(off);
+                sqlx::query(
+                    "UPDATE orders SET pickup_date = $3, updated_at = NOW() \
+                     WHERE tenant_id=$1 AND id=$2 AND pickup_date < $4 \
+                       AND status IN ('AWAITING_VERIFICATION','CONFIRMED','IN_PRODUCTION','READY')",
+                )
+                .bind(tctx.oven_tenant_id)
+                .bind(oid)
+                .bind(target_pickup)
+                .bind(today)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
         // Refresh expired demo reservation TTL on SEED-PO-ORD-001 when still awaiting manual review.
         if s.order_no == "SEED-PO-ORD-001" && s.status == "AWAITING_VERIFICATION" {
             sqlx::query(

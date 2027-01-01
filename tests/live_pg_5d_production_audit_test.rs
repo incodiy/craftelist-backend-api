@@ -100,7 +100,8 @@ async fn send(
 #[tokio::test]
 async fn t_prod_audit_rbac_cost_leak_and_complete_guards() {
     let app = setup_app().await;
-    let tag = &Uuid::now_v7().simple().to_string()[..8];
+    let full_hex = Uuid::now_v7().simple().to_string();
+    let tag = &full_hex[24..];
     let (st, reg) = send(
         &app.router,
         Method::POST,
@@ -113,13 +114,14 @@ async fn t_prod_audit_rbac_cost_leak_and_complete_guards() {
             "password": "StrongPassword#123",
             "full_name": "Owner PA",
             "business_name": format!("Bakery PA {tag}"),
-            "consent_privacy": true
+            "business_slug": format!("bakery-pa-{tag}"),
+            "privacy_consent_accepted": true
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "register: {reg}");
+    assert_eq!(st, StatusCode::CREATED, "register pa: {reg}");
     let tok = reg["data"]["tokens"]["access_token"].as_str().unwrap().to_owned();
-    let tid = reg["data"]["tenant"]["id"].as_str().unwrap().to_owned();
+    let tid = reg["data"]["tenant_id"].as_str().unwrap().to_owned();
 
     let (_, outlet) = send(&app.router, Method::POST, "/api/v1/outlets", &tok, &tid, None, Some(json!({
         "code": "OUT-PA", "name": "Outlet PA", "address": "Jl PA", "city": "Bandung"
@@ -138,18 +140,12 @@ async fn t_prod_audit_rbac_cost_leak_and_complete_guards() {
         "code": "SUP-PA", "name": "Supplier PA"
     }))).await;
     let sup_id = sup["data"]["id"].as_str().unwrap().to_owned();
-    let (_, pm) = send(&app.router, Method::POST, "/api/v1/masters/payment-methods", &tok, &tid, None, Some(json!({
-        "code": "CASH-PA", "name": "Tunai PA", "method_type": "CASH"
-    }))).await;
-    let pm_id = pm["data"]["id"].as_str().unwrap().to_owned();
-    let (_, unit) = send(&app.router, Method::POST, "/api/v1/masters/units", &tok, &tid, None, Some(json!({
-        "code": "gr", "name": "Gram"
-    }))).await;
-    let unit_id = unit["data"]["id"].as_str().unwrap().to_owned();
-    let (_, cat) = send(&app.router, Method::POST, "/api/v1/masters/categories", &tok, &tid, None, Some(json!({
-        "code": "CAT-PA", "name": "Bahan PA", "scope": "INVENTORY"
-    }))).await;
-    let cat_id = cat["data"]["id"].as_str().unwrap().to_owned();
+    let (_, pms) = send(&app.router, Method::GET, "/api/v1/masters/payment-methods?page=1&per_page=10", &tok, &tid, None, None).await;
+    let pm_id = pms["data"][0]["id"].as_str().expect("pm").to_owned();
+    let (_, units) = send(&app.router, Method::GET, "/api/v1/masters/units?page=1&per_page=10", &tok, &tid, None, None).await;
+    let unit_id = units["data"][0]["id"].as_str().expect("unit").to_owned();
+    let (_, cats) = send(&app.router, Method::GET, "/api/v1/masters/categories?page=1&per_page=10", &tok, &tid, None, None).await;
+    let cat_id = cats["data"][0]["id"].as_str().expect("cat").to_owned();
 
     // Create CASHIER member
     let cash_email = format!("cash-pa-{tag}@craftelist.test");
@@ -160,7 +156,11 @@ async fn t_prod_audit_rbac_cost_leak_and_complete_guards() {
     let (_, cash_login) = send(&app.router, Method::POST, "/api/v1/auth/login", "", "", None, Some(json!({
         "email": cash_email, "password": "StrongPassword#123"
     }))).await;
-    let cash_tok = cash_login["data"]["access_token"].as_str().unwrap().to_owned();
+    let cash_tok = cash_login["data"]["tokens"]["access_token"]
+        .as_str()
+        .or_else(|| cash_login["data"]["access_token"].as_str())
+        .unwrap_or_else(|| panic!("cash login: {cash_login}"))
+        .to_owned();
 
     let (_, raw) = send(&app.router, Method::POST, "/api/v1/inventory-items", &tok, &tid, None, Some(json!({
         "sku_code": "RAW-PA", "name": "Tepung PA", "item_type": "RAW_MATERIAL",

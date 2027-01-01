@@ -375,12 +375,22 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             get(production_shortage_routes::get_material_shortages),
         )
         .route(
+            "/api/v1/production/batches/summary",
+            get(production_routes::get_batch_summary),
+        )
+        .route(
+            "/api/v1/production/recipes/{recipe_id}/context",
+            get(production_routes::get_recipe_production_context),
+        )
+        .route(
             "/api/v1/production/batches",
             get(production_routes::list_batches).post(production_routes::create_batch),
         )
         .route(
             "/api/v1/production/batches/{batch_id}",
-            get(production_routes::get_batch_detail),
+            get(production_routes::get_batch_detail)
+                .patch(production_routes::update_batch)
+                .delete(production_routes::delete_batch),
         )
         .route(
             "/api/v1/production/batches/{batch_id}/check-stock",
