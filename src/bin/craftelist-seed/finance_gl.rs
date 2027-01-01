@@ -51,8 +51,15 @@ pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> App
         let inv_exists: Option<(Uuid,)> = sqlx::query_as(
             "SELECT id FROM customer_receivables WHERE tenant_id = $1 AND invoice_no = 'INV-B2B-SEED-001'",
         ).bind(tid).fetch_optional(&mut *tx).await?;
-        if inv_exists.is_none() {
-            create_receivable_in_tx(
+        if let Some((inv_id,)) = inv_exists {
+            sqlx::query(
+                "UPDATE customer_receivables SET outlet_id = COALESCE(outlet_id, $3), created_by_user_id = COALESCE(created_by_user_id, $4) \
+                 WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(inv_id).bind(tid).bind(outlet).bind(owner)
+            .execute(&mut *tx).await?;
+        } else {
+            let new_inv_id = create_receivable_in_tx(
                 &mut tx,
                 tid,
                 &CreateReceivableRequest {
@@ -64,6 +71,11 @@ pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> App
                     notes: Some("Seed: Pasokan mingguan croissant B2B".to_owned()),
                 },
             ).await?;
+            sqlx::query(
+                "UPDATE customer_receivables SET outlet_id = $3, created_by_user_id = $4 WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(new_inv_id).bind(tid).bind(outlet).bind(owner)
+            .execute(&mut *tx).await?;
         }
 
         // Idempotent recurring expense

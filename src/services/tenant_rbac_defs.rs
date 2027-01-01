@@ -23,6 +23,10 @@ pub const PERM_PROD_MANAGE: &str = "production.manage";
 pub const PERM_FIN_VIEW_LEDGER: &str = "finance.view_ledger";
 pub const PERM_FIN_MANAGE_LEDGER: &str = "finance.manage_ledger";
 pub const PERM_FIN_REVERSE_LEDGER: &str = "finance.reverse_ledger";
+pub const PERM_FIN_VIEW_PAYABLES: &str = "finance.view_payables";
+pub const PERM_FIN_MANAGE_PAYABLES: &str = "finance.manage_payables";
+pub const PERM_FIN_VIEW_RECEIVABLES: &str = "finance.view_receivables";
+pub const PERM_FIN_MANAGE_RECEIVABLES: &str = "finance.manage_receivables";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
@@ -39,6 +43,10 @@ pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_FIN_VIEW_LEDGER,
     PERM_FIN_MANAGE_LEDGER,
     PERM_FIN_REVERSE_LEDGER,
+    PERM_FIN_VIEW_PAYABLES,
+    PERM_FIN_MANAGE_PAYABLES,
+    PERM_FIN_VIEW_RECEIVABLES,
+    PERM_FIN_MANAGE_RECEIVABLES,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -82,6 +90,10 @@ pub struct MyPromoPermissionsDto {
     pub can_view_ledger: bool,
     pub can_manage_ledger: bool,
     pub can_reverse_ledger: bool,
+    pub can_view_payables: bool,
+    pub can_manage_payables: bool,
+    pub can_view_receivables: bool,
+    pub can_manage_receivables: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -116,6 +128,10 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_FIN_VIEW_LEDGER => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_FIN_MANAGE_LEDGER => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_FIN_REVERSE_LEDGER => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_VIEW_PAYABLES => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_MANAGE_PAYABLES => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_VIEW_RECEIVABLES => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_MANAGE_RECEIVABLES => role == ROLE_FINANCE_ADMIN,
         _ => false,
     }
 }
@@ -175,8 +191,24 @@ pub(crate) fn permission_meta(key: &'static str) -> (&'static str, &'static str)
             "Mencatat arus kas manual BISNIS (beban operasional, setoran modal, titipan DP). Kas PRIBADI tetap eksklusif OWNER.",
         ),
         PERM_FIN_REVERSE_LEDGER => (
-            "Balik Entri Buku Kas (Reversal)",
-            "Membuat entri pembalik append-only untuk mengoreksi entri kas manual (wajib alasan).",
+            "Balik Entri Buku Kas & AP/AR (Reversal)",
+            "Membuat entri pembalik append-only untuk koreksi kas manual, pembayaran AP/AR, dan hapus buku piutang (wajib alasan).",
+        ),
+        PERM_FIN_VIEW_PAYABLES => (
+            "Lihat Utang Supplier (AP)",
+            "Melihat daftar, ringkasan aging, dan histori cicilan nota pembelian TEMPO/PARTIAL sesuai cakupan cabang.",
+        ),
+        PERM_FIN_MANAGE_PAYABLES => (
+            "Bayar & Cicil Utang Supplier (AP)",
+            "Mencatat pembayaran dan cicilan hutang supplier beserta bukti transfer privat.",
+        ),
+        PERM_FIN_VIEW_RECEIVABLES => (
+            "Lihat Piutang B2B (AR)",
+            "Melihat invoice piutang pelanggan B2B, aging, dan histori pembayaran.",
+        ),
+        PERM_FIN_MANAGE_RECEIVABLES => (
+            "Kelola & Terima Piutang B2B (AR)",
+            "Membuat invoice piutang B2B, memperbarui jatuh tempo, dan mencatat pelunasan/cicilan piutang.",
         ),
         _ => (key, ""),
     }

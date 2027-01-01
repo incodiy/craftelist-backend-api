@@ -46,14 +46,15 @@ pub async fn create_receivable_in_tx(
     if req.total_amount <= Decimal::ZERO {
         return Err(AppError::validation("total_amount", "Nominal piutang harus > 0"));
     }
+    let clean_notes = req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ammonia::clean);
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO customer_receivables (id, tenant_id, customer_id, order_id, invoice_no, due_date, total_amount, paid_amount, status, notes) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,0,'OPEN'::receivable_status,$8)",
     )
     .bind(id).bind(tenant_id).bind(req.customer_id).bind(req.order_id)
-    .bind(req.invoice_no.trim()).bind(req.due_date).bind(req.total_amount)
-    .bind(req.notes.as_deref().map(str::trim))
+    .bind(req.invoice_no.trim()).bind(req.due_date).bind(craftelist_core::round_scale4(req.total_amount))
+    .bind(&clean_notes)
     .execute(&mut **tx).await.map_err(map_gl_db_err)?;
     mark_finance_full_usage_in_tx(tx, tenant_id).await?;
     Ok(id)
@@ -77,13 +78,13 @@ pub async fn pay_receivable_in_tx(
     if status == "PAID" || status == "WRITTEN_OFF" {
         return Err(AppError::Conflict(format!("Piutang berstatus {status} tidak dapat dibayar")));
     }
-    let next_paid = paid + req.amount;
-    if next_paid > total {
+    let next_paid = craftelist_core::round_scale4(paid + req.amount);
+    if next_paid > craftelist_core::round_scale4(total) {
         return Err(AppError::validation("amount", "Pembayaran melebihi sisa tagihan piutang"));
     }
-    let next_status = if next_paid == total { "PAID" } else { "PARTIAL" };
-    sqlx::query("UPDATE customer_receivables SET paid_amount = $2, status = $3::receivable_status WHERE id = $1")
-        .bind(id).bind(next_paid).bind(next_status)
+    let next_status = if next_paid == craftelist_core::round_scale4(total) { "PAID" } else { "PARTIAL" };
+    sqlx::query("UPDATE customer_receivables SET paid_amount = $3, status = $4::receivable_status, updated_at = NOW() WHERE id = $1 AND tenant_id = $2")
+        .bind(id).bind(tenant_id).bind(next_paid).bind(next_status)
         .execute(&mut **tx).await.map_err(map_gl_db_err)?;
     Ok(())
 }

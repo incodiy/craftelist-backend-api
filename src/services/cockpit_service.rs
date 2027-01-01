@@ -255,7 +255,7 @@ pub async fn compute_owner_cockpit_in_tx(
     .bind(tenant_id).bind(oid).fetch_one(&mut **tx).await.map_err(map_db_err)?;
     let (payables_due,): (Decimal,) = sqlx::query_as(
         "SELECT COALESCE(SUM(GREATEST(total_amount - paid_amount, 0)), 0) FROM purchase_orders \
-         WHERE tenant_id=$1 AND status='RECEIVED'::purchase_order_status \
+         WHERE tenant_id=$1 AND deleted_at IS NULL AND status='RECEIVED'::purchase_order_status \
            AND payment_status IN ('TEMPO'::purchase_payment_status,'PARTIAL'::purchase_payment_status) \
            AND ($2::uuid IS NULL OR outlet_id=$2)",
     )

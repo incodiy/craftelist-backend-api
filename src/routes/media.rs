@@ -362,15 +362,19 @@ pub async fn private_asset_signed_url(
     Path(asset_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<SignedGetResponse>>> {
     let role_for_guard = ctx.role.clone();
-    let found: Option<(String, String, String, Option<String>)> = with_tenant_tx(
+    let uid_for_guard = ctx.user.user_id;
+    type AssetGuardRow = (String, String, String, Option<Uuid>, Option<String>, bool, bool);
+    let found: Option<AssetGuardRow> = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             let row = sqlx::query_as(
-                "SELECT pa.storage_bucket, pa.object_key, pa.asset_kind::text, \
+                "SELECT pa.storage_bucket, pa.object_key, pa.asset_kind::text, pa.owner_user_id, \
                         (SELECT c.allocation::text FROM cash_ledger_entries c \
-                         WHERE c.tenant_id = pa.tenant_id AND c.proof_asset_id = pa.id LIMIT 1) \
+                         WHERE c.tenant_id = pa.tenant_id AND c.proof_asset_id = pa.id LIMIT 1), \
+                        EXISTS(SELECT 1 FROM supplier_payments sp WHERE sp.tenant_id = pa.tenant_id AND sp.proof_asset_id = pa.id), \
+                        EXISTS(SELECT 1 FROM receivable_payments rp WHERE rp.tenant_id = pa.tenant_id AND rp.proof_asset_id = pa.id) \
                  FROM private_assets pa \
                  WHERE pa.id = $1 AND pa.tenant_id = $2 AND pa.deleted_at IS NULL",
             )
@@ -383,7 +387,7 @@ pub async fn private_asset_signed_url(
     )
     .await?;
 
-    let (bucket, object_key, asset_kind, cash_alloc) =
+    let (bucket, object_key, asset_kind, owner_uid, cash_alloc, is_sup_proof, is_ar_proof) =
         found.ok_or_else(|| AppError::NotFound("Aset privat tidak ditemukan".to_owned()))?;
     if asset_kind == "CASH_RECEIPT" {
         if !matches!(
@@ -397,6 +401,24 @@ pub async fn private_asset_signed_url(
         if cash_alloc.as_deref() == Some("PRIBADI") && role_for_guard != ROLE_OWNER {
             return Err(AppError::Forbidden(
                 "Bukti kas PRIBADI hanya dapat diakses oleh OWNER".to_owned(),
+            ));
+        }
+    }
+    if asset_kind == "PAYMENT_PROOF" {
+        if (is_sup_proof || is_ar_proof)
+            && !matches!(role_for_guard.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_FINANCE_ADMIN)
+        {
+            return Err(AppError::Forbidden(
+                "Bukti pembayaran AP/AR hanya dapat diakses oleh peran keuangan atau manajemen".to_owned(),
+            ));
+        }
+        if !is_sup_proof
+            && !is_ar_proof
+            && role_for_guard == ROLE_KITCHEN
+            && owner_uid != Some(uid_for_guard)
+        {
+            return Err(AppError::Forbidden(
+                "Anda tidak memiliki akses ke bukti pembayaran ini".to_owned(),
             ));
         }
     }

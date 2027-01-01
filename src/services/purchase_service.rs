@@ -253,46 +253,25 @@ pub async fn create_purchase_in_tx(
         })?;
         let entry_at =
             resolve_tenant_entry_timestamp_in_tx(tx, tenant_id, req.purchase_date, today).await?;
-        let pay_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO supplier_payments \
-                (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, \
-                 idempotency_key, notes, created_by_user_id) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \
-             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+        let init_idem = format!("po:{idem}:pay");
+        let _pay_id = crate::services::payable_ops_service::insert_supplier_payment_and_cash_in_tx(
+            tx,
+            crate::services::payable_ops_service::SupplierPaymentInsertInput {
+                tenant_id,
+                outlet_id: req.outlet_id,
+                actor_user_id: user_id,
+                purchase_id: po_id,
+                po_number: &po_number,
+                payment_method_id: pm_id,
+                amount: val.paid_amount,
+                paid_at: entry_at,
+                proof_asset_id: None,
+                notes: notes.as_deref(),
+                idempotency_key: &init_idem,
+                payload_hash: None,
+            },
         )
-        .bind(pay_id)
-        .bind(tenant_id)
-        .bind(po_id)
-        .bind(pm_id)
-        .bind(val.paid_amount)
-        .bind(entry_at)
-        .bind(format!("po:{idem}:pay"))
-        .bind(&notes)
-        .bind(user_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-
-        sqlx::query(
-            "INSERT INTO cash_ledger_entries \
-                (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, \
-                 occurred_at, ref_table, ref_id, notes, idempotency_key) \
-             VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,\
-                     'SUPPLIER_PAYMENT'::cash_entry_kind,$4,$5,'supplier_payments',$6,$7,$8) \
-             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(req.outlet_id)
-        .bind(val.paid_amount)
-        .bind(entry_at)
-        .bind(pay_id)
-        .bind(format!("Pembayaran pembelian {po_number}"))
-        .bind(format!("po:{idem}:cash"))
-        .execute(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
+        .await?;
     }
 
     let dto = load_po_dto(tx, tenant_id, po_id, cost_visible).await?;

@@ -43,6 +43,7 @@ pub mod order_payment_routes;
 pub mod order_routes;
 pub mod order_void_routes;
 pub mod payable_routes;
+pub mod receivable_routes;
 pub mod payment_gateway_routes;
 pub mod payment_gateway_v2_routes;
 pub mod po_quota_ops_routes;

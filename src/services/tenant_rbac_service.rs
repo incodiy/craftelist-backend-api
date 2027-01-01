@@ -202,6 +202,70 @@ pub async fn ensure_inventory_perm_in_tx(
 }
 
 /// Ensures non-OWNER roles assigned to specific outlets cannot read or mutate other outlets.
+/// Fail-closed variant for financial modules (`Enh-27`): unassigned `ADMIN_OUTLET` or other
+/// non-`FINANCE_ADMIN` roles return `enforce=true, allowed=[]` (0 rows / `403`).
+pub async fn resolve_strict_outlet_scope_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    requested_outlet_id: Option<Uuid>,
+) -> AppResult<(bool, Vec<Uuid>)> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(match requested_outlet_id {
+            Some(oid) => (true, vec![oid]),
+            None => (false, Vec::new()),
+        });
+    }
+    let assigned = load_assigned_outlet_ids_in_tx(tx, tenant_id, user_id).await?;
+    if role == crate::middleware::rbac::ROLE_FINANCE_ADMIN && assigned.is_empty() {
+        return Ok(match requested_outlet_id {
+            Some(oid) => (true, vec![oid]),
+            None => (false, Vec::new()),
+        });
+    }
+    if let Some(oid) = requested_outlet_id {
+        if !assigned.contains(&oid) {
+            return Err(AppError::Forbidden(
+                "Akun Anda tidak memiliki akses ke cabang yang dipilih".to_owned(),
+            ));
+        }
+        return Ok((true, vec![oid]));
+    }
+    Ok((true, assigned))
+}
+
+/// Ensures single-row access for AP/AR documents under fail-closed outlet scoping.
+pub async fn ensure_strict_outlet_access_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    outlet_id: Option<Uuid>,
+) -> AppResult<()> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(());
+    }
+    let assigned = load_assigned_outlet_ids_in_tx(tx, tenant_id, user_id).await?;
+    if role == crate::middleware::rbac::ROLE_FINANCE_ADMIN && assigned.is_empty() {
+        return Ok(());
+    }
+    let Some(oid) = outlet_id else {
+        return Err(AppError::Forbidden(
+            "Dokumen tingkat pusat hanya dapat diakses oleh OWNER atau FINANCE_ADMIN".to_owned(),
+        ));
+    };
+    if !assigned.contains(&oid) {
+        return Err(AppError::Forbidden(
+            "Akun Anda tidak memiliki akses ke cabang dokumen ini".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Ensures non-OWNER roles assigned to specific outlets cannot read or mutate other outlets.
 pub async fn resolve_allowed_outlet_ids_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -280,6 +344,14 @@ pub async fn get_my_promo_permissions_in_tx(
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_LEDGER).await?;
     let can_reverse_ledger =
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_REVERSE_LEDGER).await?;
+    let can_view_payables =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_PAYABLES).await?;
+    let can_manage_payables =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_PAYABLES).await?;
+    let can_view_receivables =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_RECEIVABLES).await?;
+    let can_manage_receivables =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_RECEIVABLES).await?;
     let can_post_opname = role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET;
     let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
     let assigned_outlet_ids = if role == ROLE_OWNER {
@@ -305,6 +377,10 @@ pub async fn get_my_promo_permissions_in_tx(
         can_view_ledger,
         can_manage_ledger,
         can_reverse_ledger,
+        can_view_payables,
+        can_manage_payables,
+        can_view_receivables,
+        can_manage_receivables,
         assigned_outlet_ids,
     })
 }

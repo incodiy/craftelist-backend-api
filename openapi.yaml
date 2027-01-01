@@ -2996,7 +2996,7 @@ paths:
   /purchases/payables:
     get:
       tags: [Purchasing & Inventory FEFO]
-      summary: Daftar hutang supplier TEMPO / PARTIAL beserta status jatuh tempo (Wave 1.5 PRD-F-31)
+      summary: Daftar hutang supplier TEMPO / PARTIAL beserta aging dan status jatuh tempo (Wave 1.5 PRD-F-31, Enh-27)
       operationId: listSupplierPayables
       parameters:
         - $ref: '#/components/parameters/PageParam'
@@ -3006,6 +3006,9 @@ paths:
         - { name: search, in: query, schema: { type: string } }
         - { name: overdue_only, in: query, schema: { type: boolean } }
         - { name: include_settled, in: query, schema: { type: boolean } }
+        - { name: aging_bucket, in: query, schema: { type: string, enum: [not_due, d1_7, d8_14, d15_30, gt_30] } }
+        - { name: due_from, in: query, schema: { type: string, format: date } }
+        - { name: due_to, in: query, schema: { type: string, format: date } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPayableListEnvelope' } } } }
   /purchases/payables/summary:
@@ -3045,6 +3048,133 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentEnvelope' } } } }
+  /purchases/{purchase_id}/payments/{payment_id}/reverse:
+    post:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Pembalikan append-only pembayaran hutang supplier (Enh-27)
+      operationId: reverseSupplierPayment
+      parameters:
+        - { name: purchase_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: payment_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReversePaymentRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/SupplierPaymentEnvelope' } } } }
+  /purchases/{purchase_id}/payments/{payment_id}/proof-url:
+    get:
+      tags: [Purchasing & Inventory FEFO]
+      summary: Signed GET URL bukti pembayaran hutang supplier (Enh-27)
+      operationId: getSupplierPaymentProofUrl
+      parameters:
+        - { name: purchase_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: payment_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedGetResponseEnvelope' } } } }
+  /finance/payables-ar/overview:
+    get:
+      tags: [Finance GL]
+      summary: Ringkasan terpadu Utang Supplier, Piutang B2B, Piutang PO & Kasbon (Enh-27)
+      operationId: getPayablesArOverview
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PayablesArOverviewEnvelope' } } } }
+  /finance/receivables:
+    get:
+      tags: [Finance GL]
+      summary: Daftar piutang B2B terpaginasi dengan aging dan status efektif (Enh-27)
+      operationId: listReceivablesV2
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageParam'
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: overdue_only, in: query, schema: { type: boolean } }
+        - { name: include_settled, in: query, schema: { type: boolean } }
+        - { name: aging_bucket, in: query, schema: { type: string, enum: [not_due, d1_7, d8_14, d15_30, gt_30] } }
+        - { name: due_from, in: query, schema: { type: string, format: date } }
+        - { name: due_to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReceivableV2ListEnvelope' } } } }
+    post:
+      tags: [Finance GL]
+      summary: Buat invoice piutang B2B baru (Enh-27)
+      operationId: createReceivableV2
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateArInvoiceRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/HrIdEnvelope' } } } }
+  /finance/receivables/summary:
+    get:
+      tags: [Finance GL]
+      summary: Ringkasan KPI & aging piutang B2B (Enh-27)
+      operationId: getReceivablesSummary
+      parameters:
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReceivablesSummaryEnvelope' } } } }
+  /finance/receivables/check-invoice-no:
+    get:
+      tags: [Finance GL]
+      summary: Cek keunikan nomor invoice piutang B2B dan saran nomor berikutnya (Enh-27)
+      operationId: checkReceivableInvoiceNo
+      parameters:
+        - { name: invoice_no, in: query, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvoiceNoCheckEnvelope' } } } }
+  /finance/receivables/{id}:
+    get:
+      tags: [Finance GL]
+      summary: Detail invoice piutang B2B beserta histori cicilan kronologis (Enh-27)
+      operationId: getReceivableDetail
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ReceivableDetailEnvelope' } } } }
+    patch:
+      tags: [Finance GL]
+      summary: Update jatuh tempo/catatan piutang B2B (Enh-27)
+      operationId: updateReceivableV2
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateReceivableRequest' } } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/receivables/{id}/payments:
+    post:
+      tags: [Finance GL]
+      summary: Catat pembayaran / cicilan piutang B2B idempoten ke Buku Kas AR_PAYMENT (Enh-27)
+      operationId: recordReceivablePayment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecordReceivablePaymentRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ReceivablePaymentEnvelope' } } } }
+  /finance/receivables/{id}/payments/{payment_id}/reverse:
+    post:
+      tags: [Finance GL]
+      summary: Pembalikan append-only pembayaran piutang B2B (Enh-27)
+      operationId: reverseReceivablePayment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: payment_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReversePaymentRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ReceivablePaymentEnvelope' } } } }
+  /finance/receivables/{id}/payments/{payment_id}/proof-url:
+    get:
+      tags: [Finance GL]
+      summary: Signed GET URL bukti pembayaran piutang B2B (Enh-27)
+      operationId: getReceivablePaymentProofUrl
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: payment_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedGetResponseEnvelope' } } } }
+  /finance/receivables/{id}/write-off:
+    post:
+      tags: [Finance GL]
+      summary: Hapus buku piutang B2B (WRITTEN_OFF) dengan alasan audit (Enh-27)
+      operationId: writeOffReceivable
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WriteOffReceivableRequest' } } } }
+      responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /inventory/lots:
     get:
       tags: [Purchasing & Inventory FEFO]
@@ -6039,22 +6169,52 @@ components:
         paid_amount: { $ref: '#/components/schemas/DecimalString' }
         balance_due: { $ref: '#/components/schemas/DecimalString' }
         is_overdue: { type: boolean }
+        days_overdue: { type: integer }
+        aging_bucket: { type: string, enum: [not_due, d1_7, d8_14, d15_30, gt_30] }
         item_count: { type: integer }
         items_preview: { type: array, items: { $ref: '#/components/schemas/PurchaseItemPreviewDto' } }
+    AgingBucketDto:
+      type: object
+      required: [bucket, label, count, amount]
+      properties:
+        bucket: { type: string }
+        label: { type: string }
+        count: { type: integer }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+    TopCounterpartyDto:
+      type: object
+      required: [id, name, count, amount]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        count: { type: integer }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+    ReversePaymentRequest:
+      type: object
+      required: [reason]
+      properties: { reason: { type: string } }
+    WriteOffReceivableRequest:
+      type: object
+      required: [reason]
+      properties: { reason: { type: string } }
     SupplierPayablesSummaryDto:
       type: object
-      required: [unpaid_count, overdue_count, total_balance_due, overdue_balance_due]
+      required: [unpaid_count, overdue_count, partial_count, tempo_count, total_balance_due, overdue_balance_due, aging_buckets, top_suppliers]
       properties:
         unpaid_count: { type: integer }
         overdue_count: { type: integer }
+        partial_count: { type: integer }
+        tempo_count: { type: integer }
         total_balance_due: { $ref: '#/components/schemas/DecimalString' }
         overdue_balance_due: { $ref: '#/components/schemas/DecimalString' }
         nearest_due_date: { type: string, format: date, nullable: true }
+        aging_buckets: { type: array, items: { $ref: '#/components/schemas/AgingBucketDto' } }
+        top_suppliers: { type: array, items: { $ref: '#/components/schemas/TopCounterpartyDto' } }
     SupplierPayablesSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/SupplierPayablesSummaryDto' } } }
     SupplierPayableListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SupplierPayableDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     SupplierPaymentDto:
       type: object
-      required: [id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, resulting_payment_status, remaining_balance]
+      required: [id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, is_reversal, cumulative_paid_after, resulting_payment_status, remaining_balance]
       properties:
         id: { type: string, format: uuid }
         purchase_order_id: { type: string, format: uuid }
@@ -6065,10 +6225,154 @@ components:
         proof_asset_id: { type: string, format: uuid, nullable: true }
         notes: { type: string, nullable: true }
         idempotency_key: { type: string }
+        is_reversal: { type: boolean }
+        reversal_of_id: { type: string, format: uuid, nullable: true }
+        reversed_by_id: { type: string, format: uuid, nullable: true }
+        reversal_reason: { type: string, nullable: true }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        cumulative_paid_after: { $ref: '#/components/schemas/DecimalString' }
         resulting_payment_status: { type: string, enum: [LUNAS, PARTIAL, TEMPO] }
         remaining_balance: { $ref: '#/components/schemas/DecimalString' }
     SupplierPaymentEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/SupplierPaymentDto' } } }
     SupplierPaymentListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/SupplierPaymentDto' } } } }
+    ReceivableItemDto:
+      type: object
+      required: [id, customer_id, customer_name, invoice_no, due_date, total_amount, paid_amount, balance_due, status, effective_status, is_overdue, days_overdue, aging_bucket, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        outlet_name: { type: string, nullable: true }
+        customer_id: { type: string, format: uuid }
+        customer_name: { type: string }
+        order_id: { type: string, format: uuid, nullable: true }
+        order_no: { type: string, nullable: true }
+        invoice_no: { type: string }
+        due_date: { type: string, format: date }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        balance_due: { $ref: '#/components/schemas/DecimalString' }
+        status: { type: string }
+        effective_status: { type: string }
+        is_overdue: { type: boolean }
+        days_overdue: { type: integer }
+        aging_bucket: { type: string }
+        notes: { type: string, nullable: true }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    ReceivablePaymentDto:
+      type: object
+      required: [id, receivable_id, payment_method_id, amount, paid_at, idempotency_key, is_reversal, cumulative_paid_after, resulting_status, remaining_balance]
+      properties:
+        id: { type: string, format: uuid }
+        receivable_id: { type: string, format: uuid }
+        payment_method_id: { type: string, format: uuid }
+        payment_method_name: { type: string, nullable: true }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+        notes: { type: string, nullable: true }
+        idempotency_key: { type: string }
+        is_reversal: { type: boolean }
+        reversal_of_id: { type: string, format: uuid, nullable: true }
+        reversed_by_id: { type: string, format: uuid, nullable: true }
+        reversal_reason: { type: string, nullable: true }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        cumulative_paid_after: { $ref: '#/components/schemas/DecimalString' }
+        resulting_status: { type: string }
+        remaining_balance: { $ref: '#/components/schemas/DecimalString' }
+    ReceivableDetailDto:
+      type: object
+      required: [receivable, payments]
+      properties:
+        receivable: { $ref: '#/components/schemas/ReceivableItemDto' }
+        payments: { type: array, items: { $ref: '#/components/schemas/ReceivablePaymentDto' } }
+    ReceivablesSummaryDto:
+      type: object
+      required: [open_count, overdue_count, total_balance_due, overdue_balance_due, aging_buckets, top_customers]
+      properties:
+        open_count: { type: integer }
+        overdue_count: { type: integer }
+        total_balance_due: { $ref: '#/components/schemas/DecimalString' }
+        overdue_balance_due: { $ref: '#/components/schemas/DecimalString' }
+        nearest_due_date: { type: string, format: date, nullable: true }
+        aging_buckets: { type: array, items: { $ref: '#/components/schemas/AgingBucketDto' } }
+        top_customers: { type: array, items: { $ref: '#/components/schemas/TopCounterpartyDto' } }
+    PoReceivableItemDto:
+      type: object
+      required: [order_id, order_no, outlet_name, customer_name, status, total_amount, paid_amount, balance_due]
+      properties:
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        outlet_name: { type: string }
+        customer_name: { type: string }
+        status: { type: string }
+        pickup_date: { type: string, format: date, nullable: true }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_amount: { $ref: '#/components/schemas/DecimalString' }
+        balance_due: { $ref: '#/components/schemas/DecimalString' }
+    KasbonReceivableItemDto:
+      type: object
+      required: [id, employee_name, amount, remaining_balance, installment_amount]
+      properties:
+        id: { type: string, format: uuid }
+        employee_name: { type: string }
+        outlet_name: { type: string, nullable: true }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        remaining_balance: { $ref: '#/components/schemas/DecimalString' }
+        installment_amount: { $ref: '#/components/schemas/DecimalString' }
+        disbursed_at: { type: string, format: date, nullable: true }
+    PayablesArOverviewDto:
+      type: object
+      required: [can_view_payables, can_view_receivables, can_view_kasbon, po_receivables_total, po_receivables_count, po_receivables, kasbon_total, kasbon_count, kasbon_items, net_position]
+      properties:
+        can_view_payables: { type: boolean }
+        can_view_receivables: { type: boolean }
+        can_view_kasbon: { type: boolean }
+        payables_summary: { $ref: '#/components/schemas/SupplierPayablesSummaryDto', nullable: true }
+        receivables_summary: { $ref: '#/components/schemas/ReceivablesSummaryDto', nullable: true }
+        po_receivables_total: { $ref: '#/components/schemas/DecimalString' }
+        po_receivables_count: { type: integer }
+        po_receivables: { type: array, items: { $ref: '#/components/schemas/PoReceivableItemDto' } }
+        kasbon_total: { $ref: '#/components/schemas/DecimalString' }
+        kasbon_count: { type: integer }
+        kasbon_items: { type: array, items: { $ref: '#/components/schemas/KasbonReceivableItemDto' } }
+        net_position: { $ref: '#/components/schemas/DecimalString' }
+    CreateArInvoiceRequest:
+      type: object
+      required: [customer_id, invoice_no, due_date, total_amount]
+      properties:
+        customer_id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        order_id: { type: string, format: uuid, nullable: true }
+        invoice_no: { type: string }
+        due_date: { type: string, format: date }
+        total_amount: { $ref: '#/components/schemas/DecimalString' }
+        notes: { type: string, nullable: true }
+    RecordReceivablePaymentRequest:
+      type: object
+      required: [payment_method_id, amount]
+      properties:
+        payment_method_id: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+        notes: { type: string, nullable: true }
+    InvoiceNoCheckDto:
+      type: object
+      required: [invoice_no, is_available, suggested_invoice_no]
+      properties:
+        invoice_no: { type: string }
+        is_available: { type: boolean }
+        suggested_invoice_no: { type: string }
+    ReceivableV2ListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ReceivableItemDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
+    ReceivableDetailEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ReceivableDetailDto' } } }
+    ReceivablePaymentEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ReceivablePaymentDto' } } }
+    ReceivablesSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ReceivablesSummaryDto' } } }
+    PayablesArOverviewEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/PayablesArOverviewDto' } } }
+    InvoiceNoCheckEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/InvoiceNoCheckDto' } } }
 
     InventoryLotSummaryDto:
       type: object
@@ -7017,7 +7321,7 @@ components:
 
     CashEntryKindEnum:
       type: string
-      enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT, EMPLOYEE_CASH_ADVANCE, PAYROLL_EXPENSE]
+      enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT, EMPLOYEE_CASH_ADVANCE, PAYROLL_EXPENSE, AR_PAYMENT]
     CreateCashLedgerRequest:
       type: object
       required: [allocation, direction, entry_kind, amount, occurred_at]
@@ -7704,7 +8008,7 @@ components:
               is_allowed: { type: boolean }
     MyPromoPermissionsDto:
       type: object
-      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, can_view_ledger, can_manage_ledger, can_reverse_ledger, assigned_outlet_ids]
+      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, can_view_ledger, can_manage_ledger, can_reverse_ledger, can_view_payables, can_manage_payables, can_view_receivables, can_manage_receivables, assigned_outlet_ids]
       properties:
         role: { type: string }
         can_view: { type: boolean }
@@ -7723,6 +8027,10 @@ components:
         can_view_ledger: { type: boolean }
         can_manage_ledger: { type: boolean }
         can_reverse_ledger: { type: boolean }
+        can_view_payables: { type: boolean }
+        can_manage_payables: { type: boolean }
+        can_view_receivables: { type: boolean }
+        can_manage_receivables: { type: boolean }
         assigned_outlet_ids: { type: array, items: { type: string, format: uuid } }
     MyPromoPermissionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MyPromoPermissionsDto' } } }
 

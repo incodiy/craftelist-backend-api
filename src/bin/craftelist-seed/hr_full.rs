@@ -89,11 +89,11 @@ pub async fn seed_hr_full_in_tx(
         .execute(&mut **tx).await?;
 
         sqlx::query(
-            "INSERT INTO cash_ledger_entries (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, ref_table, ref_id, notes, idempotency_key) \
-             VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,'EMPLOYEE_CASH_ADVANCE'::cash_entry_kind,$4,NOW(),'employee_cash_advances',$5,'Seed: Pencairan kasbon EMP-001 (piutang)',$6) \
+            "INSERT INTO cash_ledger_entries (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, ref_table, ref_id, notes, idempotency_key, created_by_user_id) \
+             VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,'EMPLOYEE_CASH_ADVANCE'::cash_entry_kind,$4,NOW(),'employee_cash_advances',$5,'Seed: Pencairan kasbon EMP-001 (piutang)',$6,$7) \
              ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
         )
-        .bind(Uuid::now_v7()).bind(tid).bind(outlet_id).bind(amt).bind(ca_id).bind("hr-kasbon-disb-seed-emp001")
+        .bind(Uuid::now_v7()).bind(tid).bind(outlet_id).bind(amt).bind(ca_id).bind("hr-kasbon-disb-seed-emp001").bind(owner_id)
         .execute(&mut **tx).await?;
     }
 

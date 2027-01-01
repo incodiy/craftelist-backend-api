@@ -108,6 +108,34 @@ pub async fn assert_private_asset_owned_in_tx(
     Ok(())
 }
 
+/// Ensures an attached private asset belongs to the tenant and matches the expected `private_asset_kind`.
+pub async fn assert_private_asset_owned_kind_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    asset_id: Uuid,
+    expected_kind: &str,
+) -> AppResult<()> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT asset_kind::text FROM private_assets \
+         WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(asset_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    match row {
+        Some((kind,)) if kind == expected_kind => Ok(()),
+        Some(_) => Err(AppError::validation(
+            "proof_asset_id",
+            format!("Jenis berkas lampiran wajib {expected_kind}"),
+        )),
+        None => Err(AppError::NotFound(
+            "Bukti pembayaran privat tidak ditemukan pada tenant ini".to_owned(),
+        )),
+    }
+}
+
 /// Computes a tenant-timezone-aware timestamp (local noon for backdated entries) in PostgreSQL.
 /// Eliminates hardcoded UTC+7 offsets across WIB/WITA/WIT/international tenants.
 pub async fn resolve_tenant_entry_timestamp_in_tx(

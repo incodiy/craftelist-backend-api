@@ -77,21 +77,21 @@ async fn ensure_purchase(
                 let pay_idem = format!("seed-{}-init-pay", po_num.to_ascii_lowercase());
                 sqlx::query(
                     "INSERT INTO supplier_payments \
-                     (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key) \
-                     VALUES ($1,$2,$3,$4,$5,NOW(),$6) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+                     (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, created_by_user_id) \
+                     VALUES ($1,$2,$3,$4,$5,NOW(),$6,$7) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
                 )
-                .bind(pay_id).bind(tctx.oven_tenant_id).bind(existing_po_id).bind(pm_id).bind(existing_paid).bind(&pay_idem)
+                .bind(pay_id).bind(tctx.oven_tenant_id).bind(existing_po_id).bind(pm_id).bind(existing_paid).bind(&pay_idem).bind(tctx.owner_id)
                 .execute(&mut **tx).await?;
                 sqlx::query(
                     "INSERT INTO cash_ledger_entries \
                      (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, \
-                      ref_table, ref_id, notes, idempotency_key) \
+                      ref_table, ref_id, notes, idempotency_key, created_by_user_id) \
                      VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,\
-                             'SUPPLIER_PAYMENT'::cash_entry_kind,$4,NOW(),'supplier_payments',$5,$6,$7) \
+                             'SUPPLIER_PAYMENT'::cash_entry_kind,$4,NOW(),'supplier_payments',$5,$6,$7,$8) \
                      ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
                 )
                 .bind(Uuid::now_v7()).bind(tctx.oven_tenant_id).bind(out_id).bind(existing_paid)
-                .bind(pay_id).bind(format!("Pembayaran awal {po_num}")).bind(format!("{pay_idem}:cash"))
+                .bind(pay_id).bind(format!("Pembayaran awal {po_num}")).bind(format!("{pay_idem}:cash")).bind(tctx.owner_id)
                 .execute(&mut **tx).await?;
             }
         }
@@ -237,8 +237,8 @@ async fn ensure_purchase(
         let pay_idem = format!("seed-{}-init-pay", po_number.to_ascii_lowercase());
         sqlx::query(
             "INSERT INTO supplier_payments \
-             (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key) \
-             VALUES ($1, $2, $3, $4, $5, NOW(), $6) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
+             (id, tenant_id, purchase_order_id, payment_method_id, amount, paid_at, idempotency_key, created_by_user_id) \
+             VALUES ($1, $2, $3, $4, $5, NOW(), $6, $7) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
         )
         .bind(pay_id)
         .bind(tctx.oven_tenant_id)
@@ -246,14 +246,15 @@ async fn ensure_purchase(
         .bind(pm_id)
         .bind(paid_amount)
         .bind(&pay_idem)
+        .bind(tctx.owner_id)
         .execute(&mut **tx)
         .await?;
         sqlx::query(
             "INSERT INTO cash_ledger_entries \
              (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, \
-              ref_table, ref_id, notes, idempotency_key) \
+              ref_table, ref_id, notes, idempotency_key, created_by_user_id) \
              VALUES ($1, $2, $3, 'BISNIS'::expense_allocation, 'OUT'::cash_direction, \
-                     'SUPPLIER_PAYMENT'::cash_entry_kind, $4, NOW(), 'supplier_payments', $5, $6, $7) \
+                     'SUPPLIER_PAYMENT'::cash_entry_kind, $4, NOW(), 'supplier_payments', $5, $6, $7, $8) \
              ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
         )
         .bind(Uuid::now_v7())
@@ -263,6 +264,7 @@ async fn ensure_purchase(
         .bind(pay_id)
         .bind(format!("Pembayaran awal {po_number}"))
         .bind(format!("{pay_idem}:cash"))
+        .bind(tctx.owner_id)
         .execute(&mut **tx)
         .await?;
     }

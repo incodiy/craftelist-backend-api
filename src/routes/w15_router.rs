@@ -4,7 +4,8 @@ use axum::Router;
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
     opname_routes, payable_routes, po_quota_ops_routes, po_quota_routes, promotion_routes,
-    public_order_routes, rbac_settings_routes, shift_routes, tenant_customer_routes, transfer_routes,
+    public_order_routes, rbac_settings_routes, receivable_routes, shift_routes,
+    tenant_customer_routes, transfer_routes,
 };
 use crate::services::{catalog_availability_service, order_delivery_service, order_query_service};
 use crate::AppState;
@@ -71,6 +72,51 @@ pub fn build_w15_router() -> Router<AppState> {
             "/api/v1/purchases/{purchase_id}/payments",
             get(payable_routes::list_purchase_payments)
                 .post(payable_routes::record_purchase_payment),
+        )
+        .route(
+            "/api/v1/purchases/{purchase_id}/payments/{payment_id}/reverse",
+            post(payable_routes::reverse_purchase_payment),
+        )
+        .route(
+            "/api/v1/purchases/{purchase_id}/payments/{payment_id}/proof-url",
+            get(payable_routes::get_purchase_payment_proof_url),
+        )
+        // Enh-27: Unified Utang & Piutang + AR B2B (LITE cash tracking, FULL GL auto-post)
+        .route(
+            "/api/v1/finance/payables-ar/overview",
+            get(receivable_routes::get_payables_ar_overview),
+        )
+        .route(
+            "/api/v1/finance/receivables",
+            get(receivable_routes::list_receivables).post(receivable_routes::create_receivable),
+        )
+        .route(
+            "/api/v1/finance/receivables/summary",
+            get(receivable_routes::get_receivables_summary),
+        )
+        .route(
+            "/api/v1/finance/receivables/check-invoice-no",
+            get(receivable_routes::check_invoice_no),
+        )
+        .route(
+            "/api/v1/finance/receivables/{id}",
+            get(receivable_routes::get_receivable_detail).patch(receivable_routes::update_receivable),
+        )
+        .route(
+            "/api/v1/finance/receivables/{id}/payments",
+            post(receivable_routes::record_receivable_payment),
+        )
+        .route(
+            "/api/v1/finance/receivables/{id}/payments/{payment_id}/reverse",
+            post(receivable_routes::reverse_receivable_payment),
+        )
+        .route(
+            "/api/v1/finance/receivables/{id}/payments/{payment_id}/proof-url",
+            get(receivable_routes::get_receivable_payment_proof_url),
+        )
+        .route(
+            "/api/v1/finance/receivables/{id}/write-off",
+            post(receivable_routes::write_off_receivable),
         )
         // Task 6b: PRD-F-18 CapEx & ROI, PRD-F-21 Owner Cockpit, PRD-F-22 Promotions
         .route(

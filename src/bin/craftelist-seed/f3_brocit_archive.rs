@@ -255,14 +255,22 @@ async fn seed_orders_and_cash(
     let orders = [
         BrocitOrder { order_no: "BROCIT-ORD-001", date: d(2026, 12, 15), customer: "Nisa", order_type: "WALK_IN", status: "COMPLETED", sku: "BCV-NIS", qty: "2", unit_price: "85000", paid: "170000", note: "Penjualan LUNAS BROCIT_SYSTEM_v2.1.xlsx" },
         BrocitOrder { order_no: "BROCIT-ORD-002", date: d(2026, 12, 16), customer: "Pelanggan Reguler", order_type: "PRE_ORDER", status: "CONFIRMED", sku: "BCG-REG", qty: "5", unit_price: "55000", paid: "150000", note: "Penjualan DP BROCIT_SYSTEM_v2.1.xlsx" },
-        BrocitOrder { order_no: "BROCIT-ORD-003", date: d(2026, 12, 17), customer: "Ibu RT", order_type: "WALK_IN", status: "PENDING_PAYMENT", sku: "BCV-PLS", qty: "12", unit_price: "5000", paid: "0", note: "Piutang arisan BROCIT_SYSTEM_v2.1.xlsx" },
+        BrocitOrder { order_no: "BROCIT-ORD-003", date: d(2026, 12, 17), customer: "Ibu RT", order_type: "WALK_IN", status: "EXPIRED", sku: "BCV-PLS", qty: "12", unit_price: "5000", paid: "0", note: "Arsip arisan BROCIT_SYSTEM_v2.1.xlsx (kedaluwarsa melewati batas TTL bayar)" },
     ];
     for o in orders {
         let ex: Option<(Uuid,)> = sqlx::query_as(
             "SELECT id FROM orders WHERE tenant_id=$1 AND order_no=$2 LIMIT 1",
         )
         .bind(tid).bind(o.order_no).fetch_optional(&mut **tx).await?;
-        if ex.is_some() {
+        if let Some((ex_id,)) = ex {
+            if o.order_no == "BROCIT-ORD-003" {
+                sqlx::query(
+                    "UPDATE orders SET status='EXPIRED'::order_status, notes=$3, updated_at=NOW() \
+                     WHERE id=$1 AND tenant_id=$2 AND status='PENDING_PAYMENT'::order_status",
+                )
+                .bind(ex_id).bind(tid).bind(o.note)
+                .execute(&mut **tx).await?;
+            }
             continue;
         }
         let cid = ensure_customer(tx, tid, o.customer, "Pelanggan BROCIT_SYSTEM_v2.1.xlsx").await?;

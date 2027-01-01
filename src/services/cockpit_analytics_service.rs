@@ -297,7 +297,7 @@ pub async fn fetch_lot_health_and_ops_in_tx(
 
     let (unpaid_cnt,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM purchase_orders \
-         WHERE tenant_id=$1 AND status='RECEIVED'::purchase_order_status \
+         WHERE tenant_id=$1 AND deleted_at IS NULL AND status='RECEIVED'::purchase_order_status \
            AND payment_status IN ('TEMPO'::purchase_payment_status,'PARTIAL'::purchase_payment_status) \
            AND ($2::uuid IS NULL OR outlet_id=$2)",
     )
@@ -307,7 +307,7 @@ pub async fn fetch_lot_health_and_ops_in_tx(
     let next_due_row: Option<PayDueRow> = sqlx::query_as(
         "SELECT po.id, po.po_number, s.name, po.due_date, GREATEST(po.total_amount - po.paid_amount, 0) \
          FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id AND s.tenant_id = po.tenant_id \
-         WHERE po.tenant_id=$1 AND po.status='RECEIVED'::purchase_order_status \
+         WHERE po.tenant_id=$1 AND po.deleted_at IS NULL AND po.status='RECEIVED'::purchase_order_status \
            AND po.payment_status IN ('TEMPO'::purchase_payment_status,'PARTIAL'::purchase_payment_status) \
            AND ($2::uuid IS NULL OR po.outlet_id=$2) \
          ORDER BY po.due_date ASC NULLS LAST, po.purchase_date ASC LIMIT 1",
