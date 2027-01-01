@@ -26,9 +26,11 @@ pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> App
     with_tenant_tx(pool, tid, owner, move |mut tx| async move {
         provision_default_coa_in_tx(&mut tx, tid).await?;
 
-        // Set useful_life_months on seeded CapEx assets so depreciation is ready
+        // Backfill useful_life_months safely (never exceed acquisition_cost)
         sqlx::query(
-            "UPDATE capex_assets SET useful_life_months = 36, salvage_value = 500000, depreciation_start_date = purchase_date \
+            "UPDATE capex_assets SET useful_life_months = 36, \
+                    salvage_value = CASE WHEN salvage_value > acquisition_cost THEN 0 ELSE salvage_value END, \
+                    depreciation_start_date = COALESCE(depreciation_start_date, purchase_date) \
              WHERE tenant_id = $1 AND useful_life_months IS NULL",
         )
         .bind(tid).execute(&mut *tx).await?;

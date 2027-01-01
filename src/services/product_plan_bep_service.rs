@@ -141,7 +141,7 @@ pub async fn load_bep_defaults_in_tx(
     let capex_rows: Vec<(Uuid, String, Decimal, Option<i32>)> = sqlx::query_as(
         "SELECT id, name, acquisition_cost, target_payback_months \
          FROM capex_assets \
-         WHERE tenant_id = $1 AND deleted_at IS NULL \
+         WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'DISPOSED'::capex_status \
          ORDER BY purchase_date DESC, created_at DESC \
          LIMIT 200",
     )

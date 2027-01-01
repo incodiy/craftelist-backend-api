@@ -200,11 +200,26 @@ pub async fn list_depreciations(State(state): State<AppState>, ctx: TenantContex
 }
 
 pub async fn run_depreciation(State(state): State<AppState>, ctx: TenantContext, Json(req): Json<RunDepreciationRequest>) -> AppResult<Json<ApiEnvelope<serde_json::Value>>> {
-    guard_fin_full(&state, &ctx, true).await?;
-    let count = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
+    require_roles(&ctx.role, &[ROLE_OWNER, ROLE_FINANCE_ADMIN])?;
+    let ent = assert_module_access(&state, ctx.tenant_id, ctx.user.user_id, "finance", ModuleTier::Full, true).await?;
+    let allow_dep = ent.config.get("allow_capex_depreciation").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !allow_dep {
+        return Err(crate::error::AppError::forbidden_code(
+            "CAPEX_DEPRECIATION_LOCKED",
+            "Fitur penyusutan aset tetap otomatis (allow_capex_depreciation) belum diaktifkan pada paket tenant ini.",
+        ));
+    }
+    let summary = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         Ok((run_monthly_depreciation_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, &req).await?, tx))
     }).await?;
-    Ok(Json(ApiEnvelope::ok(serde_json::json!({ "processed_assets": count }), "Penyusutan bulanan diproses")))
+    Ok(Json(ApiEnvelope::ok(
+        serde_json::json!({
+            "processed_assets": summary.processed_assets,
+            "skipped_assets": summary.skipped_assets,
+            "total_amount": summary.total_amount.to_string(),
+        }),
+        "Penyusutan bulanan diproses",
+    )))
 }
 
 pub async fn list_recurring(State(state): State<AppState>, ctx: TenantContext) -> AppResult<Json<ApiEnvelope<Vec<RecurringExpenseDto>>>> {

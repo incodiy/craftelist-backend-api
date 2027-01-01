@@ -217,9 +217,18 @@ pub async fn get_cutover_summary_in_tx(
     .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
 
     let capex_assets_cost: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(acquisition_cost), 0) FROM capex_assets WHERE tenant_id = $1 AND deleted_at IS NULL",
+        "SELECT COALESCE(SUM(acquisition_cost), 0) FROM capex_assets \
+         WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'DISPOSED'::capex_status",
     )
     .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+
+    let capex_accumulated_depreciation: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(d.amount), 0) FROM asset_depreciation_runs d \
+         JOIN capex_assets c ON c.id = d.capex_asset_id AND c.tenant_id = d.tenant_id \
+         WHERE d.tenant_id = $1 AND c.deleted_at IS NULL AND c.status <> 'DISPOSED'::capex_status",
+    )
+    .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+    let capex_net_book_value = (capex_assets_cost - capex_accumulated_depreciation).max(Decimal::ZERO);
 
     let unpaid_tempo_po_amount: Decimal = sqlx::query_scalar(
         "SELECT COALESCE(SUM(total_amount - paid_amount), 0) FROM purchase_orders \
@@ -244,6 +253,8 @@ pub async fn get_cutover_summary_in_tx(
         gl_cutover_status: if cutover_active { "ACTIVE" } else { "PENDING_CUTOVER" }.to_owned(),
         inventory_lots_value,
         capex_assets_cost,
+        capex_accumulated_depreciation,
+        capex_net_book_value,
         unpaid_tempo_po_amount,
         active_cash_advances,
         unsettled_gateway_amount,
@@ -311,6 +322,14 @@ pub async fn activate_cutover_in_tx(
     if summary.capex_assets_cost > Decimal::ZERO {
         lines.push(JournalLineInputDto { account_id: capex_acc, outlet_id: None, debit: summary.capex_assets_cost, credit: Decimal::ZERO, memo: Some("Saldo awal aset tetap CapEx".to_owned()) });
         net_eq += summary.capex_assets_cost;
+    }
+    if summary.capex_accumulated_depreciation > Decimal::ZERO {
+        let acc_dep_acc: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chart_of_accounts WHERE tenant_id = $1 AND code = '1510' LIMIT 1",
+        )
+        .bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+        lines.push(JournalLineInputDto { account_id: acc_dep_acc, outlet_id: None, debit: Decimal::ZERO, credit: summary.capex_accumulated_depreciation, memo: Some("Saldo awal akumulasi penyusutan CapEx".to_owned()) });
+        net_eq -= summary.capex_accumulated_depreciation;
     }
     if summary.unpaid_tempo_po_amount > Decimal::ZERO {
         lines.push(JournalLineInputDto { account_id: ap_acc, outlet_id: None, debit: Decimal::ZERO, credit: summary.unpaid_tempo_po_amount, memo: Some("Saldo awal utang PO TEMPO".to_owned()) });

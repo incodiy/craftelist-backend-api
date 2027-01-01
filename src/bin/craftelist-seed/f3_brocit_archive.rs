@@ -200,41 +200,91 @@ async fn seed_arsip_pos(
 
 async fn seed_capex(tx: &mut Transaction<'_, Postgres>, tctx: &SeedTenantContext) -> AppResult<()> {
     let tid = tctx.oven_tenant_id;
-    let items: [(&str, NaiveDate, &str, &str); 16] = [
-        ("PLANETARY MIXER SINMAG SM-101", d(2023, 8, 27), "10162000", "brocit-capex-01"),
-        ("OVEN GAS ZEPPELIN BLACK G-LUX-85", d(2023, 8, 27), "4976800", "brocit-capex-02"),
-        ("OVEN MITT", d(2023, 8, 30), "166500", "brocit-capex-03"),
-        ("CHEFIO SPATULA SET SILICONE", d(2023, 8, 30), "120000", "brocit-capex-04"),
-        ("CHEFIO ROLLING PIN MARBLE", d(2023, 8, 30), "222400", "brocit-capex-05"),
-        ("CHEFIO LOYANG BROWNIES 32x20x4", d(2023, 8, 30), "125000", "brocit-capex-06"),
-        ("CHEFIO PALETTE KNIVES", d(2023, 8, 30), "45000", "brocit-capex-07"),
-        ("CHEFIO LOYANG ROTI TAWAR (2 pcs)", d(2023, 8, 30), "95000", "brocit-capex-08"),
-        ("CHEFIO LOYANG BUTTER CAKE GRANITE", d(2023, 8, 30), "300000", "brocit-capex-09"),
-        ("ACE KRISCHEF 60x40 LOYANG (2 pcs)", d(2023, 8, 30), "323820", "brocit-capex-10"),
-        ("TABUNG GAS + ISI (150 + 22)", d(2023, 8, 30), "172000", "brocit-capex-11"),
-        ("KUAS SILIKON", d(2023, 8, 30), "10000", "brocit-capex-12"),
-        ("BOTOL SAUS", d(2023, 8, 30), "14000", "brocit-capex-13"),
-        ("TAPE CUTTER", d(2023, 9, 3), "32000", "brocit-capex-14"),
-        ("TAPE KECIL (2 pcs)", d(2023, 9, 3), "10000", "brocit-capex-15"),
-        ("PARUTAN KEJU", d(2023, 9, 3), "5000", "brocit-capex-16"),
+    let owner = tctx.owner_id;
+    let cat_defs: [(&str, &str, i32, &str); 4] = [
+        ("MESIN", "Mesin Berat Produksi", 60, "10.00"),
+        ("LOYANG", "Loyang & Cetakan", 36, "0.00"),
+        ("PERLENGKAPAN", "Perlengkapan & Alat Kecil", 18, "0.00"),
+        ("UTILITAS", "Utilitas & Gas", 60, "0.00"),
     ];
-    for (name, purchase_date, cost, idem_key) in items {
+    let mut cat_ids = std::collections::HashMap::<&str, Uuid>::new();
+    for (code, cname, life, salvage_pct) in cat_defs {
+        let cid: Uuid = if let Some((eid,)) = sqlx::query_as::<_, (Uuid,)>(
+            "SELECT id FROM capex_categories WHERE tenant_id=$1 AND UPPER(code)=$2 AND deleted_at IS NULL LIMIT 1",
+        )
+        .bind(tid).bind(code).fetch_optional(&mut **tx).await? {
+            eid
+        } else {
+            let nid = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO capex_categories (id, tenant_id, code, name, default_useful_life_months, default_salvage_pct, is_active) \
+                 VALUES ($1,$2,$3,$4,$5,$6,TRUE)",
+            )
+            .bind(nid).bind(tid).bind(code).bind(cname).bind(life).bind(dec(salvage_pct))
+            .execute(&mut **tx).await?;
+            nid
+        };
+        cat_ids.insert(code, cid);
+    }
+
+    type BrocitCapexSeed<'a> = (&'a str, &'a str, &'a str, NaiveDate, &'a str, i32, &'a str, &'a str);
+    let items: [BrocitCapexSeed<'_>; 16] = [
+        ("CPX-001", "MESIN", "PLANETARY MIXER SINMAG SM-101", d(2023, 8, 27), "10162000", 60, "1016200", "brocit-capex-01"),
+        ("CPX-002", "MESIN", "OVEN GAS ZEPPELIN BLACK G-LUX-85", d(2023, 8, 27), "4976800", 60, "497680", "brocit-capex-02"),
+        ("CPX-003", "PERLENGKAPAN", "OVEN MITT", d(2023, 8, 30), "166500", 18, "0", "brocit-capex-03"),
+        ("CPX-004", "PERLENGKAPAN", "CHEFIO SPATULA SET SILICONE", d(2023, 8, 30), "120000", 18, "0", "brocit-capex-04"),
+        ("CPX-005", "PERLENGKAPAN", "CHEFIO ROLLING PIN MARBLE", d(2023, 8, 30), "222400", 24, "0", "brocit-capex-05"),
+        ("CPX-006", "LOYANG", "CHEFIO LOYANG BROWNIES 32x20x4", d(2023, 8, 30), "125000", 36, "0", "brocit-capex-06"),
+        ("CPX-007", "PERLENGKAPAN", "CHEFIO PALETTE KNIVES", d(2023, 8, 30), "45000", 18, "0", "brocit-capex-07"),
+        ("CPX-008", "LOYANG", "CHEFIO LOYANG ROTI TAWAR (2 pcs)", d(2023, 8, 30), "95000", 36, "0", "brocit-capex-08"),
+        ("CPX-009", "LOYANG", "CHEFIO LOYANG BUTTER CAKE GRANITE", d(2023, 8, 30), "300000", 36, "0", "brocit-capex-09"),
+        ("CPX-010", "LOYANG", "ACE KRISCHEF 60x40 LOYANG (2 pcs)", d(2023, 8, 30), "323820", 36, "0", "brocit-capex-10"),
+        ("CPX-011", "UTILITAS", "TABUNG GAS + ISI (150 + 22)", d(2023, 8, 30), "172000", 60, "0", "brocit-capex-11"),
+        ("CPX-012", "PERLENGKAPAN", "KUAS SILIKON", d(2023, 8, 30), "10000", 12, "0", "brocit-capex-12"),
+        ("CPX-013", "PERLENGKAPAN", "BOTOL SAUS", d(2023, 8, 30), "14000", 12, "0", "brocit-capex-13"),
+        ("CPX-014", "PERLENGKAPAN", "TAPE CUTTER", d(2023, 9, 3), "32000", 18, "0", "brocit-capex-14"),
+        ("CPX-015", "PERLENGKAPAN", "TAPE KECIL (2 pcs)", d(2023, 9, 3), "10000", 12, "0", "brocit-capex-15"),
+        ("CPX-016", "PERLENGKAPAN", "PARUTAN KEJU", d(2023, 9, 3), "5000", 12, "0", "brocit-capex-16"),
+    ];
+    let scope = craftelist_api::services::capex_types::CapexScope {
+        enforce_outlet_scope: false,
+        allowed_outlet_ids: Vec::new(),
+    };
+    for (asset_code, cat_code, name, purchase_date, cost, life, salvage, idem_key) in items {
+        let cat_id = cat_ids.get(cat_code).copied();
         let ex: Option<(Uuid,)> = sqlx::query_as(
             "SELECT id FROM capex_assets WHERE tenant_id=$1 AND name=$2 AND deleted_at IS NULL LIMIT 1",
         )
         .bind(tid).bind(name).fetch_optional(&mut **tx).await?;
-        if ex.is_some() {
+        if let Some((eid,)) = ex {
+            sqlx::query(
+                "UPDATE capex_assets SET category_id=COALESCE(category_id,$3), asset_code=COALESCE(asset_code,$4), \
+                        useful_life_months=$5, salvage_value=$6, depreciation_start_date=COALESCE(depreciation_start_date,$7), \
+                        created_by_user_id=COALESCE(created_by_user_id,$8), updated_at=NOW() \
+                 WHERE id=$1 AND tenant_id=$2",
+            )
+            .bind(eid).bind(tid).bind(cat_id).bind(asset_code).bind(life).bind(dec(salvage))
+            .bind(purchase_date).bind(owner).execute(&mut **tx).await?;
             continue;
         }
         create_capex_in_tx(
-            tx, tid, Some(idem_key),
+            tx, tid, owner, &scope, Some(idem_key),
             &CreateCapexRequest {
                 outlet_id: Some(tctx.out_pusat_id),
+                category_id: cat_id,
+                asset_code: Some(asset_code.to_owned()),
                 name: name.to_owned(),
+                serial_number: None,
+                vendor_name: None,
+                warranty_until: None,
                 purchase_date,
                 acquisition_cost: dec(cost),
+                salvage_value: Some(dec(salvage)),
+                useful_life_months: Some(life),
+                depreciation_start_date: Some(purchase_date),
                 target_payback_months: Some(12),
                 notes: Some("Investasi peralatan riil BROCIT_SYSTEM_v2.1.xlsx (pra-cutover)".to_owned()),
+                proof_asset_id: None,
                 record_cash_out: Some(false),
             },
         )

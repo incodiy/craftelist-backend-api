@@ -93,6 +93,12 @@ pub struct CutoverSummaryDto {
     pub inventory_lots_value: Decimal,
     #[schema(value_type = String)]
     pub capex_assets_cost: Decimal,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub capex_accumulated_depreciation: Decimal,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub capex_net_book_value: Decimal,
     #[schema(value_type = String)]
     pub unpaid_tempo_po_amount: Decimal,
     #[schema(value_type = String)]

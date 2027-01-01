@@ -4,11 +4,15 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use craftelist_core::{
-    compute_gateway_settlement_totals, compute_straight_line_depreciation, SettlementLineInput,
+    compute_gateway_settlement_totals, compute_straight_line_period_depreciation, CapexStatus,
+    DepreciationPeriodInput, SettlementLineInput,
+};
+use crate::services::gl_journal_service::{
+    assert_period_open_in_tx, post_mapped_event_journal_in_tx,
+    post_mapped_event_journal_with_outlet_in_tx, MappedEventJournalInput,
 };
 
 use crate::error::{AppError, AppResult};
-use crate::services::gl_journal_service::{post_mapped_event_journal_in_tx, MappedEventJournalInput};
 use crate::services::gl_types::{
     map_gl_db_err, mark_finance_full_usage_in_tx, AssetDepreciationRunDto,
     CreateGatewaySettlementRequest, CreateReceivableRequest, CreateRecurringExpenseRequest,
@@ -109,46 +113,78 @@ pub async fn list_depreciation_runs_in_tx(
         .collect())
 }
 
+pub struct DepreciationRunSummary {
+    pub processed_assets: usize,
+    pub skipped_assets: usize,
+    pub total_amount: Decimal,
+}
+
 pub async fn run_monthly_depreciation_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     actor_user_id: Uuid,
     req: &RunDepreciationRequest,
-) -> AppResult<usize> {
+) -> AppResult<DepreciationRunSummary> {
     if !(1..=12).contains(&req.period_month) {
         return Err(AppError::validation("period_month", "Bulan periode harus 1–12"));
     }
     let entry_date = NaiveDate::from_ymd_opt(req.period_year, req.period_month as u32, 1)
         .ok_or_else(|| AppError::validation("period_year", "Periode tidak valid"))?;
-    let assets: Vec<(Uuid, String, Decimal, Decimal, i32)> = sqlx::query_as(
-        "SELECT id, name, acquisition_cost, salvage_value, useful_life_months \
-         FROM capex_assets WHERE tenant_id = $1 AND deleted_at IS NULL AND useful_life_months IS NOT NULL",
+    assert_period_open_in_tx(tx, tenant_id, entry_date).await?;
+
+    type DepAssetRow = (Uuid, Option<Uuid>, String, String, Decimal, Decimal, Option<i32>, NaiveDate);
+    let assets: Vec<DepAssetRow> = sqlx::query_as(
+        "SELECT id, outlet_id, name, status::text, acquisition_cost, salvage_value, useful_life_months, \
+                COALESCE(depreciation_start_date, purchase_date) \
+         FROM capex_assets \
+         WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'DISPOSED'::capex_status \
+         ORDER BY purchase_date ASC, id ASC FOR UPDATE",
     )
     .bind(tenant_id).fetch_all(&mut **tx).await.map_err(map_gl_db_err)?;
 
     let mut count = 0usize;
-    for (aid, name, cost, salvage, life) in assets {
-        let amt = compute_straight_line_depreciation(cost, salvage, life)
-            .map_err(|e| AppError::validation("capex", e.to_string()))?;
-        if amt <= Decimal::ZERO {
-            continue;
-        }
+    let mut skipped = 0usize;
+    let mut total_amount = Decimal::ZERO;
+    for (aid, outlet_id, name, status_raw, cost, salvage, life, dep_start) in assets {
         let exists: Option<(Uuid,)> = sqlx::query_as(
             "SELECT id FROM asset_depreciation_runs WHERE tenant_id = $1 AND capex_asset_id = $2 AND period_year = $3 AND period_month = $4",
         )
         .bind(tenant_id).bind(aid).bind(req.period_year).bind(req.period_month)
         .fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?;
         if exists.is_some() {
+            skipped += 1;
             continue;
         }
-        let jid = post_mapped_event_journal_in_tx(
+        let (acc_dep, run_cnt): (Decimal, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(amount), 0), COUNT(*)::bigint FROM asset_depreciation_runs \
+             WHERE tenant_id = $1 AND capex_asset_id = $2",
+        )
+        .bind(tenant_id).bind(aid).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
+        let eval = compute_straight_line_period_depreciation(&DepreciationPeriodInput {
+            status: CapexStatus::parse(&status_raw).unwrap_or(CapexStatus::Active),
+            acquisition_cost: cost,
+            salvage_value: salvage,
+            useful_life_months: life,
+            depreciation_start_date: dep_start,
+            already_depreciated: acc_dep,
+            months_already_run: run_cnt,
+            period_year: req.period_year,
+            period_month: req.period_month as u32,
+        })
+        .map_err(|e| AppError::validation("capex", e.to_string()))?;
+        if eval.amount <= Decimal::ZERO {
+            skipped += 1;
+            continue;
+        }
+        let jid = post_mapped_event_journal_with_outlet_in_tx(
             tx,
             tenant_id,
+            outlet_id,
             MappedEventJournalInput {
                 actor_user_id,
                 event_type: "capex_depreciation",
                 entry_date,
-                amount: amt,
+                amount: eval.amount,
                 description: &format!("Penyusutan {name} {:04}-{:02}", req.period_year, req.period_month),
                 idempotency_key: &format!("dep-{aid}-{:04}{:02}", req.period_year, req.period_month),
             },
@@ -158,11 +194,16 @@ pub async fn run_monthly_depreciation_in_tx(
              VALUES ($1,$2,$3,$4,$5,$6,$7)",
         )
         .bind(Uuid::now_v7()).bind(tenant_id).bind(aid).bind(req.period_year).bind(req.period_month)
-        .bind(amt).bind(jid).execute(&mut **tx).await.map_err(map_gl_db_err)?;
+        .bind(eval.amount).bind(jid).execute(&mut **tx).await.map_err(map_gl_db_err)?;
+        total_amount += eval.amount;
         count += 1;
     }
     mark_finance_full_usage_in_tx(tx, tenant_id).await?;
-    Ok(count)
+    Ok(DepreciationRunSummary {
+        processed_assets: count,
+        skipped_assets: skipped,
+        total_amount: craftelist_core::round_scale4(total_amount),
+    })
 }
 
 pub async fn list_recurring_expenses_in_tx(

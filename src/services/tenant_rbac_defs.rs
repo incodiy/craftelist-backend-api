@@ -27,6 +27,9 @@ pub const PERM_FIN_VIEW_PAYABLES: &str = "finance.view_payables";
 pub const PERM_FIN_MANAGE_PAYABLES: &str = "finance.manage_payables";
 pub const PERM_FIN_VIEW_RECEIVABLES: &str = "finance.view_receivables";
 pub const PERM_FIN_MANAGE_RECEIVABLES: &str = "finance.manage_receivables";
+pub const PERM_FIN_VIEW_CAPEX: &str = "finance.view_capex";
+pub const PERM_FIN_MANAGE_CAPEX: &str = "finance.manage_capex";
+pub const PERM_FIN_DISPOSE_CAPEX: &str = "finance.dispose_capex";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
@@ -47,6 +50,9 @@ pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_FIN_MANAGE_PAYABLES,
     PERM_FIN_VIEW_RECEIVABLES,
     PERM_FIN_MANAGE_RECEIVABLES,
+    PERM_FIN_VIEW_CAPEX,
+    PERM_FIN_MANAGE_CAPEX,
+    PERM_FIN_DISPOSE_CAPEX,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -94,6 +100,9 @@ pub struct MyPromoPermissionsDto {
     pub can_manage_payables: bool,
     pub can_view_receivables: bool,
     pub can_manage_receivables: bool,
+    pub can_view_capex: bool,
+    pub can_manage_capex: bool,
+    pub can_dispose_capex: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -132,6 +141,9 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_FIN_MANAGE_PAYABLES => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_FIN_VIEW_RECEIVABLES => role == ROLE_FINANCE_ADMIN,
         PERM_FIN_MANAGE_RECEIVABLES => role == ROLE_FINANCE_ADMIN,
+        PERM_FIN_VIEW_CAPEX => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_MANAGE_CAPEX => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_DISPOSE_CAPEX => role == ROLE_FINANCE_ADMIN,
         _ => false,
     }
 }
@@ -209,6 +221,18 @@ pub(crate) fn permission_meta(key: &'static str) -> (&'static str, &'static str)
         PERM_FIN_MANAGE_RECEIVABLES => (
             "Kelola & Terima Piutang B2B (AR)",
             "Membuat invoice piutang B2B, memperbarui jatuh tempo, dan mencatat pelunasan/cicilan piutang.",
+        ),
+        PERM_FIN_VIEW_CAPEX => (
+            "Lihat Aset CapEx & ROI",
+            "Melihat daftar aset peralatan, progres ROI proporsional, dan jadwal penyusutan sesuai cakupan cabang.",
+        ),
+        PERM_FIN_MANAGE_CAPEX => (
+            "Catat & Edit Aset CapEx",
+            "Mencatat investasi aset baru, memperbarui metadata/kategori, dan mengubah status perawatan aset.",
+        ),
+        PERM_FIN_DISPOSE_CAPEX => (
+            "Pelepasan (Disposal) & Hapus CapEx",
+            "Melepas aset tetap (DISPOSED), menghapus aset belum disusutkan (dengan reversal kas), serta mengelola kategori CapEx.",
         ),
         _ => (key, ""),
     }

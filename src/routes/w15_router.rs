@@ -124,8 +124,46 @@ pub fn build_w15_router() -> Router<AppState> {
             get(capex_routes::list_capex_assets).post(capex_routes::create_capex_asset),
         )
         .route(
+            "/api/v1/finance/capex/summary",
+            get(capex_routes::get_capex_summary),
+        )
+        .route(
+            "/api/v1/finance/capex/check-code",
+            get(capex_routes::check_capex_code),
+        )
+        .route(
+            "/api/v1/finance/capex/depreciation-preview",
+            get(capex_routes::preview_depreciation),
+        )
+        .route(
             "/api/v1/finance/capex/{capex_id}",
-            patch(capex_routes::update_capex_asset).delete(capex_routes::delete_capex_asset),
+            get(capex_routes::get_capex_detail)
+                .patch(capex_routes::update_capex_asset)
+                .delete(capex_routes::delete_capex_asset),
+        )
+        .route(
+            "/api/v1/finance/capex/{capex_id}/schedule",
+            get(capex_routes::get_capex_schedule),
+        )
+        .route(
+            "/api/v1/finance/capex/{capex_id}/status",
+            post(capex_routes::change_capex_status),
+        )
+        .route(
+            "/api/v1/finance/capex/{capex_id}/dispose",
+            post(capex_routes::dispose_capex_asset),
+        )
+        .route(
+            "/api/v1/finance/capex/{capex_id}/proof-url",
+            get(capex_routes::get_capex_proof_url),
+        )
+        .route(
+            "/api/v1/finance/capex-categories",
+            get(capex_routes::list_capex_categories).post(capex_routes::create_capex_category),
+        )
+        .route(
+            "/api/v1/finance/capex-categories/{cat_id}",
+            patch(capex_routes::update_capex_category).delete(capex_routes::delete_capex_category),
         )
         .route(
             "/api/v1/finance/owner-cockpit",

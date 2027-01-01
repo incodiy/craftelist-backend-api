@@ -317,43 +317,29 @@ pub async fn get_my_promo_permissions_in_tx(
     user_id: Uuid,
     role: &str,
 ) -> AppResult<MyPromoPermissionsDto> {
-    let can_view = has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROMO_VIEW).await?;
-    let can_manage_outlet =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROMO_MANAGE_OUTLET).await?;
-    let can_manage_global =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROMO_MANAGE_GLOBAL).await?;
-    let can_view_catalog_costs =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_VIEW_COSTS).await?;
-    let can_manage_catalog =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_CATALOG_MANAGE).await?;
-    let can_view_inventory_costs =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_VIEW_COSTS).await?;
-    let can_manage_purchases =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_PURCHASES).await?;
-    let can_manage_opname =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_OPNAME).await?;
-    let can_manage_transfer =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_INV_MANAGE_TRANSFER).await?;
-    let can_view_production_costs =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_VIEW_COSTS).await?;
-    let can_manage_production =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_MANAGE).await?;
-    let can_view_ledger =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_LEDGER).await?;
-    let can_manage_ledger =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_LEDGER).await?;
-    let can_reverse_ledger =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_REVERSE_LEDGER).await?;
-    let can_view_payables =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_PAYABLES).await?;
-    let can_manage_payables =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_PAYABLES).await?;
-    let can_view_receivables =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_RECEIVABLES).await?;
-    let can_manage_receivables =
-        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_RECEIVABLES).await?;
-    let can_post_opname = role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET;
-    let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
+    let overrides: std::collections::HashMap<String, bool> = if role == ROLE_OWNER {
+        std::collections::HashMap::new()
+    } else {
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT permission_key, is_allowed FROM tenant_role_policies \
+             WHERE tenant_id=$1 AND role=$2::tenant_member_role",
+        )
+        .bind(tenant_id)
+        .bind(role)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        rows.into_iter().collect()
+    };
+    let can = |key: &str| -> bool {
+        if role == ROLE_OWNER {
+            true
+        } else {
+            overrides.get(key).copied().unwrap_or_else(|| default_permission_allowed(key, role))
+        }
+    };
+    let can_manage_outlet = can(PERM_PROMO_MANAGE_OUTLET);
+    let can_manage_global = can(PERM_PROMO_MANAGE_GLOBAL);
     let assigned_outlet_ids = if role == ROLE_OWNER {
         Vec::new()
     } else {
@@ -361,26 +347,29 @@ pub async fn get_my_promo_permissions_in_tx(
     };
     Ok(MyPromoPermissionsDto {
         role: role.to_owned(),
-        can_view,
+        can_view: can(PERM_PROMO_VIEW),
         can_manage_outlet,
         can_manage_global,
-        can_view_margin,
-        can_view_catalog_costs,
-        can_manage_catalog,
-        can_view_inventory_costs,
-        can_manage_purchases,
-        can_manage_opname,
-        can_post_opname,
-        can_manage_transfer,
-        can_view_production_costs,
-        can_manage_production,
-        can_view_ledger,
-        can_manage_ledger,
-        can_reverse_ledger,
-        can_view_payables,
-        can_manage_payables,
-        can_view_receivables,
-        can_manage_receivables,
+        can_view_margin: role == ROLE_OWNER || can_manage_outlet || can_manage_global,
+        can_view_catalog_costs: can(PERM_CATALOG_VIEW_COSTS),
+        can_manage_catalog: can(PERM_CATALOG_MANAGE),
+        can_view_inventory_costs: can(PERM_INV_VIEW_COSTS),
+        can_manage_purchases: can(PERM_INV_MANAGE_PURCHASES),
+        can_manage_opname: can(PERM_INV_MANAGE_OPNAME),
+        can_post_opname: role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET,
+        can_manage_transfer: can(PERM_INV_MANAGE_TRANSFER),
+        can_view_production_costs: can(PERM_PROD_VIEW_COSTS),
+        can_manage_production: can(PERM_PROD_MANAGE),
+        can_view_ledger: can(PERM_FIN_VIEW_LEDGER),
+        can_manage_ledger: can(PERM_FIN_MANAGE_LEDGER),
+        can_reverse_ledger: can(PERM_FIN_REVERSE_LEDGER),
+        can_view_payables: can(PERM_FIN_VIEW_PAYABLES),
+        can_manage_payables: can(PERM_FIN_MANAGE_PAYABLES),
+        can_view_receivables: can(PERM_FIN_VIEW_RECEIVABLES),
+        can_manage_receivables: can(PERM_FIN_MANAGE_RECEIVABLES),
+        can_view_capex: can(PERM_FIN_VIEW_CAPEX),
+        can_manage_capex: can(PERM_FIN_MANAGE_CAPEX),
+        can_dispose_capex: can(PERM_FIN_DISPOSE_CAPEX),
         assigned_outlet_ids,
     })
 }

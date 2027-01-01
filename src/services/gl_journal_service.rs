@@ -50,10 +50,12 @@ pub struct MappedEventJournalInput<'a> {
     pub idempotency_key: &'a str,
 }
 
-/// Posts a journal via configured `account_mapping_rules` (zero hardcoded account codes).
-pub async fn post_mapped_event_journal_in_tx(
+/// Posts a journal via configured `account_mapping_rules` (zero hardcoded account codes),
+/// attaching `outlet_id` to every generated `journal_lines` row when provided.
+pub async fn post_mapped_event_journal_with_outlet_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    outlet_id: Option<Uuid>,
     input: MappedEventJournalInput<'_>,
 ) -> AppResult<Option<Uuid>> {
     let MappedEventJournalInput {
@@ -69,9 +71,11 @@ pub async fn post_mapped_event_journal_in_tx(
     }
     let mapping: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT debit_account_id, credit_account_id FROM account_mapping_rules \
-         WHERE tenant_id = $1 AND event_type = $2 AND outlet_id IS NULL LIMIT 1",
+         WHERE tenant_id = $1 AND event_type = $2 AND (outlet_id = $3 OR outlet_id IS NULL) \
+         ORDER BY outlet_id NULLS LAST LIMIT 1",
     )
-    .bind(tenant_id).bind(event_type).fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?;
+    .bind(tenant_id).bind(event_type).bind(outlet_id)
+    .fetch_optional(&mut **tx).await.map_err(map_gl_db_err)?;
     let Some((dr_id, cr_id)) = mapping else {
         return Ok(None);
     };
@@ -83,15 +87,24 @@ pub async fn post_mapped_event_journal_in_tx(
         idempotency_key: idempotency_key.to_owned(),
         lines: vec![
             crate::services::gl_types::JournalLineInputDto {
-                account_id: dr_id, outlet_id: None, debit: amount, credit: Decimal::ZERO, memo: None,
+                account_id: dr_id, outlet_id, debit: amount, credit: Decimal::ZERO, memo: None,
             },
             crate::services::gl_types::JournalLineInputDto {
-                account_id: cr_id, outlet_id: None, debit: Decimal::ZERO, credit: amount, memo: None,
+                account_id: cr_id, outlet_id, debit: Decimal::ZERO, credit: amount, memo: None,
             },
         ],
     };
     let jid = create_journal_entry_in_tx(tx, tenant_id, actor_user_id, &req).await?;
     Ok(Some(jid))
+}
+
+/// Posts a journal via configured `account_mapping_rules` (zero hardcoded account codes).
+pub async fn post_mapped_event_journal_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    input: MappedEventJournalInput<'_>,
+) -> AppResult<Option<Uuid>> {
+    post_mapped_event_journal_with_outlet_in_tx(tx, tenant_id, None, input).await
 }
 
 pub async fn create_journal_entry_in_tx(

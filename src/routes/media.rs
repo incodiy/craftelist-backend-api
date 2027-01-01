@@ -363,7 +363,7 @@ pub async fn private_asset_signed_url(
 ) -> AppResult<Json<ApiEnvelope<SignedGetResponse>>> {
     let role_for_guard = ctx.role.clone();
     let uid_for_guard = ctx.user.user_id;
-    type AssetGuardRow = (String, String, String, Option<Uuid>, Option<String>, bool, bool);
+    type AssetGuardRow = (String, String, String, Option<Uuid>, Option<String>, bool, bool, bool);
     let found: Option<AssetGuardRow> = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
@@ -374,7 +374,8 @@ pub async fn private_asset_signed_url(
                         (SELECT c.allocation::text FROM cash_ledger_entries c \
                          WHERE c.tenant_id = pa.tenant_id AND c.proof_asset_id = pa.id LIMIT 1), \
                         EXISTS(SELECT 1 FROM supplier_payments sp WHERE sp.tenant_id = pa.tenant_id AND sp.proof_asset_id = pa.id), \
-                        EXISTS(SELECT 1 FROM receivable_payments rp WHERE rp.tenant_id = pa.tenant_id AND rp.proof_asset_id = pa.id) \
+                        EXISTS(SELECT 1 FROM receivable_payments rp WHERE rp.tenant_id = pa.tenant_id AND rp.proof_asset_id = pa.id), \
+                        EXISTS(SELECT 1 FROM capex_assets ca WHERE ca.tenant_id = pa.tenant_id AND ca.proof_asset_id = pa.id) \
                  FROM private_assets pa \
                  WHERE pa.id = $1 AND pa.tenant_id = $2 AND pa.deleted_at IS NULL",
             )
@@ -387,15 +388,15 @@ pub async fn private_asset_signed_url(
     )
     .await?;
 
-    let (bucket, object_key, asset_kind, owner_uid, cash_alloc, is_sup_proof, is_ar_proof) =
+    let (bucket, object_key, asset_kind, owner_uid, cash_alloc, is_sup_proof, is_ar_proof, is_capex_proof) =
         found.ok_or_else(|| AppError::NotFound("Aset privat tidak ditemukan".to_owned()))?;
-    if asset_kind == "CASH_RECEIPT" {
+    if asset_kind == "CASH_RECEIPT" || is_capex_proof {
         if !matches!(
             role_for_guard.as_str(),
             ROLE_OWNER | ROLE_ADMIN | ROLE_FINANCE_ADMIN
         ) {
             return Err(AppError::Forbidden(
-                "Anda tidak memiliki akses ke bukti struk kas".to_owned(),
+                "Anda tidak memiliki akses ke bukti struk kas atau aset CapEx".to_owned(),
             ));
         }
         if cash_alloc.as_deref() == Some("PRIBADI") && role_for_guard != ROLE_OWNER {
@@ -405,15 +406,16 @@ pub async fn private_asset_signed_url(
         }
     }
     if asset_kind == "PAYMENT_PROOF" {
-        if (is_sup_proof || is_ar_proof)
+        if (is_sup_proof || is_ar_proof || is_capex_proof)
             && !matches!(role_for_guard.as_str(), ROLE_OWNER | ROLE_ADMIN | ROLE_FINANCE_ADMIN)
         {
             return Err(AppError::Forbidden(
-                "Bukti pembayaran AP/AR hanya dapat diakses oleh peran keuangan atau manajemen".to_owned(),
+                "Bukti pembayaran AP/AR/CapEx hanya dapat diakses oleh peran keuangan atau manajemen".to_owned(),
             ));
         }
         if !is_sup_proof
             && !is_ar_proof
+            && !is_capex_proof
             && role_for_guard == ROLE_KITCHEN
             && owner_uid != Some(uid_for_guard)
         {
