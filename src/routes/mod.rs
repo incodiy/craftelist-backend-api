@@ -50,6 +50,7 @@ pub mod po_quota_ops_routes;
 pub mod po_quota_routes;
 pub mod pos_sync_routes;
 pub mod privacy_routes;
+pub mod private_asset_library_routes;
 pub mod product_image_routes;
 pub mod product_studio_routes;
 pub mod production_dto;

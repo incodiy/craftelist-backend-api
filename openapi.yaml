@@ -4477,6 +4477,19 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PublicMediaUploadRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/UploadUrlEnvelope' } } } }
+  /assets:
+    get:
+      tags: [Media & Private Assets]
+      summary: Daftar galeri aset privat ter-paginasi sesuai peran akun (Signed URL <= 5 menit)
+      operationId: listPrivateAssets
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+        - { name: asset_kinds, in: query, schema: { type: string }, description: "Dipisahkan koma: CASH_RECEIPT, PAYMENT_PROOF, INVOICE_PDF" }
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PrivateAssetLibraryListEnvelope' } } } }
+        '403': { description: Forbidden }
   /assets/upload-url:
     post:
       tags: [Media & Private Assets]
@@ -8688,6 +8701,30 @@ components:
     PrivateAssetUploadRequest: { type: object, required: [asset_kind, ext, mime_type], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF, ATTENDANCE_SELFIE, LEAVE_ATTACHMENT, PAYSLIP_PDF, CASH_RECEIPT] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer } } }
     UploadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, bucket, upload_url, object_key, expires_in_seconds], properties: { asset_id: { type: string, format: uuid }, bucket: { type: string }, upload_url: { type: string }, public_url: { type: string, nullable: true }, object_key: { type: string }, expires_in_seconds: { type: integer } } } } }
     SignedDownloadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [signed_url, expires_in_seconds], properties: { signed_url: { type: string }, expires_in_seconds: { type: integer, maximum: 300 } } } } }
+    PrivateAssetLibraryItemDto:
+      type: object
+      required: [id, asset_kind, label, category_label, signed_url, expires_in_seconds, is_mine, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_kind: { type: string, enum: [CASH_RECEIPT, PAYMENT_PROOF, INVOICE_PDF] }
+        label: { type: string }
+        category_label: { type: string }
+        mime_type: { type: string, nullable: true }
+        size_bytes: { type: integer, nullable: true }
+        signed_url: { type: string }
+        expires_in_seconds: { type: integer, maximum: 300 }
+        is_mine: { type: boolean }
+        linked_entity_type: { type: string, nullable: true }
+        linked_entity_label: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    PrivateAssetLibraryListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/PrivateAssetLibraryItemDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
     NotificationLogDto:
       type: object
       required: [id, channel, event_type, recipient_masked, status, created_at]

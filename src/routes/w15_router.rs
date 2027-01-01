@@ -3,9 +3,9 @@ use axum::Router;
 
 use crate::routes::{
     capex_routes, cockpit_routes, device_token_routes, master_courier_routes, notification_routes,
-    opname_routes, payable_routes, po_quota_ops_routes, po_quota_routes, promotion_routes,
-    public_order_routes, rbac_settings_routes, receivable_routes, shift_routes,
-    tenant_customer_routes, transfer_routes,
+    opname_routes, payable_routes, po_quota_ops_routes, po_quota_routes,
+    private_asset_library_routes, promotion_routes, public_order_routes, rbac_settings_routes,
+    receivable_routes, shift_routes, tenant_customer_routes, transfer_routes,
 };
 use crate::services::{catalog_availability_service, order_delivery_service, order_query_service};
 use crate::AppState;
@@ -15,6 +15,11 @@ use crate::AppState;
 /// while preserving full `/api/v1/...` paths for `verify_gate.py` `G7B` route auditing.
 pub fn build_w15_router() -> Router<AppState> {
     Router::new()
+        // Role-scoped Private Asset Gallery (INV-04, ADR-016)
+        .route(
+            "/api/v1/assets",
+            get(private_asset_library_routes::list_private_assets),
+        )
         // Task 6a: PRD-F-17 Opnames & Waste, PRD-F-20 Transfers, PRD-F-31 Payables
         .route(
             "/api/v1/inventory/opnames",
