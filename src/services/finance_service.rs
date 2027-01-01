@@ -1,4 +1,7 @@
-use chrono::{DateTime, NaiveDate, Utc};
+//! Dual-Costing Profit & Loss calculation engine (`PRD-F-13`, `AC #5`).
+//! Cash Ledger CRUD, summary charts, and append-only reversals live in `finance_ledger_service`.
+
+use chrono::NaiveDate;
 use craftelist_core::round_scale4;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -7,39 +10,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+pub use crate::services::finance_ledger_service::*;
 use crate::services::recipe_hpp_types::map_db_err;
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct CashLedgerEntryDto {
-    pub id: Uuid,
-    pub outlet_id: Option<Uuid>,
-    pub expense_category_id: Option<Uuid>,
-    pub allocation: String,
-    pub direction: String,
-    pub entry_kind: String,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub amount: Decimal,
-    pub occurred_at: DateTime<Utc>,
-    pub ref_table: Option<String>,
-    pub ref_id: Option<Uuid>,
-    pub notes: Option<String>,
-    pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct CreateCashLedgerRequest {
-    pub outlet_id: Option<Uuid>,
-    pub expense_category_id: Option<Uuid>,
-    pub allocation: String,
-    pub direction: String,
-    pub entry_kind: String,
-    #[serde(with = "rust_decimal::serde::str")]
-    #[schema(value_type = String)]
-    pub amount: Decimal,
-    pub occurred_at: DateTime<Utc>,
-    pub notes: Option<String>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProfitAndLossDto {
@@ -84,255 +56,9 @@ pub struct ProfitAndLossDto {
     pub po_deposit_liability_balance: Decimal,
 }
 
-type CashRow = (
-    Uuid,
-    Option<Uuid>,
-    Option<Uuid>,
-    String,
-    String,
-    String,
-    Decimal,
-    DateTime<Utc>,
-    Option<String>,
-    Option<Uuid>,
-    Option<String>,
-    String,
-);
-
-fn map_cash_row(r: CashRow) -> CashLedgerEntryDto {
-    CashLedgerEntryDto {
-        id: r.0,
-        outlet_id: r.1,
-        expense_category_id: r.2,
-        allocation: r.3,
-        direction: r.4,
-        entry_kind: r.5,
-        amount: r.6,
-        occurred_at: r.7,
-        ref_table: r.8,
-        ref_id: r.9,
-        notes: r.10,
-        idempotency_key: r.11,
-    }
-}
-
-pub fn validate_allocation(raw: &str) -> AppResult<&'static str> {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "BISNIS" => Ok("BISNIS"),
-        "PRIBADI" => Ok("PRIBADI"),
-        _ => Err(AppError::validation(
-            "allocation",
-            "Alokasi kas wajib dipilih: BISNIS atau PRIBADI (SP-07)",
-        )),
-    }
-}
-
-pub fn validate_direction(raw: &str) -> AppResult<&'static str> {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "IN" => Ok("IN"),
-        "OUT" => Ok("OUT"),
-        _ => Err(AppError::validation(
-            "direction",
-            "Arah arus kas harus IN atau OUT",
-        )),
-    }
-}
-
-pub fn validate_entry_kind(raw: &str) -> AppResult<&'static str> {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "OPERATIONAL_EXPENSE" => Ok("OPERATIONAL_EXPENSE"),
-        "OWNER_DRAW" => Ok("OWNER_DRAW"),
-        "PO_DEPOSIT_LIABILITY" => Ok("PO_DEPOSIT_LIABILITY"),
-        "ORDER_REVENUE" => Ok("ORDER_REVENUE"),
-        "DP_FORFEIT_OTHER_INCOME" => Ok("DP_FORFEIT_OTHER_INCOME"),
-        "SUPPLIER_PAYMENT" => Ok("SUPPLIER_PAYMENT"),
-        "REFUND_OUT" => Ok("REFUND_OUT"),
-        "CAPITAL_INJECTION" => Ok("CAPITAL_INJECTION"),
-        "CAPEX_OUT" => Ok("CAPEX_OUT"),
-        "EMPLOYEE_CASH_ADVANCE" => Ok("EMPLOYEE_CASH_ADVANCE"),
-        "PAYROLL_EXPENSE" => Ok("PAYROLL_EXPENSE"),
-        _ => Err(AppError::validation(
-            "entry_kind",
-            "Jenis entri kas tidak valid",
-        )),
-    }
-}
-
-pub struct CashLedgerFilter {
-    pub allocation: Option<String>,
-    pub direction: Option<String>,
-    pub entry_kind: Option<String>,
-    pub outlet_id: Option<Uuid>,
-    pub date_from: Option<NaiveDate>,
-    pub date_to: Option<NaiveDate>,
-    pub page: i64,
-    pub per_page: i64,
-}
-
-pub async fn list_cash_ledger_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    f: CashLedgerFilter,
-) -> AppResult<(Vec<CashLedgerEntryDto>, i64)> {
-    let offset = (f.page.max(1) - 1) * f.per_page.clamp(1, 100);
-    let limit = f.per_page.clamp(1, 100);
-
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM cash_ledger_entries c \
-         JOIN tenants t ON t.id = c.tenant_id \
-         WHERE c.tenant_id = $1 \
-           AND ($2::text IS NULL OR c.allocation::text = $2) \
-           AND ($3::text IS NULL OR c.direction::text = $3) \
-           AND ($4::text IS NULL OR c.entry_kind::text = $4) \
-           AND ($5::uuid IS NULL OR c.outlet_id = $5) \
-           AND ($6::date IS NULL OR (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date >= $6) \
-           AND ($7::date IS NULL OR (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date <= $7)",
-    )
-    .bind(tenant_id)
-    .bind(f.allocation.as_deref())
-    .bind(f.direction.as_deref())
-    .bind(f.entry_kind.as_deref())
-    .bind(f.outlet_id)
-    .bind(f.date_from)
-    .bind(f.date_to)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    let rows: Vec<CashRow> = sqlx::query_as(
-        "SELECT c.id, c.outlet_id, c.expense_category_id, c.allocation::text, \
-                c.direction::text, c.entry_kind::text, c.amount, c.occurred_at, \
-                c.ref_table, c.ref_id, c.notes, c.idempotency_key \
-         FROM cash_ledger_entries c \
-         JOIN tenants t ON t.id = c.tenant_id \
-         WHERE c.tenant_id = $1 \
-           AND ($2::text IS NULL OR c.allocation::text = $2) \
-           AND ($3::text IS NULL OR c.direction::text = $3) \
-           AND ($4::text IS NULL OR c.entry_kind::text = $4) \
-           AND ($5::uuid IS NULL OR c.outlet_id = $5) \
-           AND ($6::date IS NULL OR (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date >= $6) \
-           AND ($7::date IS NULL OR (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date <= $7) \
-         ORDER BY c.occurred_at DESC, c.created_at DESC \
-         LIMIT $8 OFFSET $9",
-    )
-    .bind(tenant_id)
-    .bind(f.allocation.as_deref())
-    .bind(f.direction.as_deref())
-    .bind(f.entry_kind.as_deref())
-    .bind(f.outlet_id)
-    .bind(f.date_from)
-    .bind(f.date_to)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    Ok((rows.into_iter().map(map_cash_row).collect(), total))
-}
-
-pub async fn create_cash_ledger_entry_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    idem_key: &str,
-    req: &CreateCashLedgerRequest,
-) -> AppResult<(CashLedgerEntryDto, bool)> {
-    let allocation = validate_allocation(&req.allocation)?;
-    let direction = validate_direction(&req.direction)?;
-    let entry_kind = validate_entry_kind(&req.entry_kind)?;
-
-    if req.amount <= Decimal::ZERO {
-        return Err(AppError::validation(
-            "amount",
-            "Nominal kas wajib lebih besar dari 0",
-        ));
-    }
-
-    // Idempotent replay check
-    let existing: Option<CashRow> = sqlx::query_as(
-        "SELECT id, outlet_id, expense_category_id, allocation::text, direction::text, \
-                entry_kind::text, amount, occurred_at, ref_table, ref_id, notes, idempotency_key \
-         FROM cash_ledger_entries WHERE tenant_id=$1 AND idempotency_key=$2 LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(idem_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-    if let Some(row) = existing {
-        return Ok((map_cash_row(row), false));
-    }
-
-    if let Some(oid) = req.outlet_id {
-        let ok: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM outlets WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
-        )
-        .bind(oid)
-        .bind(tenant_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-        if ok.is_none() {
-            return Err(AppError::NotFound("Outlet tidak ditemukan".to_owned()));
-        }
-    }
-
-    if let Some(cat_id) = req.expense_category_id {
-        let ok: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM expense_categories WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
-        )
-        .bind(cat_id)
-        .bind(tenant_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(map_db_err)?;
-        if ok.is_none() {
-            return Err(AppError::NotFound(
-                "Kategori beban tidak ditemukan".to_owned(),
-            ));
-        }
-    }
-
-    let id = Uuid::now_v7();
-    let clean_notes = req
-        .notes
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ammonia::clean);
-    let rounded_amt = round_scale4(req.amount);
-
-    let inserted: CashRow = sqlx::query_as(
-        "INSERT INTO cash_ledger_entries \
-            (id, tenant_id, outlet_id, expense_category_id, allocation, direction, \
-             entry_kind, amount, occurred_at, notes, idempotency_key) \
-         VALUES ($1,$2,$3,$4,$5::expense_allocation,$6::cash_direction,$7::cash_entry_kind,\
-                 $8,$9,$10,$11) \
-         RETURNING id, outlet_id, expense_category_id, allocation::text, direction::text, \
-                   entry_kind::text, amount, occurred_at, ref_table, ref_id, notes, idempotency_key",
-    )
-    .bind(id)
-    .bind(tenant_id)
-    .bind(req.outlet_id)
-    .bind(req.expense_category_id)
-    .bind(allocation)
-    .bind(direction)
-    .bind(entry_kind)
-    .bind(rounded_amt)
-    .bind(req.occurred_at)
-    .bind(clean_notes)
-    .bind(idem_key)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(map_db_err)?;
-
-    Ok((map_cash_row(inserted), true))
-}
-
-/// Computes the double-count-free Dual-Costing Profit & Loss report (`PRD-F-13`, `AC #5`).
 /// Computes the double-count-free Dual-Costing Profit & Loss report (`PRD-F-13`, `AC #5`).
 /// `payroll_expense` (`PAYROLL_EXPENSE`) is surfaced separately from `OPERATIONAL_EXPENSE`
-/// so payroll never double-counts and net profit stays accurate in `CASH_LEDGER` mode.
+/// and both (plus `personal_cash_out`) are computed net of append-only reversals (`OUT - IN`).
 pub async fn compute_pnl_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -384,9 +110,13 @@ pub async fn compute_pnl_filtered_in_tx(
     .fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
     let (biz_opex, payroll_out, personal_out): (Decimal, Decimal, Decimal) = sqlx::query_as(
-        "SELECT COALESCE(SUM(CASE WHEN c.allocation='BISNIS'::expense_allocation AND c.direction='OUT'::cash_direction AND c.entry_kind='OPERATIONAL_EXPENSE'::cash_entry_kind THEN c.amount ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN c.allocation='BISNIS'::expense_allocation AND c.direction='OUT'::cash_direction AND c.entry_kind='PAYROLL_EXPENSE'::cash_entry_kind THEN c.amount ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN c.allocation='PRIBADI'::expense_allocation AND c.direction='OUT'::cash_direction THEN c.amount ELSE 0 END), 0) \
+        "SELECT \
+            COALESCE(SUM(CASE WHEN c.allocation='BISNIS'::expense_allocation AND c.entry_kind='OPERATIONAL_EXPENSE'::cash_entry_kind \
+                THEN CASE WHEN c.direction='OUT'::cash_direction THEN c.amount ELSE -c.amount END ELSE 0 END), 0), \
+            COALESCE(SUM(CASE WHEN c.allocation='BISNIS'::expense_allocation AND c.entry_kind='PAYROLL_EXPENSE'::cash_entry_kind \
+                THEN CASE WHEN c.direction='OUT'::cash_direction THEN c.amount ELSE -c.amount END ELSE 0 END), 0), \
+            COALESCE(SUM(CASE WHEN c.allocation='PRIBADI'::expense_allocation \
+                THEN CASE WHEN c.direction='OUT'::cash_direction THEN c.amount ELSE -c.amount END ELSE 0 END), 0) \
          FROM cash_ledger_entries c JOIN tenants t ON t.id = c.tenant_id \
          WHERE c.tenant_id = $1 AND ($4::uuid IS NULL OR c.outlet_id = $4) \
            AND (c.occurred_at AT TIME ZONE COALESCE(NULLIF(t.timezone,''),'Asia/Jakarta'))::date BETWEEN $2 AND $3",

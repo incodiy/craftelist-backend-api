@@ -465,17 +465,15 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
             "/api/v1/public/tenants/{slug}/orders/{order_no}/payment-proof",
             post(public_order_routes::upload_guest_payment_proof),
         )
-        // Task 5g (F7): PRD-F-13 Cash Ledger (BISNIS/PRIBADI) & Dual-Costing P&L
-        .route(
-            "/api/v1/finance/cash-ledger",
-            get(finance_routes::list_cash_ledger).post(finance_routes::create_cash_ledger_entry),
-        )
+        // Task 5g (F7) & Enh-26: PRD-F-13 Cash Ledger & Dual-Costing P&L
+        .route("/api/v1/finance/cash-ledger", get(finance_routes::list_cash_ledger).post(finance_routes::create_cash_ledger_entry))
+        .route("/api/v1/finance/cash-ledger/summary", get(finance_routes::get_cash_ledger_summary))
+        .route("/api/v1/finance/cash-ledger/{id}", get(finance_routes::get_cash_ledger_detail))
+        .route("/api/v1/finance/cash-ledger/{id}/reverse", post(finance_routes::reverse_cash_ledger_entry))
+        .route("/api/v1/finance/cash-ledger/{id}/proof-url", get(finance_routes::get_cash_ledger_proof_url))
         .route("/api/v1/finance/pnl", get(finance_routes::get_pnl))
-        // Phase 6 (Wave 1.5 Should Have): Tasks 6a & 6b sub-router
         .merge(w15_router::build_w15_router())
-        // Phase 7 (Wave 2 Offline POS Sync): Task 7a-api sub-router
         .merge(w2_router::build_w2_router())
-        // Phase 8 (Wave 3 Customer Hybrid App): Task 8a-api sub-router
         .merge(w3_router::build_w3_router())
         .merge(product_image_routes::router())
         .merge(media_version_routes::router())

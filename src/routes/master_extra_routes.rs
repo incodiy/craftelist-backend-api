@@ -226,6 +226,16 @@ pub async fn delete_expense_category(State(st): State<AppState>, ctx: TenantCont
     ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN])?;
     let tid = ctx.tenant_id;
     let n = with_tenant_tx(&st.pg, tid, ctx.user.user_id, move |mut tx| async move {
+        let in_use_rec: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM recurring_expenses WHERE tenant_id=$1 AND expense_category_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(tid).bind(id).fetch_one(&mut *tx).await.map_err(map_master_db_err)?;
+        if in_use_rec.0 > 0 {
+            return Err(AppError::Conflict(format!(
+                "Kategori biaya masih dipakai oleh {} beban rutin aktif dan tidak dapat dihapus",
+                in_use_rec.0
+            )));
+        }
         let res = sqlx::query("UPDATE expense_categories SET deleted_at=NOW(), updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL").bind(id).bind(tid).execute(&mut *tx).await.map_err(map_master_db_err)?;
         Ok((res.rows_affected(), tx))
     }).await?;

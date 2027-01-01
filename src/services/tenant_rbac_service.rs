@@ -167,6 +167,23 @@ pub async fn ensure_production_manage_in_tx(
     Ok(())
 }
 
+pub async fn ensure_finance_perm_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    role: &str,
+    is_superadmin: bool,
+    permission_key: &str,
+    err_msg: &str,
+) -> AppResult<()> {
+    if is_superadmin || role == ROLE_OWNER {
+        return Ok(());
+    }
+    if !has_tenant_permission_in_tx(tx, tenant_id, role, permission_key).await? {
+        return Err(AppError::Forbidden(err_msg.to_owned()));
+    }
+    Ok(())
+}
+
 pub async fn ensure_inventory_perm_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -257,6 +274,12 @@ pub async fn get_my_promo_permissions_in_tx(
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_VIEW_COSTS).await?;
     let can_manage_production =
         has_tenant_permission_in_tx(tx, tenant_id, role, PERM_PROD_MANAGE).await?;
+    let can_view_ledger =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_VIEW_LEDGER).await?;
+    let can_manage_ledger =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_MANAGE_LEDGER).await?;
+    let can_reverse_ledger =
+        has_tenant_permission_in_tx(tx, tenant_id, role, PERM_FIN_REVERSE_LEDGER).await?;
     let can_post_opname = role == ROLE_OWNER || role == ROLE_ADMIN_OUTLET;
     let can_view_margin = role == ROLE_OWNER || can_manage_outlet || can_manage_global;
     let assigned_outlet_ids = if role == ROLE_OWNER {
@@ -279,6 +302,9 @@ pub async fn get_my_promo_permissions_in_tx(
         can_manage_transfer,
         can_view_production_costs,
         can_manage_production,
+        can_view_ledger,
+        can_manage_ledger,
+        can_reverse_ledger,
         assigned_outlet_ids,
     })
 }

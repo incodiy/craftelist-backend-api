@@ -24,6 +24,46 @@ struct CashEntrySeed<'a> {
     idem_key: &'a str,
 }
 
+async fn ensure_expense_cat(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    code: &str,
+    name: &str,
+    alloc: &str,
+) -> AppResult<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM expense_categories WHERE tenant_id=$1 AND code=$2 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO expense_categories (id, tenant_id, code, name, default_allocation, is_cogs_excluded_operational) \
+         VALUES ($1,$2,$3,$4,$5::expense_allocation,TRUE) \
+         ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL DO NOTHING",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(code)
+    .bind(name)
+    .bind(alloc)
+    .execute(&mut **tx)
+    .await?;
+    let found: Uuid = sqlx::query_scalar(
+        "SELECT id FROM expense_categories WHERE tenant_id=$1 AND code=$2 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(code)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(found)
+}
+
 async fn ensure_cash_entry(
     tx: &mut Transaction<'_, Postgres>,
     tctx: &SeedTenantContext,
@@ -44,9 +84,9 @@ async fn ensure_cash_entry(
     sqlx::query(
         "INSERT INTO cash_ledger_entries \
             (id, tenant_id, outlet_id, expense_category_id, allocation, direction, \
-             entry_kind, amount, occurred_at, notes, idempotency_key) \
+             entry_kind, amount, occurred_at, notes, idempotency_key, created_by_user_id) \
          VALUES ($1,$2,$3,$4,$5::expense_allocation,$6::cash_direction,$7::cash_entry_kind,\
-                 $8,$9,$10,$11) \
+                 $8,$9,$10,$11,$12) \
          ON CONFLICT (tenant_id, idempotency_key) DO NOTHING",
     )
     .bind(Uuid::now_v7())
@@ -60,6 +100,7 @@ async fn ensure_cash_entry(
     .bind(s.occurred_at)
     .bind(s.notes)
     .bind(s.idem_key)
+    .bind(tctx.owner_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -234,12 +275,15 @@ pub async fn run_f7(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
         |mut tx| async move {
             let now = Utc::now();
             let main_outlet = Some(tctx.out_pusat_id);
+            let _ = ensure_expense_cat(&mut tx, tctx.oven_tenant_id, "GAS_LPG", "Gas LPG", "BISNIS").await?;
+            let _ = ensure_expense_cat(&mut tx, tctx.oven_tenant_id, "LISTRIK_AIR", "Listrik & Air", "BISNIS").await?;
+            let _ = ensure_expense_cat(&mut tx, tctx.oven_tenant_id, "UPAH_HARIAN", "Upah Harian", "BISNIS").await?;
 
             // BISNIS operational expenses (counted in P&L)
             let entries = [
                 CashEntrySeed {
                     outlet_id: main_outlet,
-                    expense_cat_code: Some("GAS-LISTRIK"),
+                    expense_cat_code: Some("GAS_LPG"),
                     allocation: "BISNIS",
                     direction: "OUT",
                     entry_kind: "OPERATIONAL_EXPENSE",
@@ -250,7 +294,7 @@ pub async fn run_f7(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                 },
                 CashEntrySeed {
                     outlet_id: main_outlet,
-                    expense_cat_code: Some("GAS-LISTRIK"),
+                    expense_cat_code: Some("LISTRIK_AIR"),
                     allocation: "BISNIS",
                     direction: "OUT",
                     entry_kind: "OPERATIONAL_EXPENSE",
@@ -261,7 +305,7 @@ pub async fn run_f7(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()> {
                 },
                 CashEntrySeed {
                     outlet_id: main_outlet,
-                    expense_cat_code: Some("UPAH"),
+                    expense_cat_code: Some("UPAH_HARIAN"),
                     allocation: "BISNIS",
                     direction: "OUT",
                     entry_kind: "OPERATIONAL_EXPENSE",

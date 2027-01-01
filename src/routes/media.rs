@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::db::rls_tx::with_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
-use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
+use crate::middleware::rbac::{ROLE_ADMIN, ROLE_FINANCE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
 use crate::storage::s3::S3Signer;
 use crate::AppState;
@@ -41,6 +41,7 @@ const VALID_PRIVATE_ASSET_KINDS: &[&str] = &[
     "ATTENDANCE_SELFIE",
     "LEAVE_ATTACHMENT",
     "PAYSLIP_PDF",
+    "CASH_RECEIPT",
 ];
 const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PRIVATE_ASSET_BYTES: u64 = 5 * 1024 * 1024;
@@ -71,6 +72,11 @@ fn validate_private_asset_request(
     if kind == "PRIVACY_EXPORT" {
         return Err(AppError::Forbidden(
             "Aset PRIVACY_EXPORT hanya dibuat oleh sistem worker".to_owned(),
+        ));
+    }
+    if kind == "CASH_RECEIPT" && !matches!(role, ROLE_OWNER | ROLE_ADMIN | ROLE_FINANCE_ADMIN) {
+        return Err(AppError::Forbidden(
+            "Hanya Owner, Admin Outlet, atau Finance Admin yang diizinkan mengunggah bukti kas".to_owned(),
         ));
     }
     if matches!(kind.as_str(), "IMPORT_FILE" | "INVOICE_PDF")
@@ -355,14 +361,18 @@ pub async fn private_asset_signed_url(
     ctx: TenantContext,
     Path(asset_id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<SignedGetResponse>>> {
-    let found: Option<(String, String)> = with_tenant_tx(
+    let role_for_guard = ctx.role.clone();
+    let found: Option<(String, String, String, Option<String>)> = with_tenant_tx(
         &state.pg,
         ctx.tenant_id,
         ctx.user.user_id,
         move |mut tx| async move {
             let row = sqlx::query_as(
-                "SELECT storage_bucket, object_key FROM private_assets \
-                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+                "SELECT pa.storage_bucket, pa.object_key, pa.asset_kind::text, \
+                        (SELECT c.allocation::text FROM cash_ledger_entries c \
+                         WHERE c.tenant_id = pa.tenant_id AND c.proof_asset_id = pa.id LIMIT 1) \
+                 FROM private_assets pa \
+                 WHERE pa.id = $1 AND pa.tenant_id = $2 AND pa.deleted_at IS NULL",
             )
             .bind(asset_id)
             .bind(ctx.tenant_id)
@@ -373,8 +383,23 @@ pub async fn private_asset_signed_url(
     )
     .await?;
 
-    let (bucket, object_key) =
+    let (bucket, object_key, asset_kind, cash_alloc) =
         found.ok_or_else(|| AppError::NotFound("Aset privat tidak ditemukan".to_owned()))?;
+    if asset_kind == "CASH_RECEIPT" {
+        if !matches!(
+            role_for_guard.as_str(),
+            ROLE_OWNER | ROLE_ADMIN | ROLE_FINANCE_ADMIN
+        ) {
+            return Err(AppError::Forbidden(
+                "Anda tidak memiliki akses ke bukti struk kas".to_owned(),
+            ));
+        }
+        if cash_alloc.as_deref() == Some("PRIBADI") && role_for_guard != ROLE_OWNER {
+            return Err(AppError::Forbidden(
+                "Bukti kas PRIBADI hanya dapat diakses oleh OWNER".to_owned(),
+            ));
+        }
+    }
     let ttl = state.s3.signed_url_ttl_seconds;
     let signed_url = state
         .s3

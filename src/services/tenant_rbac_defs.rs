@@ -20,6 +20,9 @@ pub const PERM_INV_MANAGE_OPNAME: &str = "inventory.manage_opname";
 pub const PERM_INV_MANAGE_TRANSFER: &str = "inventory.manage_transfer";
 pub const PERM_PROD_VIEW_COSTS: &str = "production.view_costs";
 pub const PERM_PROD_MANAGE: &str = "production.manage";
+pub const PERM_FIN_VIEW_LEDGER: &str = "finance.view_ledger";
+pub const PERM_FIN_MANAGE_LEDGER: &str = "finance.manage_ledger";
+pub const PERM_FIN_REVERSE_LEDGER: &str = "finance.reverse_ledger";
 
 pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_PROMO_VIEW,
@@ -33,6 +36,9 @@ pub const MANAGED_PERMISSION_KEYS: &[&str] = &[
     PERM_INV_MANAGE_TRANSFER,
     PERM_PROD_VIEW_COSTS,
     PERM_PROD_MANAGE,
+    PERM_FIN_VIEW_LEDGER,
+    PERM_FIN_MANAGE_LEDGER,
+    PERM_FIN_REVERSE_LEDGER,
 ];
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -73,6 +79,9 @@ pub struct MyPromoPermissionsDto {
     pub can_manage_transfer: bool,
     pub can_view_production_costs: bool,
     pub can_manage_production: bool,
+    pub can_view_ledger: bool,
+    pub can_manage_ledger: bool,
+    pub can_reverse_ledger: bool,
     pub assigned_outlet_ids: Vec<Uuid>,
 }
 
@@ -104,6 +113,9 @@ pub fn default_permission_allowed(permission_key: &str, role: &str) -> bool {
         PERM_INV_MANAGE_TRANSFER => role == ROLE_ADMIN_OUTLET,
         PERM_PROD_VIEW_COSTS => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
         PERM_PROD_MANAGE => matches!(role, ROLE_ADMIN_OUTLET | ROLE_KITCHEN_WAREHOUSE),
+        PERM_FIN_VIEW_LEDGER => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_MANAGE_LEDGER => matches!(role, ROLE_ADMIN_OUTLET | ROLE_FINANCE_ADMIN),
+        PERM_FIN_REVERSE_LEDGER => role == ROLE_FINANCE_ADMIN,
         _ => false,
     }
 }
@@ -153,6 +165,18 @@ pub(crate) fn permission_meta(key: &'static str) -> (&'static str, &'static str)
         PERM_PROD_MANAGE => (
             "Kelola Batch Produksi Dapur",
             "Menjadwalkan, mengubah draf, memulai, membatalkan, dan menyelesaikan batch produksi serta melihat Shortage Board PO.",
+        ),
+        PERM_FIN_VIEW_LEDGER => (
+            "Lihat Buku Kas Bisnis",
+            "Melihat daftar, grafik, dan ringkasan arus kas BISNIS (kas PRIBADI dan Laba Rugi tetap eksklusif OWNER).",
+        ),
+        PERM_FIN_MANAGE_LEDGER => (
+            "Catat Entri Buku Kas Manual",
+            "Mencatat arus kas manual BISNIS (beban operasional, setoran modal, titipan DP). Kas PRIBADI tetap eksklusif OWNER.",
+        ),
+        PERM_FIN_REVERSE_LEDGER => (
+            "Balik Entri Buku Kas (Reversal)",
+            "Membuat entri pembalik append-only untuk mengoreksi entri kas manual (wajib alasan).",
         ),
         _ => (key, ""),
     }

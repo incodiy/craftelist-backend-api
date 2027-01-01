@@ -153,18 +153,25 @@ pub async fn refresh_daily_metric_rollups_in_tx(
         .bind(tenant_id).bind(cur).bind(&tz).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
         let bus_exp: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount), 0) FROM cash_ledger_entries \
-             WHERE tenant_id = $1 AND allocation = 'BISNIS' AND direction = 'OUT' \
+            "SELECT COALESCE(SUM(CASE WHEN direction = 'OUT' THEN amount ELSE -amount END), 0) FROM cash_ledger_entries \
+             WHERE tenant_id = $1 AND allocation = 'BISNIS' \
                AND entry_kind = 'OPERATIONAL_EXPENSE' AND (occurred_at AT TIME ZONE $3)::date = $2",
         )
         .bind(tenant_id).bind(cur).bind(&tz).fetch_one(&mut **tx).await.map_err(map_db_err)?;
 
-        let pay_exp: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(total_gross), 0) FROM payroll_runs \
-             WHERE tenant_id = $1 AND status = 'PAID' AND approved_at IS NOT NULL \
-               AND (approved_at AT TIME ZONE $3)::date = $2",
+        let pay_exp_cash: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CASE WHEN direction = 'OUT' THEN amount ELSE -amount END), 0) FROM cash_ledger_entries \
+             WHERE tenant_id = $1 AND allocation = 'BISNIS' \
+               AND entry_kind = 'PAYROLL_EXPENSE' AND (occurred_at AT TIME ZONE $3)::date = $2",
         )
         .bind(tenant_id).bind(cur).bind(&tz).fetch_one(&mut **tx).await.map_err(map_db_err)?;
+        let pay_exp_gl: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(total_net), 0) FROM payroll_runs \
+             WHERE tenant_id = $1 AND status = 'PAID' AND posting_mode_snapshot = 'DOUBLE_ENTRY_GL' \
+               AND paid_at IS NOT NULL AND (paid_at AT TIME ZONE $3)::date = $2",
+        )
+        .bind(tenant_id).bind(cur).bind(&tz).fetch_one(&mut **tx).await.map_err(map_db_err)?;
+        let pay_exp = pay_exp_cash + pay_exp_gl;
 
         sqlx::query(
             "INSERT INTO daily_metric_rollups \

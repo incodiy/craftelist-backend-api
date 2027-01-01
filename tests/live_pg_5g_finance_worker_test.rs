@@ -2,7 +2,7 @@ use chrono::{Duration, NaiveDate, Utc};
 use craftelist_api::db::rls_tx::{with_auth_tx, with_tenant_tx};
 use craftelist_api::services::finance_service::{
     compute_pnl_in_tx, create_cash_ledger_entry_in_tx, list_cash_ledger_in_tx, CashLedgerFilter,
-    CreateCashLedgerRequest,
+    CashLedgerScope, CreateCashLedgerRequest,
 };
 use craftelist_api::worker::jobs::{sweep_expired_reservations, transition_billing_grace};
 use rust_decimal::Decimal;
@@ -167,12 +167,11 @@ async fn t_5g_01_pnl_double_count_free_and_cross_month_ac5() {
         for (alloc, kind, amt, key) in [
             ("BISNIS", "OPERATIONAL_EXPENSE", "40000", "k-c1"),
             ("PRIBADI", "OWNER_DRAW", "99000", "k-c2"),
-            ("BISNIS", "SUPPLIER_PAYMENT", "500000", "k-c3"),
-            ("BISNIS", "CAPEX_OUT", "1000000", "k-c4"),
         ] {
             let (entry, created) = create_cash_ledger_entry_in_tx(
                 &mut tx,
                 tid,
+                uid,
                 key,
                 &CreateCashLedgerRequest {
                     outlet_id: Some(oid),
@@ -183,12 +182,50 @@ async fn t_5g_01_pnl_double_count_free_and_cross_month_ac5() {
                     amount: dec(amt),
                     occurred_at: dec_ts,
                     notes: None,
+                    proof_asset_id: None,
                 },
             )
             .await
             .unwrap();
             assert!(created);
             assert_eq!(entry.amount, dec(amt));
+        }
+
+        // System-linked entries (SUPPLIER_PAYMENT, CAPEX_OUT) must be rejected on manual create
+        // and recorded via their source module with ref_table/ref_id.
+        for (kind, amt, key, ref_tbl) in [
+            ("SUPPLIER_PAYMENT", "500000", "k-c3", "supplier_payments"),
+            ("CAPEX_OUT", "1000000", "k-c4", "capex_assets"),
+        ] {
+            assert!(create_cash_ledger_entry_in_tx(
+                &mut tx,
+                tid,
+                uid,
+                &format!("{key}-manual"),
+                &CreateCashLedgerRequest {
+                    outlet_id: Some(oid),
+                    expense_category_id: None,
+                    allocation: "BISNIS".to_owned(),
+                    direction: "OUT".to_owned(),
+                    entry_kind: kind.to_owned(),
+                    amount: dec(amt),
+                    occurred_at: dec_ts,
+                    notes: None,
+                    proof_asset_id: None,
+                },
+            )
+            .await
+            .is_err());
+            sqlx::query(
+                "INSERT INTO cash_ledger_entries \
+                    (id, tenant_id, outlet_id, allocation, direction, entry_kind, amount, occurred_at, ref_table, ref_id, idempotency_key, created_by_user_id) \
+                 VALUES ($1,$2,$3,'BISNIS'::expense_allocation,'OUT'::cash_direction,$4::cash_entry_kind,$5,$6,$7,$8,$9,$10)",
+            )
+            .bind(Uuid::now_v7()).bind(tid).bind(oid).bind(kind).bind(dec(amt)).bind(dec_ts)
+            .bind(ref_tbl).bind(Uuid::now_v7()).bind(key).bind(uid)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         }
 
         let nov_pnl = compute_pnl_in_tx(&mut tx, tid, nov_date, nov_date, None)
@@ -222,9 +259,17 @@ async fn t_5g_01_pnl_double_count_free_and_cross_month_ac5() {
                 allocation: Some("BISNIS".to_owned()),
                 direction: None,
                 entry_kind: None,
+                expense_category_id: None,
                 outlet_id: None,
+                search: None,
+                include_reversed: true,
                 date_from: None,
                 date_to: None,
+                scope: CashLedgerScope {
+                    allow_pribadi: true,
+                    enforce_outlet_scope: false,
+                    allowed_outlet_ids: Vec::new(),
+                },
                 page: 1,
                 per_page: 20,
             },

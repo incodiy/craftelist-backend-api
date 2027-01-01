@@ -3678,27 +3678,73 @@ paths:
   /finance/cash-ledger:
     get:
       tags: [Finance & Analytics]
-      summary: Buku arus kas operasional terpisah BISNIS vs PRIBADI (PRD-F-13)
+      summary: Buku arus kas operasional terpisah BISNIS vs PRIBADI (PRD-F-13, Enh-26)
       operationId: listCashLedger
       parameters:
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PerPageParam'
         - { name: allocation, in: query, schema: { type: string, enum: [BISNIS, PRIBADI] } }
         - { name: direction, in: query, schema: { type: string, enum: [IN, OUT] } }
-        - { name: entry_kind, in: query, schema: { type: string, enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT] } }
+        - { name: entry_kind, in: query, schema: { type: string, enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT, EMPLOYEE_CASH_ADVANCE, PAYROLL_EXPENSE] } }
+        - { name: expense_category_id, in: query, schema: { type: string, format: uuid } }
         - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: include_reversed, in: query, schema: { type: boolean } }
         - { name: date_from, in: query, schema: { type: string, format: date } }
         - { name: date_to, in: query, schema: { type: string, format: date } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CashLedgerListEnvelope' } } } }
     post:
       tags: [Finance & Analytics]
-      summary: Mencatat kas keluar/masuk wajib berlabel BISNIS atau PRIBADI (SP-07)
+      summary: Mencatat kas manual wajib berlabel BISNIS atau PRIBADI (SP-07, Enh-26)
       operationId: createCashLedgerEntry
       parameters: [{ $ref: '#/components/parameters/IdempotencyKeyHeader' }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateCashLedgerRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CashLedgerEnvelope' } } } }
+  /finance/cash-ledger/summary:
+    get:
+      tags: [Finance & Analytics]
+      summary: Ringkasan KPI & grafik buku kas server-side (Enh-26)
+      operationId: getCashLedgerSummary
+      parameters:
+        - { name: allocation, in: query, schema: { type: string, enum: [BISNIS, PRIBADI] } }
+        - { name: direction, in: query, schema: { type: string, enum: [IN, OUT] } }
+        - { name: entry_kind, in: query, schema: { type: string, enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT, EMPLOYEE_CASH_ADVANCE, PAYROLL_EXPENSE] } }
+        - { name: expense_category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CashLedgerSummaryEnvelope' } } } }
+  /finance/cash-ledger/{id}:
+    get:
+      tags: [Finance & Analytics]
+      summary: Detail entri buku kas lengkap (Enh-26)
+      operationId: getCashLedgerDetail
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CashLedgerEnvelope' } } } }
+  /finance/cash-ledger/{id}/reverse:
+    post:
+      tags: [Finance & Analytics]
+      summary: Membuat entri pembalik append-only buku kas (Enh-26)
+      operationId: reverseCashLedgerEntry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReverseCashLedgerRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CashLedgerEnvelope' } } } }
+  /finance/cash-ledger/{id}/proof-url:
+    get:
+      tags: [Finance & Analytics]
+      summary: Signed URL privat bukti struk kas (<= 300s, Enh-26)
+      operationId: getCashLedgerProofUrl
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SignedGetResponseEnvelope' } } } }
   /finance/pnl:
     get:
       tags: [Finance & Analytics]
@@ -6969,8 +7015,99 @@ components:
         clear_production_start_date: { type: boolean }
         serving_at: { type: string, format: date-time, nullable: true }
 
-    CreateCashLedgerRequest: { type: object, required: [allocation, direction, entry_kind, amount, occurred_at], properties: { outlet_id: { type: string, format: uuid }, expense_category_id: { type: string, format: uuid }, allocation: { type: string, enum: [BISNIS, PRIBADI] }, direction: { type: string, enum: [IN, OUT] }, entry_kind: { type: string, enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT] }, amount: { $ref: '#/components/schemas/DecimalString' }, occurred_at: { type: string, format: date-time }, notes: { type: string } } }
-    CashLedgerEntryDto: { allOf: [{ $ref: '#/components/schemas/CreateCashLedgerRequest' }, { type: object, required: [id], properties: { id: { type: string, format: uuid } } }] }
+    CashEntryKindEnum:
+      type: string
+      enum: [OPERATIONAL_EXPENSE, OWNER_DRAW, PO_DEPOSIT_LIABILITY, ORDER_REVENUE, DP_FORFEIT_OTHER_INCOME, SUPPLIER_PAYMENT, REFUND_OUT, CAPITAL_INJECTION, CAPEX_OUT, EMPLOYEE_CASH_ADVANCE, PAYROLL_EXPENSE]
+    CreateCashLedgerRequest:
+      type: object
+      required: [allocation, direction, entry_kind, amount, occurred_at]
+      properties:
+        outlet_id: { type: string, format: uuid, nullable: true }
+        expense_category_id: { type: string, format: uuid, nullable: true }
+        allocation: { type: string, enum: [BISNIS, PRIBADI] }
+        direction: { type: string, enum: [IN, OUT] }
+        entry_kind: { $ref: '#/components/schemas/CashEntryKindEnum' }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        occurred_at: { type: string, format: date-time }
+        notes: { type: string, nullable: true }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+    ReverseCashLedgerRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+    CashLedgerEntryDto:
+      type: object
+      required: [id, allocation, direction, entry_kind, amount, occurred_at, created_at, idempotency_key, is_reversed]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        outlet_name: { type: string, nullable: true }
+        expense_category_id: { type: string, format: uuid, nullable: true }
+        expense_category_code: { type: string, nullable: true }
+        expense_category_name: { type: string, nullable: true }
+        allocation: { type: string, enum: [BISNIS, PRIBADI] }
+        direction: { type: string, enum: [IN, OUT] }
+        entry_kind: { $ref: '#/components/schemas/CashEntryKindEnum' }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        occurred_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        ref_table: { type: string, nullable: true }
+        ref_id: { type: string, format: uuid, nullable: true }
+        notes: { type: string, nullable: true }
+        idempotency_key: { type: string }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        reversal_of_id: { type: string, format: uuid, nullable: true }
+        reversed_by_id: { type: string, format: uuid, nullable: true }
+        reversal_reason: { type: string, nullable: true }
+        is_reversed: { type: boolean }
+        proof_asset_id: { type: string, format: uuid, nullable: true }
+    CashLedgerDailyPointDto:
+      type: object
+      required: [date, cash_in_biz, cash_out_biz]
+      properties:
+        date: { type: string, format: date }
+        cash_in_biz: { $ref: '#/components/schemas/DecimalString' }
+        cash_out_biz: { $ref: '#/components/schemas/DecimalString' }
+    CashLedgerKindBreakdownDto:
+      type: object
+      required: [entry_kind, allocation, net_amount, tx_count]
+      properties:
+        entry_kind: { $ref: '#/components/schemas/CashEntryKindEnum' }
+        allocation: { type: string, enum: [BISNIS, PRIBADI] }
+        net_amount: { $ref: '#/components/schemas/DecimalString' }
+        tx_count: { type: integer }
+    CashLedgerCategoryBreakdownDto:
+      type: object
+      required: [category_name, net_amount, tx_count]
+      properties:
+        expense_category_id: { type: string, format: uuid, nullable: true }
+        category_code: { type: string, nullable: true }
+        category_name: { type: string }
+        net_amount: { $ref: '#/components/schemas/DecimalString' }
+        tx_count: { type: integer }
+    CashLedgerSummaryDto:
+      type: object
+      required: [total_in_biz, total_out_biz, net_cash_biz, opex_pnl_net, payroll_pnl_net, supplier_payment_net, capex_out_net, po_deposit_in_net, personal_visible, total_entries, reversed_count, daily_series, by_kind, by_category]
+      properties:
+        total_in_biz: { $ref: '#/components/schemas/DecimalString' }
+        total_out_biz: { $ref: '#/components/schemas/DecimalString' }
+        net_cash_biz: { $ref: '#/components/schemas/DecimalString' }
+        opex_pnl_net: { $ref: '#/components/schemas/DecimalString' }
+        payroll_pnl_net: { $ref: '#/components/schemas/DecimalString' }
+        supplier_payment_net: { $ref: '#/components/schemas/DecimalString' }
+        capex_out_net: { $ref: '#/components/schemas/DecimalString' }
+        po_deposit_in_net: { $ref: '#/components/schemas/DecimalString' }
+        personal_out_net: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        personal_visible: { type: boolean }
+        total_entries: { type: integer }
+        reversed_count: { type: integer }
+        daily_series: { type: array, items: { $ref: '#/components/schemas/CashLedgerDailyPointDto' } }
+        by_kind: { type: array, items: { $ref: '#/components/schemas/CashLedgerKindBreakdownDto' } }
+        by_category: { type: array, items: { $ref: '#/components/schemas/CashLedgerCategoryBreakdownDto' } }
+    CashLedgerSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CashLedgerSummaryDto' } } }
+    SignedGetResponseEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, signed_url, expires_in_seconds], properties: { asset_id: { type: string, format: uuid }, signed_url: { type: string }, expires_in_seconds: { type: integer } } } } }
     CashLedgerEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/CashLedgerEntryDto' } } }
     CashLedgerListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/CashLedgerEntryDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     ProfitAndLossEnvelope:
@@ -7567,7 +7704,7 @@ components:
               is_allowed: { type: boolean }
     MyPromoPermissionsDto:
       type: object
-      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, assigned_outlet_ids]
+      required: [role, can_view, can_manage_outlet, can_manage_global, can_view_margin, can_view_catalog_costs, can_manage_catalog, can_view_inventory_costs, can_manage_purchases, can_manage_opname, can_post_opname, can_manage_transfer, can_view_production_costs, can_manage_production, can_view_ledger, can_manage_ledger, can_reverse_ledger, assigned_outlet_ids]
       properties:
         role: { type: string }
         can_view: { type: boolean }
@@ -7583,6 +7720,9 @@ components:
         can_manage_transfer: { type: boolean }
         can_view_production_costs: { type: boolean }
         can_manage_production: { type: boolean }
+        can_view_ledger: { type: boolean }
+        can_manage_ledger: { type: boolean }
+        can_reverse_ledger: { type: boolean }
         assigned_outlet_ids: { type: array, items: { type: string, format: uuid } }
     MyPromoPermissionsEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MyPromoPermissionsDto' } } }
 
@@ -7888,7 +8028,7 @@ components:
         changelog: { type: string }
     MediaVersionEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/MediaVersionDto' } } }
     MediaVersionListEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/MediaVersionDto' } } } }
-    PrivateAssetUploadRequest: { type: object, required: [asset_kind, ext, mime_type], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF] }, ext: { type: string }, mime_type: { type: string } } }
+    PrivateAssetUploadRequest: { type: object, required: [asset_kind, ext, mime_type], properties: { asset_kind: { type: string, enum: [PAYMENT_PROOF, IMPORT_FILE, PRIVACY_EXPORT, INVOICE_PDF, ATTENDANCE_SELFIE, LEAVE_ATTACHMENT, PAYSLIP_PDF, CASH_RECEIPT] }, ext: { type: string }, mime_type: { type: string }, size_bytes: { type: integer } } }
     UploadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [asset_id, bucket, upload_url, object_key, expires_in_seconds], properties: { asset_id: { type: string, format: uuid }, bucket: { type: string }, upload_url: { type: string }, public_url: { type: string, nullable: true }, object_key: { type: string }, expires_in_seconds: { type: integer } } } } }
     SignedDownloadUrlEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: object, required: [signed_url, expires_in_seconds], properties: { signed_url: { type: string }, expires_in_seconds: { type: integer, maximum: 300 } } } } }
     NotificationLogDto:
