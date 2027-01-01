@@ -2721,17 +2721,20 @@ paths:
   /recipes:
     get:
       tags: [Catalog, Modifiers & Recipes]
-      summary: Daftar resep BOM (termasuk Sub-Recipe 1 Level)
+      summary: Daftar resep BOM (server-filtered, termasuk Sub-Recipe 1 Level & riwayat versi opsional)
       operationId: listRecipes
       parameters:
         - { $ref: '#/components/parameters/PageParam' }
         - { $ref: '#/components/parameters/PerPageParam' }
-        - { name: q, in: query, schema: { type: string } }
-        - { name: category_id, in: query, schema: { type: string, format: uuid } }
-        - { name: barcode, in: query, schema: { type: string } }
-        - { name: fulfillment_mode, in: query, schema: { type: string, enum: [WALK_IN, PRE_ORDER] } }
-        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
-        - { name: in_stock_only, in: query, schema: { type: boolean } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: output_item_type, in: query, schema: { type: string, enum: [FINISHED_GOOD, SUB_RECIPE] } }
+        - { name: output_inventory_item_id, in: query, schema: { type: string, format: uuid } }
+        - { name: has_sub_recipe, in: query, schema: { type: boolean } }
+        - { name: has_packaging, in: query, schema: { type: boolean } }
+        - { name: has_bake_loss, in: query, schema: { type: boolean } }
+        - { name: has_margin_erosion, in: query, schema: { type: boolean } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: include_inactive, in: query, schema: { type: boolean } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeListEnvelope' } } } }
     post:
@@ -2742,10 +2745,24 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /recipes/summary:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Ringkasan KPI resep BOM tenant (server-authoritative)
+      operationId: getRecipesSummary
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeSummaryEnvelope' } } } }
   /recipes/{recipe_id}:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Detail satu resep BOM beserta bahan & metadata
+      operationId: getRecipe
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
     patch:
       tags: [Catalog, Modifiers & Recipes]
-      summary: Memperbarui resep BOM
+      summary: Memperbarui resep BOM (otomatis membuat versi baru bila sudah memiliki histori batch produksi)
       operationId: updateRecipe
       parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeRequest' } } } }
@@ -2753,10 +2770,48 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
     delete:
       tags: [Catalog, Modifiers & Recipes]
-      summary: Soft-delete resep BOM
+      summary: Soft-delete resep BOM (ditolak 409 bila dipakai batch produksi, Product Studio, atau resep induk aktif)
       operationId: deleteRecipe
       parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses: { '200': { $ref: '#/components/responses/AckOk' } }
+      responses:
+        '200': { $ref: '#/components/responses/AckOk' }
+        '409': { description: Conflict }
+  /recipes/{recipe_id}/revisions:
+    post:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Membuat versi baru immutable dari resep sumber dan mengarsipkan versi aktif sebelumnya
+      operationId: createRecipeRevision
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
+  /recipes/{recipe_id}/activate:
+    post:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Rollback atau aktifkan versi resep tertentu (mengarsipkan versi aktif sebelumnya)
+      operationId: activateRecipeVersion
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ActivateRecipeRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
+  /recipes/{recipe_id}/toggle-active:
+    patch:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Mengaktifkan atau menonaktifkan versi resep
+      operationId: toggleRecipeActive
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ToggleRecipeActiveRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
+        '409': { description: Conflict }
+  /recipes/{recipe_id}/history:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Riwayat rantai versi resep dan log audit security_audit_logs
+      operationId: getRecipeHistory
+      parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeHistoryEnvelope' } } } }
   /recipes/{recipe_id}/clone:
     post:
       tags: [Catalog, Modifiers & Recipes]
@@ -5032,7 +5087,25 @@ components:
         qty_per_base_recipe: { $ref: '#/components/schemas/DecimalString' }
         scales_with_yield: { type: boolean }
         is_packaging: { type: boolean }
-        substitution_group: { type: string }
+        substitution_group: { type: string, nullable: true }
+        substitution_group_id: { type: string, format: uuid, nullable: true }
+    RecipeIngredientDto:
+      type: object
+      required: [inventory_item_id, sku_code, item_name, item_type, unit_code, cost_visible, qty_per_base_recipe, scales_with_yield, is_packaging]
+      properties:
+        inventory_item_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        unit_code: { type: string }
+        reference_unit_cost: { $ref: '#/components/schemas/DecimalString', nullable: true }
+        cost_visible: { type: boolean }
+        qty_per_base_recipe: { $ref: '#/components/schemas/DecimalString' }
+        scales_with_yield: { type: boolean }
+        is_packaging: { type: boolean }
+        substitution_group: { type: string, nullable: true }
+        substitution_group_id: { type: string, format: uuid, nullable: true }
+        substitution_group_name: { type: string, nullable: true }
     RecipeRequest:
       type: object
       required: [output_inventory_item_id, name, expected_yield_qty, ingredients]
@@ -5049,11 +5122,94 @@ components:
         profit_low_pct: { $ref: '#/components/schemas/DecimalString' }
         profit_high_pct: { $ref: '#/components/schemas/DecimalString' }
         estimated_prep_minutes: { type: integer, minimum: 0, maximum: 10080 }
+        bake_loss_pct: { $ref: '#/components/schemas/DecimalString' }
+        change_note: { type: string, nullable: true, maxLength: 500 }
         ingredients: { type: array, items: { $ref: '#/components/schemas/RecipeIngredientInput' } }
-    RecipeDto: { allOf: [{ $ref: '#/components/schemas/RecipeRequest' }, { type: object, required: [id, version, is_active, estimated_prep_minutes], properties: { id: { type: string, format: uuid }, version: { type: integer }, is_active: { type: boolean }, estimated_prep_minutes: { type: integer, minimum: 0 } } }] }
+    RecipeDto:
+      type: object
+      required: [id, output_inventory_item_id, output_item_sku, output_item_name, output_item_type, output_unit_code, name, version, is_active, base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, estimated_prep_minutes, bake_loss_pct, production_batch_count, parent_recipe_count, has_zero_qty, cost_visible, ingredients]
+      properties:
+        id: { type: string, format: uuid }
+        output_inventory_item_id: { type: string, format: uuid }
+        output_item_sku: { type: string }
+        output_item_name: { type: string }
+        output_item_type: { type: string }
+        output_unit_code: { type: string }
+        name: { type: string }
+        version: { type: integer }
+        is_active: { type: boolean }
+        previous_recipe_id: { type: string, format: uuid, nullable: true }
+        change_note: { type: string, nullable: true }
+        created_by_user_id: { type: string, format: uuid, nullable: true }
+        base_recipe_multiplier: { $ref: '#/components/schemas/DecimalString' }
+        expected_yield_qty: { $ref: '#/components/schemas/DecimalString' }
+        labor_low_pct: { $ref: '#/components/schemas/DecimalString' }
+        labor_high_pct: { $ref: '#/components/schemas/DecimalString' }
+        ops_low_pct: { $ref: '#/components/schemas/DecimalString' }
+        ops_high_pct: { $ref: '#/components/schemas/DecimalString' }
+        risk_pct: { $ref: '#/components/schemas/DecimalString' }
+        profit_low_pct: { $ref: '#/components/schemas/DecimalString' }
+        profit_high_pct: { $ref: '#/components/schemas/DecimalString' }
+        estimated_prep_minutes: { type: integer, minimum: 0 }
+        bake_loss_pct: { $ref: '#/components/schemas/DecimalString' }
+        source_plan_id: { type: string, format: uuid, nullable: true }
+        production_batch_count: { type: integer }
+        parent_recipe_count: { type: integer }
+        has_zero_qty: { type: boolean }
+        cost_visible: { type: boolean }
+        ingredients: { type: array, items: { $ref: '#/components/schemas/RecipeIngredientDto' } }
     RecipeEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecipeDto' } } }
     RecipeListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/RecipeDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
-    CloneRecipeRequest: { type: object, required: [new_name, target_output_inventory_item_id], properties: { new_name: { type: string }, target_output_inventory_item_id: { type: string, format: uuid } } }
+    CloneRecipeRequest: { type: object, required: [new_name, target_output_inventory_item_id], properties: { new_name: { type: string }, target_output_inventory_item_id: { type: string, format: uuid }, change_note: { type: string, nullable: true } } }
+    ActivateRecipeRequest: { type: object, properties: { reason: { type: string, nullable: true, maxLength: 500 } } }
+    ToggleRecipeActiveRequest: { type: object, required: [is_active], properties: { is_active: { type: boolean }, reason: { type: string, nullable: true, maxLength: 500 } } }
+    RecipeSummaryDto:
+      type: object
+      required: [total_active, total_inactive, with_sub_recipe, with_packaging, with_bake_loss, zero_qty_count, cost_visible]
+      properties:
+        total_active: { type: integer }
+        total_inactive: { type: integer }
+        with_sub_recipe: { type: integer }
+        with_packaging: { type: integer }
+        with_bake_loss: { type: integer }
+        zero_qty_count: { type: integer }
+        margin_erosion_count: { type: integer, nullable: true }
+        cost_visible: { type: boolean }
+    RecipeSummaryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecipeSummaryDto' } } }
+    RecipeVersionNodeDto:
+      type: object
+      required: [id, name, version, is_active, ingredient_count, bake_loss_pct, expected_yield_qty, production_batch_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        version: { type: integer }
+        is_active: { type: boolean }
+        previous_recipe_id: { type: string, format: uuid, nullable: true }
+        change_note: { type: string, nullable: true }
+        created_by_email: { type: string, nullable: true }
+        ingredient_count: { type: integer }
+        bake_loss_pct: { $ref: '#/components/schemas/DecimalString' }
+        expected_yield_qty: { $ref: '#/components/schemas/DecimalString' }
+        production_batch_count: { type: integer }
+        created_at: { type: string, format: date-time }
+    RecipeHistoryEventDto:
+      type: object
+      required: [id, action, metadata_json, occurred_at]
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string }
+        entity_id: { type: string, format: uuid, nullable: true }
+        actor_email: { type: string, nullable: true }
+        metadata_json: { type: object, additionalProperties: true }
+        occurred_at: { type: string, format: date-time }
+    RecipeHistoryDto:
+      type: object
+      required: [output_inventory_item_id, versions, audit_events]
+      properties:
+        output_inventory_item_id: { type: string, format: uuid }
+        versions: { type: array, items: { $ref: '#/components/schemas/RecipeVersionNodeDto' } }
+        audit_events: { type: array, items: { $ref: '#/components/schemas/RecipeHistoryEventDto' } }
+    RecipeHistoryEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecipeHistoryDto' } } }
     InlineRecipeInput:
       type: object
       required: [name, expected_yield_qty, ingredients]

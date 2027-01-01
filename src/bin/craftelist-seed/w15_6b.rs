@@ -6,55 +6,11 @@ use uuid::Uuid;
 
 use craftelist_api::db::rls_tx::{with_auth_tx, with_tenant_tx};
 use craftelist_api::error::AppResult;
-use craftelist_api::services::capex_service::{create_capex_in_tx, CreateCapexRequest};
 
 use crate::f1_f2::SeedTenantContext;
 
 fn dec(v: &str) -> Decimal {
     v.parse::<Decimal>().unwrap_or(Decimal::ZERO)
-}
-
-struct CapexSeed<'a> {
-    outlet_id: Option<Uuid>,
-    name: &'a str,
-    days_ago: i64,
-    cost: &'a str,
-    target_months: i32,
-    idem_key: &'a str,
-}
-
-async fn ensure_capex_seed(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    s: CapexSeed<'_>,
-) -> AppResult<()> {
-    let exists: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM capex_assets WHERE tenant_id=$1 AND name=$2 AND deleted_at IS NULL LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(s.name)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if exists.is_some() {
-        return Ok(());
-    }
-    let purchase_date = (Utc::now() - Duration::days(s.days_ago)).date_naive();
-    create_capex_in_tx(
-        tx,
-        tenant_id,
-        Some(s.idem_key),
-        &CreateCapexRequest {
-            outlet_id: s.outlet_id,
-            name: s.name.to_owned(),
-            purchase_date,
-            acquisition_cost: dec(s.cost),
-            target_payback_months: Some(s.target_months),
-            notes: Some("Data demo investasi peralatan produksi Wave 1.5".to_owned()),
-            record_cash_out: Some(true),
-        },
-    )
-    .await?;
-    Ok(())
 }
 
 struct PromoSeedSpec<'a> {
@@ -286,41 +242,8 @@ pub async fn run_w15_6b(pool: &PgPool, tctx: &SeedTenantContext) -> AppResult<()
     let owner_uid = tctx.owner_id;
     let tctx_clone = tctx.clone();
 
-    // 1. Oven Ibu: 2 CapEx assets + 3 active promos + 1 discounted completed order today
+    // 1. Oven Ibu: 3 active promos + 1 discounted completed order today (16 real CapEx seeded in f3_brocit_archive.rs)
     with_tenant_tx(pool, oven_tid, owner_uid, move |mut tx| async move {
-        let out_dago: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM outlets WHERE tenant_id=$1 AND code='OUT-BDG-02' AND deleted_at IS NULL LIMIT 1",
-        )
-        .bind(oven_tid)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        ensure_capex_seed(
-            &mut tx,
-            oven_tid,
-            CapexSeed {
-                outlet_id: Some(tctx_clone.out_pusat_id),
-                name: "Oven Deck Gas 2 Loyang Otomatis",
-                days_ago: 45,
-                cost: "18500000",
-                target_months: 12,
-                idem_key: "seed-w15-capex-001",
-            },
-        )
-        .await?;
-        ensure_capex_seed(
-            &mut tx,
-            oven_tid,
-            CapexSeed {
-                outlet_id: out_dago.map(|r| r.0),
-                name: "Planetary Mixer Heavy Duty 20L",
-                days_ago: 20,
-                cost: "9200000",
-                target_months: 10,
-                idem_key: "seed-w15-capex-002",
-            },
-        )
-        .await?;
 
         let hemat10_id = ensure_promo_seed(
             &mut tx, oven_tid,

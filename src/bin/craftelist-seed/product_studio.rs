@@ -323,28 +323,28 @@ pub async fn run_product_studio_seed(pool: &PgPool, tctx: &SeedTenantContext) ->
                 sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s3).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-01").await? {
-                ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "76000", lead_days: 3, moq: Some("2"), days_valid: 90, notes: "Langsung distributor cokelat" }).await?;
-                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
+                ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "250", pack_price: "19000", lead_days: 3, moq: Some("2"), days_valid: 90, notes: "Langsung distributor cokelat (pack 250g)" }).await?;
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "250", s2).await?;
             }
             if let Some(id) = dcc_eco_id {
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "65000", lead_days: 2, moq: Some("1"), days_valid: 90, notes: "Compound ekonomis 1kg" }).await?;
                 sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-03").await? {
-                q_butter_sup3 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s3, item_id: id, pack_size: "227", pack_price: "55000", lead_days: 1, moq: None, days_valid: 45, notes: "Pack 227gr Anchor" }).await?);
-                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "227", s3).await?;
+                q_butter_sup3 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s3, item_id: id, pack_size: "225", pack_price: "55000", lead_days: 1, moq: None, days_valid: 45, notes: "Pack 225gr Anchor" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "225", s3).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-04").await? {
-                q_marg_sup1 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "1000", pack_price: "42000", lead_days: 2, moq: None, days_valid: 90, notes: "Karton bakery 1kg" }).await?);
-                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s1).await?;
+                q_marg_sup1 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "200", pack_price: "8500", lead_days: 2, moq: None, days_valid: 90, notes: "Pack 200gr bakery" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "200", s1).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-10").await? {
-                q_cocoa_vh_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "255000", lead_days: 3, moq: Some("1"), days_valid: 90, notes: "Kaleng 1kg Van Houten" }).await?);
-                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
+                q_cocoa_vh_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "165", pack_price: "38000", lead_days: 3, moq: Some("1"), days_valid: 90, notes: "Pack 165gr Van Houten" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "165", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-11").await? {
-                q_cocoa_ben_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "1000", pack_price: "105000", lead_days: 2, moq: Some("2"), days_valid: 90, notes: "Bensdorp grosir" }).await?);
-                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "1000", s2).await?;
+                q_cocoa_ben_sup2 = Some(ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s2, item_id: id, pack_size: "500", pack_price: "52500", lead_days: 2, moq: Some("2"), days_valid: 90, notes: "Bensdorp repack 500gr" }).await?);
+                sync_item_pack_and_supplier_if_default(&mut tx, tid, id, "500", s2).await?;
             }
             if let Some(id) = ensure_item_id(&mut tx, tid, "BHN-06").await? {
                 ensure_supplier_quote(&mut tx, tid, QuoteSpec { supplier_id: s1, item_id: id, pack_size: "1000", pack_price: "18500", lead_days: 2, moq: Some("10"), days_valid: 60, notes: "Gula pasir 10kg" }).await?;

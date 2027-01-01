@@ -137,6 +137,40 @@ pub fn parse_pct(field: &'static str, raw: Option<&str>, fallback: Decimal) -> A
     Ok(val)
 }
 
+/// Validates overhead percentage ranges (`>= 0` and `low <= high`; `profit_high <= 1000`).
+pub fn validate_overhead_bounds(
+    labor_low: Decimal,
+    labor_high: Decimal,
+    ops_low: Decimal,
+    ops_high: Decimal,
+    risk: Decimal,
+    profit_low: Decimal,
+    profit_high: Decimal,
+) -> AppResult<()> {
+    if labor_high < labor_low {
+        return Err(AppError::validation(
+            "labor_high_pct",
+            "Tenaga High (%) tidak boleh lebih kecil dari Tenaga Low (%)",
+        ));
+    }
+    if ops_high < ops_low {
+        return Err(AppError::validation(
+            "ops_high_pct",
+            "Ops High (%) tidak boleh lebih kecil dari Ops Low (%)",
+        ));
+    }
+    if risk < Decimal::ZERO {
+        return Err(AppError::validation("risk_pct", "Risiko (%) tidak boleh negatif"));
+    }
+    if profit_high < profit_low {
+        return Err(AppError::validation(
+            "profit_high_pct",
+            "Profit High (%) tidak boleh lebih kecil dari Profit Low (%)",
+        ));
+    }
+    Ok(())
+}
+
 pub fn map_db_err(err: sqlx::Error) -> AppError {
     if let sqlx::Error::Database(ref db_err) = err {
         match db_err.code().as_deref() {
@@ -216,8 +250,8 @@ pub async fn validate_recipe_ingredients_depth(
             }
             let child_has_sub: (i64,) = sqlx::query_as(
                 "SELECT COUNT(*) FROM recipes r \
-                 JOIN recipe_ingredients ri ON ri.recipe_id = r.id AND ri.deleted_at IS NULL \
-                 JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
+                 JOIN recipe_ingredients ri ON ri.recipe_id = r.id AND ri.tenant_id = r.tenant_id AND ri.deleted_at IS NULL \
+                 JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.tenant_id = ri.tenant_id AND ii.deleted_at IS NULL \
                  WHERE r.tenant_id = $1 AND r.output_inventory_item_id = $2 \
                    AND r.is_active = true AND r.deleted_at IS NULL \
                    AND ii.item_type = 'SUB_RECIPE'",

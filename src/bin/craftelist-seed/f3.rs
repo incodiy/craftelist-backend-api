@@ -107,6 +107,8 @@ struct RecipeSeed<'a> {
     name: &'a str,
     base_mult: &'a str,
     expected_yield: &'a str,
+    prep_minutes: i32,
+    bake_loss_pct: &'a str,
     ings: &'a [RecipeIngSeed<'a>],
 }
 
@@ -202,8 +204,9 @@ async fn ensure_recipe(
             "INSERT INTO recipes \
              (id, tenant_id, output_inventory_item_id, name, version, is_active, \
               base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-              ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
-             VALUES ($1, $2, $3, $4, 1, TRUE, $5, $6, 20, 30, 10, 20, 5, 30, 50)",
+              ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, \
+              estimated_prep_minutes, bake_loss_pct) \
+             VALUES ($1, $2, $3, $4, 1, TRUE, $5, $6, 20, 30, 10, 20, 5, 30, 50, $7, $8)",
         )
         .bind(id)
         .bind(ctx.oven_tenant_id)
@@ -211,6 +214,8 @@ async fn ensure_recipe(
         .bind(spec.name)
         .bind(dec(spec.base_mult))
         .bind(dec(spec.expected_yield))
+        .bind(spec.prep_minutes)
+        .bind(dec(spec.bake_loss_pct))
         .execute(&mut **tx)
         .await?;
         id
@@ -248,7 +253,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
 
         let defs = [
             ("BHN-01", "DCC (Colatta)", "RAW_MATERIAL", "INV_UTAMA", "gr", "80.0000", "500", None, false),
-            ("BHN-02", "MINYAK GORENG", "RAW_MATERIAL", "INV_UTAMA", "gr", "22.5000", "200", None, false),
+            ("BHN-02", "MINYAK GORENG", "RAW_MATERIAL", "INV_UTAMA", "ml", "22.5000", "200", None, false),
             ("BHN-03", "BUTTER (Anchor)", "RAW_MATERIAL", "INV_DAIRY", "gr", "248.8889", "250", None, true),
             ("BHN-04", "MARGARIN", "RAW_MATERIAL", "INV_UTAMA", "gr", "45.0000", "300", None, false),
             ("BHN-05", "TELUR", "RAW_MATERIAL", "INV_DAIRY", "butir", "1875.0000", "12", None, true),
@@ -286,7 +291,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         recipes.insert("SUB-GANACHE".to_owned(), ensure_recipe(
             &mut tx, &ctx_clone, &items, RecipeSeed {
                 output_sku: "SUB-GANACHE", name: "Resep Ganache Cokelat Premium",
-                base_mult: "1", expected_yield: "500",
+                base_mult: "1", expected_yield: "500", prep_minutes: 25, bake_loss_pct: "0",
                 ings: &[
                     RecipeIngSeed { sku: "BHN-01", qty: "300", scales: true, is_packaging: false, sub_group: None },
                     RecipeIngSeed { sku: "BHN-20", qty: "200", scales: true, is_packaging: false, sub_group: None },
@@ -297,7 +302,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         recipes.insert("BCG-REG".to_owned(), ensure_recipe(
             &mut tx, &ctx_clone, &items, RecipeSeed {
                 output_sku: "BCG-REG", name: "Resep BCG-REG",
-                base_mult: "4", expected_yield: "5",
+                base_mult: "4", expected_yield: "5", prep_minutes: 90, bake_loss_pct: "0",
                 ings: &[
                     RecipeIngSeed { sku: "BHN-01", qty: "150", scales: true, is_packaging: false, sub_group: None },
                     RecipeIngSeed { sku: "BHN-02", qty: "30", scales: true, is_packaging: false, sub_group: None },
@@ -322,7 +327,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         recipes.insert("RSK-06".to_owned(), ensure_recipe(
             &mut tx, &ctx_clone, &items, RecipeSeed {
                 output_sku: "RSK-06", name: "Resep Roti Sobek Keju",
-                base_mult: "1", expected_yield: "6",
+                base_mult: "1", expected_yield: "6", prep_minutes: 150, bake_loss_pct: "8",
                 ings: &[
                     RecipeIngSeed { sku: "BHN-08", qty: "500", scales: true, is_packaging: false, sub_group: None },
                     RecipeIngSeed { sku: "BHN-04", qty: "60", scales: true, is_packaging: false, sub_group: None },
@@ -339,7 +344,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         recipes.insert("CRB-01".to_owned(), ensure_recipe(
             &mut tx, &ctx_clone, &items, RecipeSeed {
                 output_sku: "CRB-01", name: "Resep Croissant Butter",
-                base_mult: "1", expected_yield: "4",
+                base_mult: "1", expected_yield: "4", prep_minutes: 180, bake_loss_pct: "12",
                 ings: &[
                     RecipeIngSeed { sku: "BHN-08", qty: "300", scales: true, is_packaging: false, sub_group: None },
                     RecipeIngSeed { sku: "BHN-03", qty: "120", scales: true, is_packaging: false, sub_group: None },
@@ -351,7 +356,7 @@ pub async fn run_f3(pool: &PgPool, ctx: &SeedTenantContext) -> AppResult<SeedF3C
         recipes.insert("CFP-01".to_owned(), ensure_recipe(
             &mut tx, &ctx_clone, &items, RecipeSeed {
                 output_sku: "CFP-01", name: "Resep Chiffon Pandan",
-                base_mult: "1", expected_yield: "4",
+                base_mult: "1", expected_yield: "4", prep_minutes: 95, bake_loss_pct: "10",
                 ings: &[
                     RecipeIngSeed { sku: "BHN-08", qty: "250", scales: true, is_packaging: false, sub_group: None },
                     RecipeIngSeed { sku: "BHN-05", qty: "8", scales: true, is_packaging: false, sub_group: None },

@@ -212,8 +212,9 @@ pub async fn run_f3_extra_products(pool: &PgPool, tctx: &SeedTenantContext) -> A
                         "INSERT INTO recipes \
                             (id, tenant_id, output_inventory_item_id, name, version, is_active, \
                              base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
-                         VALUES ($1,$2,$3,$4,1,TRUE,1,4,20,30,10,20,5,30,50)",
+                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, \
+                             estimated_prep_minutes, bake_loss_pct) \
+                         VALUES ($1,$2,$3,$4,1,TRUE,1,4,20,30,10,20,5,30,50,60,6)",
                     )
                     .bind(rid).bind(tid).bind(item_id).bind(format!("Resep {}", s.name))
                     .execute(&mut *tx).await?;
@@ -249,8 +250,9 @@ pub async fn run_f3_extra_products(pool: &PgPool, tctx: &SeedTenantContext) -> A
                         "INSERT INTO recipes \
                             (id, tenant_id, output_inventory_item_id, name, version, is_active, \
                              base_recipe_multiplier, expected_yield_qty, labor_low_pct, labor_high_pct, \
-                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct) \
-                         VALUES ($1,$2,$3,'Resep Roti Sobek Keju Isi 12',1,TRUE,1,2,20,30,10,20,5,30,50)",
+                             ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, \
+                             estimated_prep_minutes, bake_loss_pct) \
+                         VALUES ($1,$2,$3,'Resep Roti Sobek Keju Isi 12',1,TRUE,1,2,20,30,10,20,5,30,50,150,8)",
                     )
                     .bind(rid).bind(tid).bind(rsk12_id).execute(&mut *tx).await?;
                     sqlx::query(

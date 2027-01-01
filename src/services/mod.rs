@@ -86,6 +86,8 @@ pub mod queue_service;
 pub mod quota_guard;
 pub mod recipe_hpp_service;
 pub mod recipe_hpp_types;
+pub mod recipe_query_service;
+pub mod recipe_service;
 pub mod report_enterprise_fetch;
 pub mod report_export_service;
 pub mod report_hub_service;

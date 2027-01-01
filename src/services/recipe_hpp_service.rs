@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use craftelist_core::{
-    resolve_weight_grams_per_unit, simulate_hpp, ComponentKind, CoreError, HppSimulationRequest,
-    OverheadPercentages, RecipeLineInput, SubRecipeSpec, SubstitutionRule,
+    apply_substitution_ratio, resolve_weight_grams_per_unit, round_scale4, simulate_hpp,
+    ComponentKind, CoreError, HppSimulationRequest, OverheadPercentages, RecipeLineInput,
+    SubRecipeSpec, SubstitutionRule,
 };
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
@@ -10,8 +11,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::services::recipe_hpp_types::{
-    map_db_err, parse_opt_dec, parse_pct, ExpandedLineDto, HppSimulateInput, HppSimulationDto,
-    IngredientJoinedRow,
+    map_db_err, parse_opt_dec, parse_pct, validate_overhead_bounds, ExpandedLineDto,
+    HppSimulateInput, HppSimulationDto, IngredientJoinedRow,
 };
 
 type RecipeHeaderRow = (
@@ -27,6 +28,7 @@ type RecipeHeaderRow = (
     Decimal,
     Decimal,
     String,
+    Decimal,
 );
 
 fn kind_from_row(item_type: &str, is_packaging: bool) -> ComponentKind {
@@ -57,8 +59,8 @@ async fn load_recipe_ingredients(
                 ri.is_packaging, COALESCE(sg.code, ri.substitution_group), ii.sku_code, ii.name, \
                 ii.item_type::text, ii.reference_unit_cost, ii.substitution_group, u.code, ii.grams_per_base_unit \
          FROM recipe_ingredients ri \
-         JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.deleted_at IS NULL \
-         JOIN units u ON u.id = ii.base_unit_id \
+         JOIN inventory_items ii ON ii.id = ri.inventory_item_id AND ii.tenant_id = ri.tenant_id AND ii.deleted_at IS NULL \
+         JOIN units u ON u.id = ii.base_unit_id AND u.tenant_id = ii.tenant_id \
          LEFT JOIN substitution_groups sg ON sg.id = COALESCE(ri.substitution_group_id, ii.substitution_group_id) AND sg.tenant_id = ri.tenant_id AND sg.deleted_at IS NULL \
          WHERE ri.tenant_id = $1 AND ri.recipe_id = $2 AND ri.deleted_at IS NULL \
          ORDER BY ri.created_at ASC, ii.sku_code ASC",
@@ -94,17 +96,44 @@ async fn maybe_add_substitution(
     .fetch_optional(&mut **tx)
     .await
     .map_err(map_db_err)?;
-    let Some((repl_code, repl_cost)) = repl else {
+    let Some((repl_code, raw_repl_cost)) = repl else {
         return Err(AppError::validation(
             "substitutions",
             "Bahan pengganti tidak ditemukan pada tenant ini",
         ));
     };
+    // Apply M:N substitution_ratio when both source and replacement belong to the same group pivot.
+    let eff_repl_cost = if let Some(grp_code) = group_key {
+        let ratios: Option<(Decimal, Decimal)> = sqlx::query_as(
+            "SELECT src_p.substitution_ratio, rep_p.substitution_ratio \
+             FROM substitution_groups sg \
+             JOIN inventory_item_substitution_groups src_p \
+               ON src_p.tenant_id = sg.tenant_id AND src_p.substitution_group_id = sg.id AND src_p.inventory_item_id = $3 \
+             JOIN inventory_item_substitution_groups rep_p \
+               ON rep_p.tenant_id = sg.tenant_id AND rep_p.substitution_group_id = sg.id AND rep_p.inventory_item_id = $4 \
+             WHERE sg.tenant_id = $1 AND sg.code = $2 AND sg.deleted_at IS NULL LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(grp_code)
+        .bind(row.0)
+        .bind(replacement_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+        if let Some((src_ratio, rep_ratio)) = ratios {
+            apply_substitution_ratio(raw_repl_cost, rep_ratio, src_ratio)
+                .map_err(|e| AppError::validation("substitutions", e.to_string()))?
+        } else {
+            raw_repl_cost
+        }
+    } else {
+        raw_repl_cost
+    };
     if !subs_out.iter().any(|s| s.source_item_code == row.5) {
         subs_out.push(SubstitutionRule {
             source_item_code: row.5.clone(),
             replacement_item_code: repl_code,
-            replacement_unit_cost: Some(repl_cost),
+            replacement_unit_cost: Some(eff_repl_cost),
             replacement_package_price: None,
             replacement_package_size: None,
         });
@@ -174,7 +203,8 @@ async fn build_line_and_subs(
                     crow.11,
                     &crow.10,
                     ckind == ComponentKind::Packaging,
-                ).0,
+                )
+                .0,
                 scale_with_multiplier: true,
                 sub_recipe: None,
             });
@@ -210,7 +240,8 @@ async fn build_line_and_subs(
             row.11,
             &row.10,
             kind == ComponentKind::Packaging,
-        ).0,
+        )
+        .0,
         scale_with_multiplier: row.2,
         sub_recipe: None,
     })
@@ -227,9 +258,9 @@ pub async fn simulate_recipe_hpp_in_tx(
         "SELECT r.output_inventory_item_id, ii.sku_code, r.base_recipe_multiplier, \
                 r.expected_yield_qty, r.labor_low_pct, r.labor_high_pct, \
                 r.ops_low_pct, r.ops_high_pct, r.risk_pct, r.profit_low_pct, \
-                r.profit_high_pct, ii.name \
+                r.profit_high_pct, ii.name, r.bake_loss_pct \
          FROM recipes r \
-         JOIN inventory_items ii ON ii.id = r.output_inventory_item_id \
+         JOIN inventory_items ii ON ii.id = r.output_inventory_item_id AND ii.tenant_id = r.tenant_id \
          WHERE r.id = $1 AND r.tenant_id = $2 AND r.deleted_at IS NULL",
     )
     .bind(recipe_id)
@@ -258,8 +289,7 @@ pub async fn simulate_recipe_hpp_in_tx(
     let mut lines = Vec::with_capacity(ing_rows.len());
     let mut subs = Vec::new();
     for row in &ing_rows {
-        lines
-            .push(build_line_and_subs(tx, tenant_id, row, 0, &sim.substitutions, &mut subs).await?);
+        lines.push(build_line_and_subs(tx, tenant_id, row, 0, &sim.substitutions, &mut subs).await?);
     }
 
     let tenant_bm: (Decimal,) = sqlx::query_as(
@@ -271,40 +301,48 @@ pub async fn simulate_recipe_hpp_in_tx(
     .map_err(map_db_err)?;
 
     let hundred = Decimal::from(100);
+    let l_lo = parse_pct("labor_low_pct", sim.labor_low_pct.as_deref(), h.4)?;
+    let l_hi = parse_pct("labor_high_pct", sim.labor_high_pct.as_deref(), h.5)?;
+    let o_lo = parse_pct("ops_low_pct", sim.ops_low_pct.as_deref(), h.6)?;
+    let o_hi = parse_pct("ops_high_pct", sim.ops_high_pct.as_deref(), h.7)?;
+    let risk = parse_pct("risk_pct", sim.risk_pct.as_deref(), h.8)?;
+    let p_lo = parse_pct("profit_low_pct", sim.profit_low_pct.as_deref(), h.9)?;
+    let p_hi = parse_pct("profit_high_pct", sim.profit_high_pct.as_deref(), h.10)?;
+    validate_overhead_bounds(l_lo, l_hi, o_lo, o_hi, risk, p_lo, p_hi)?;
+
     let core_req = HppSimulationRequest {
         sku_code: h.1,
         default_recipe_multiplier: h.2,
         default_yield_qty: h.3,
-        recipe_multiplier_override: parse_opt_dec(
-            "recipe_multiplier",
-            sim.recipe_multiplier.as_deref(),
-        )?,
+        recipe_multiplier_override: parse_opt_dec("recipe_multiplier", sim.recipe_multiplier.as_deref())?,
         selling_price_low: sell_price,
         selling_price_high: sell_price,
-        selling_price_override: parse_opt_dec(
-            "custom_selling_price",
-            sim.custom_selling_price.as_deref(),
-        )?,
+        selling_price_override: parse_opt_dec("custom_selling_price", sim.custom_selling_price.as_deref())?,
         overheads: OverheadPercentages {
-            labor_low: parse_pct("labor_low_pct", sim.labor_low_pct.as_deref(), h.4)? / hundred,
-            labor_high: parse_pct("labor_high_pct", sim.labor_high_pct.as_deref(), h.5)? / hundred,
-            ops_low: parse_pct("ops_low_pct", sim.ops_low_pct.as_deref(), h.6)? / hundred,
-            ops_high: parse_pct("ops_high_pct", sim.ops_high_pct.as_deref(), h.7)? / hundred,
-            risk: parse_pct("risk_pct", sim.risk_pct.as_deref(), h.8)? / hundred,
-            profit_low: parse_pct("profit_low_pct", sim.profit_low_pct.as_deref(), h.9)? / hundred,
-            profit_high: parse_pct("profit_high_pct", sim.profit_high_pct.as_deref(), h.10)?
-                / hundred,
+            labor_low: l_lo / hundred,
+            labor_high: l_hi / hundred,
+            ops_low: o_lo / hundred,
+            ops_high: o_hi / hundred,
+            risk: risk / hundred,
+            profit_low: p_lo / hundred,
+            profit_high: p_hi / hundred,
             benchmark_margin: tenant_bm.0 / hundred,
         },
         lines,
         substitutions: subs,
     };
     let res = simulate_hpp(&core_req).map_err(|e| match e {
-        CoreError::NestedSubRecipeForbidden { .. } => {
-            AppError::validation("ingredients", e.to_string())
-        }
+        CoreError::NestedSubRecipeForbidden { .. } => AppError::validation("ingredients", e.to_string()),
         other => AppError::validation("simulation", other.to_string()),
     })?;
+
+    // Apply parent recipe bake_loss_pct to net edible weight (matching Product Studio parity).
+    let loss_factor = Decimal::ONE - (h.12 / hundred);
+    let baked_weight_per_unit = if h.12 > Decimal::ZERO && loss_factor > Decimal::ZERO {
+        round_scale4(res.net_weight_grams_per_unit * loss_factor)
+    } else {
+        res.net_weight_grams_per_unit
+    };
 
     Ok(HppSimulationDto {
         sku_code: res.sku_code,
@@ -337,7 +375,7 @@ pub async fn simulate_recipe_hpp_in_tx(
         net_margin_pct_low: res.net_margin_pct_low.to_string(),
         take_home_pay_batch_low: res.take_home_batch_low.to_string(),
         take_home_unit_low_rounded: res.take_home_unit_low_rounded.to_string(),
-        net_weight_grams_per_unit: res.net_weight_grams_per_unit.to_string(),
+        net_weight_grams_per_unit: baked_weight_per_unit.to_string(),
         negative_margin_warning: res.is_margin_erosion,
         expanded_lines: res
             .expanded_lines

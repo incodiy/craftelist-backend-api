@@ -29,7 +29,7 @@ use crate::routes::{
     order_routes, order_void_routes, payment_gateway_routes, po_quota_routes, privacy_routes,
     product_image_routes, product_studio_routes, production_routes,
     production_shortage_routes, public_order_routes, public_storefront_routes,
-    purchase_detail_routes, purchase_routes, recipe_routes, report_export_routes, report_hub_routes, shift_routes,
+    purchase_detail_routes, purchase_routes, recipe_ops_routes, recipe_routes, report_export_routes, report_hub_routes, shift_routes,
     tenant_routes, w15_router, w2_router, w3_router, webhook_routes,
 };
 use crate::storage::s3::S3Signer;
@@ -342,22 +342,15 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
                 .patch(modifier_routes::update_modifier)
                 .delete(modifier_routes::delete_modifier),
         )
-        .route(
-            "/api/v1/recipes",
-            get(recipe_routes::list_recipes).post(recipe_routes::create_recipe),
-        )
-        .route(
-            "/api/v1/recipes/{recipe_id}",
-            patch(recipe_routes::update_recipe).delete(recipe_routes::delete_recipe),
-        )
-        .route(
-            "/api/v1/recipes/{recipe_id}/clone",
-            post(recipe_routes::clone_recipe),
-        )
-        .route(
-            "/api/v1/recipes/{recipe_id}/simulate-hpp",
-            post(recipe_routes::simulate_recipe_hpp),
-        )
+        .route("/api/v1/recipes", get(recipe_routes::list_recipes).post(recipe_routes::create_recipe))
+        .route("/api/v1/recipes/summary", get(recipe_ops_routes::get_recipes_summary))
+        .route("/api/v1/recipes/{recipe_id}", get(recipe_ops_routes::get_recipe).patch(recipe_routes::update_recipe).delete(recipe_routes::delete_recipe))
+        .route("/api/v1/recipes/{recipe_id}/revisions", post(recipe_ops_routes::create_recipe_revision))
+        .route("/api/v1/recipes/{recipe_id}/activate", post(recipe_ops_routes::activate_recipe_version))
+        .route("/api/v1/recipes/{recipe_id}/toggle-active", patch(recipe_ops_routes::toggle_recipe_active))
+        .route("/api/v1/recipes/{recipe_id}/history", get(recipe_ops_routes::get_recipe_history))
+        .route("/api/v1/recipes/{recipe_id}/clone", post(recipe_routes::clone_recipe))
+        .route("/api/v1/recipes/{recipe_id}/simulate-hpp", post(recipe_routes::simulate_recipe_hpp))
         // PRD-F-06, PRD-F-07 & PRD-F-15 (Wave 1): Purchasing, FEFO Lots, Production & Alerts
         .route(
             "/api/v1/purchases",

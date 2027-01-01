@@ -3,6 +3,8 @@ mod entitlements;
 mod f1_f2;
 mod f1_f2_helpers;
 mod f3;
+mod f3_brocit;
+mod f3_brocit_archive;
 mod f3_extra_products;
 mod f4;
 mod f5;
@@ -68,8 +70,10 @@ async fn run() -> craftelist_api::error::AppResult<()> {
         finance_gl::run_finance_gl_seed(&pool, &tctx).await?;
         reporting::run_reporting_seed(&pool, &tctx).await?;
         product_studio::run_product_studio_seed(&pool, &tctx).await?;
+        f3_brocit::run_f3_brocit(&pool, &tctx).await?;
+        f3_brocit_archive::run_f3_brocit_archive(&pool, &tctx).await?;
         println!(
-            "dev seed complete: tenants=[oven-ibu, roti-nusantara] items={} recipes={} po=3 batches=3 shifts=2 orders=8 cash_entries=8 opnames=2 transfers=1 capex=2 promos=3 notif_samples=4",
+            "dev seed complete: tenants=[oven-ibu, roti-nusantara] items_base={} recipes_base={} brocit_master=20 brocit_recipes=6 brocit_arsip_po=12 brocit_capex=16 brocit_orders=3 brocit_cash=2 po_live=3 batches=3 shifts=2 orders_live=8 cash_live=8 opnames=2 transfers=1 promos=3 notif_samples=4",
             f3_ctx.items.len(),
             f3_ctx.recipes.len()
         );

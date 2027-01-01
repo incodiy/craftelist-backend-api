@@ -35,7 +35,9 @@ use crate::routes::purchase_routes::{
     CreatePurchaseRequest, PurchaseOrderDto, PurchaseOrderItemInput,
 };
 use crate::routes::recipe_dto::{
-    CloneRecipeRequest, RecipeDto, RecipeIngredientDto, UpsertRecipeRequest,
+    ActivateRecipeRequest, CloneRecipeRequest, RecipeDto, RecipeHistoryDto,
+    RecipeHistoryEventDto, RecipeIngredientDto, RecipeSummaryDto, RecipeVersionNodeDto,
+    ToggleRecipeActiveRequest, UpsertRecipeRequest,
 };
 use crate::routes::shift_routes::{CashierShiftDto, CloseShiftRequest, OpenShiftRequest};
 use crate::routes::tenant_customer_routes::TenantCustomerRefDto;
@@ -242,6 +244,12 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         RecipeIngredientDto,
         UpsertRecipeRequest,
         CloneRecipeRequest,
+        ActivateRecipeRequest,
+        ToggleRecipeActiveRequest,
+        RecipeSummaryDto,
+        RecipeVersionNodeDto,
+        RecipeHistoryEventDto,
+        RecipeHistoryDto,
         RecipeIngredientInput,
         HppSimulateInput,
         HppSimulationDto,
