@@ -114,7 +114,9 @@ pub async fn seed_couriers_and_today_queue(
         if exists.is_some() {
             sqlx::query(
                 "UPDATE orders SET created_at=NOW(), status=$3::order_status, \
-                 queue_prefix=$4, queue_no=$5, estimated_ready_at=$6 \
+                 queue_prefix=$4, queue_no=$5, estimated_ready_at=$6, \
+                 production_start_date=CASE WHEN order_type='PRE_ORDER' AND production_start_date < CURRENT_DATE THEN (NOW() AT TIME ZONE 'Asia/Jakarta')::date + 2 ELSE production_start_date END, \
+                 serving_at=CASE WHEN order_type='PRE_ORDER' AND serving_at < NOW() THEN NOW() + INTERVAL '3 days' ELSE serving_at END \
                  WHERE id=$1 AND tenant_id=$2 AND order_no LIKE 'SEED-Q-%'",
             )
             .bind(oid)
