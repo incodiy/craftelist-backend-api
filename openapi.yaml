@@ -1360,8 +1360,9 @@ paths:
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /finance/gl/receivables:
     get:
+      deprecated: true
       tags: [Finance GL]
-      summary: List B2B customer receivables
+      summary: List B2B customer receivables (deprecated — use /finance/receivables)
       operationId: listFinanceGlReceivables
       responses:
         '200':
@@ -1370,8 +1371,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/CustomerReceivableListEnvelope' }
     post:
+      deprecated: true
       tags: [Finance GL]
-      summary: Create B2B customer receivable
+      summary: Create B2B customer receivable (deprecated — use /finance/receivables)
       operationId: createFinanceGlReceivable
       requestBody:
         required: true
@@ -1386,8 +1388,9 @@ paths:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
   /finance/gl/receivables/{id}:
     patch:
+      deprecated: true
       tags: [Finance GL]
-      summary: Update receivable due date or notes (409 when PAID/WRITTEN_OFF)
+      summary: Update receivable due date or notes (deprecated — use /finance/receivables/{id})
       operationId: updateFinanceGlReceivable
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
@@ -1396,8 +1399,9 @@ paths:
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
   /finance/gl/receivables/{id}/pay:
     post:
+      deprecated: true
       tags: [Finance GL]
-      summary: Record payment on B2B receivable
+      summary: Record payment on B2B receivable (deprecated — use /finance/receivables/{id}/payments)
       operationId: payFinanceGlReceivable
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
@@ -1406,42 +1410,119 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/PayReceivableRequest' }
       responses: { '200': { $ref: '#/components/responses/AckOk' } }
+  /finance/reconciliation/summary:
+    get:
+      tags: [Finance Reconciliation]
+      summary: Get gateway reconciliation KPI summary, daily series, provider breakdown, and clearing aging
+      operationId: getFinanceReconSummary
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Summary
+          content: { application/json: { schema: { $ref: '#/components/schemas/GatewayReconSummaryEnvelope' } } }
+  /finance/reconciliation/unsettled-payments:
+    get:
+      tags: [Finance Reconciliation]
+      summary: List verified online order payments not yet tied to an active settlement batch
+      operationId: listUnsettledGatewayPayments
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: per_page, in: query, schema: { type: integer } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: channel_type, in: query, schema: { type: string } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: outlet_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Unsettled payments
+          content: { application/json: { schema: { $ref: '#/components/schemas/UnsettledGatewayPaymentListEnvelope' } } }
   /finance/reconciliation/settlements:
     get:
       tags: [Finance Reconciliation]
-      summary: List gateway clearing settlements
+      summary: List gateway clearing settlements (paginated & filtered)
       operationId: listFinanceGatewaySettlements
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: per_page, in: query, schema: { type: integer } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: provider, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: has_variance, in: query, schema: { type: boolean } }
+        - { name: include_reversed, in: query, schema: { type: boolean } }
       responses:
         '200':
           description: Gateway settlements
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GatewaySettlementListEnvelope' }
+              schema: { $ref: '#/components/schemas/GatewayReconSettlementListEnvelope' }
     post:
       tags: [Finance Reconciliation]
-      summary: Record gateway settlement with payments, refunds, fees, and variance
+      summary: Record gateway settlement with payments, refunds, fees, variance, and optional private proof
       operationId: createFinanceGatewaySettlement
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CreateGatewaySettlementRequest' }
+            schema: { $ref: '#/components/schemas/CreateSettlementV2Request' }
       responses:
         '201':
           description: Settlement recorded
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HrIdEnvelope' }
+  /finance/reconciliation/settlements/import-csv-preview:
+    post:
+      tags: [Finance Reconciliation]
+      summary: Parse bank statement CSV and auto-match unsettled online payments
+      operationId: previewFinanceSettlementCsv
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportSettlementCsvRequest' }
+      responses:
+        '200':
+          description: Preview result
+          content: { application/json: { schema: { $ref: '#/components/schemas/CsvSettlementPreviewEnvelope' } } }
   /finance/reconciliation/settlements/{id}:
     get:
       tags: [Finance Reconciliation]
-      summary: Get gateway settlement detail with clearing line items
+      summary: Get gateway settlement detail with clearing line items and journal/order refs
       operationId: getFinanceGatewaySettlementDetail
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200':
           description: Settlement detail
-          content: { application/json: { schema: { $ref: '#/components/schemas/GatewaySettlementDetailEnvelope' } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/GatewayReconSettlementDetailEnvelope' } } }
+  /finance/reconciliation/settlements/{id}/reverse:
+    post:
+      tags: [Finance Reconciliation]
+      summary: Append-only reversal of a settlement batch (frees linked payments for re-matching)
+      operationId: reverseFinanceGatewaySettlement
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReverseSettlementRequest' }
+      responses:
+        '201':
+          description: Settlement reversed
+          content: { application/json: { schema: { $ref: '#/components/schemas/HrIdEnvelope' } } }
+  /finance/reconciliation/settlements/{id}/proof-url:
+    get:
+      tags: [Finance Reconciliation]
+      summary: Get short-lived signed URL for settlement bank statement proof
+      operationId: getFinanceSettlementProofUrl
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Signed URL
+          content: { application/json: { schema: { $ref: '#/components/schemas/SignedGetEnvelope' } } }
   /platform/feature-modules:
     get:
       tags: [Platform Entitlements]
@@ -10085,6 +10166,236 @@ components:
         success: { type: boolean, const: true }
         message: { type: string }
         data: { $ref: '#/components/schemas/GatewaySettlementDetailDto' }
+    GatewayReconSettlementDto:
+      type: object
+      required: [id, provider, payout_date, bank_reference, gross_amount, total_mdr_fee, total_ppn_fee, total_fee_amount, variance_amount, net_received, journal_status, is_reversal, items_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: [string, 'null'], format: uuid }
+        provider: { type: string }
+        payout_date: { type: string, format: date }
+        bank_reference: { type: string }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        total_mdr_fee: { $ref: '#/components/schemas/DecimalString' }
+        total_ppn_fee: { $ref: '#/components/schemas/DecimalString' }
+        total_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        variance_amount: { $ref: '#/components/schemas/DecimalString' }
+        net_received: { $ref: '#/components/schemas/DecimalString' }
+        journal_entry_id: { type: [string, 'null'], format: uuid }
+        journal_entry_no: { type: [string, 'null'] }
+        journal_status: { type: string }
+        proof_asset_id: { type: [string, 'null'], format: uuid }
+        is_reversal: { type: boolean }
+        reversal_of_id: { type: [string, 'null'], format: uuid }
+        reversed_by_id: { type: [string, 'null'], format: uuid }
+        reversal_reason: { type: [string, 'null'] }
+        created_by_user_id: { type: [string, 'null'], format: uuid }
+        created_by_name: { type: [string, 'null'] }
+        items_count: { type: integer }
+        created_at: { type: string, format: date-time }
+    GatewayReconItemDetailDto:
+      type: object
+      required: [id, item_kind, gross_amount, fee_amount, ppn_fee_amount]
+      properties:
+        id: { type: string, format: uuid }
+        order_payment_id: { type: [string, 'null'], format: uuid }
+        order_no: { type: [string, 'null'] }
+        provider_ref: { type: [string, 'null'] }
+        gateway_channel_code: { type: [string, 'null'] }
+        item_kind: { type: string }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        ppn_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        memo: { type: [string, 'null'] }
+    GatewayReconSettlementDetailDto:
+      allOf:
+        - { $ref: '#/components/schemas/GatewayReconSettlementDto' }
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/GatewayReconItemDetailDto' } }
+    UnsettledGatewayPaymentDto:
+      type: object
+      required: [id, order_id, order_no, outlet_id, outlet_name, payment_method_name, channel_type, payment_kind, verification_status, amount, signed_clearing_amount, gateway_fee_amount, paid_at, days_in_clearing, clearing_bucket]
+      properties:
+        id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        order_no: { type: string }
+        outlet_id: { type: string, format: uuid }
+        outlet_name: { type: string }
+        payment_method_name: { type: string }
+        channel_type: { type: string }
+        payment_kind: { type: string }
+        verification_status: { type: string }
+        provider_ref: { type: [string, 'null'] }
+        gateway_channel_code: { type: [string, 'null'] }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+        signed_clearing_amount: { $ref: '#/components/schemas/DecimalString' }
+        gateway_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        paid_at: { type: string, format: date-time }
+        days_in_clearing: { type: integer }
+        clearing_bucket: { type: string }
+    ReconDailyPointDto:
+      type: object
+      required: [date, net_received, total_fee, variance_amount, batch_count]
+      properties:
+        date: { type: string, format: date }
+        net_received: { $ref: '#/components/schemas/DecimalString' }
+        total_fee: { $ref: '#/components/schemas/DecimalString' }
+        variance_amount: { $ref: '#/components/schemas/DecimalString' }
+        batch_count: { type: integer }
+    ReconProviderBreakdownDto:
+      type: object
+      required: [provider, batch_count, gross_amount, total_fee, net_received, variance_amount]
+      properties:
+        provider: { type: string }
+        batch_count: { type: integer }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        total_fee: { $ref: '#/components/schemas/DecimalString' }
+        net_received: { $ref: '#/components/schemas/DecimalString' }
+        variance_amount: { $ref: '#/components/schemas/DecimalString' }
+    ReconClearingAgingDto:
+      type: object
+      required: [bucket, count, amount]
+      properties:
+        bucket: { type: string }
+        count: { type: integer }
+        amount: { $ref: '#/components/schemas/DecimalString' }
+    GatewayReconSummaryDto:
+      type: object
+      required: [total_batches, variance_batches, reversed_batches, total_gross, total_fees, total_net_received, total_variance, unsettled_count, unsettled_amount, gl_cutover_status, daily_series, by_provider, clearing_aging]
+      properties:
+        total_batches: { type: integer }
+        variance_batches: { type: integer }
+        reversed_batches: { type: integer }
+        total_gross: { $ref: '#/components/schemas/DecimalString' }
+        total_fees: { $ref: '#/components/schemas/DecimalString' }
+        total_net_received: { $ref: '#/components/schemas/DecimalString' }
+        total_variance: { $ref: '#/components/schemas/DecimalString' }
+        unsettled_count: { type: integer }
+        unsettled_amount: { $ref: '#/components/schemas/DecimalString' }
+        gl_cutover_status: { type: string }
+        daily_series: { type: array, items: { $ref: '#/components/schemas/ReconDailyPointDto' } }
+        by_provider: { type: array, items: { $ref: '#/components/schemas/ReconProviderBreakdownDto' } }
+        clearing_aging: { type: array, items: { $ref: '#/components/schemas/ReconClearingAgingDto' } }
+    CreateSettlementItemV2:
+      type: object
+      required: [item_kind, gross_amount, fee_amount, ppn_fee_amount]
+      properties:
+        order_payment_id: { type: [string, 'null'], format: uuid }
+        item_kind: { type: string }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        ppn_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        memo: { type: [string, 'null'] }
+    CreateSettlementV2Request:
+      type: object
+      required: [provider, payout_date, bank_reference, net_received, idempotency_key, items]
+      properties:
+        provider: { type: string }
+        payout_date: { type: string, format: date }
+        bank_reference: { type: string }
+        net_received: { $ref: '#/components/schemas/DecimalString' }
+        idempotency_key: { type: string }
+        outlet_id: { type: [string, 'null'], format: uuid }
+        proof_asset_id: { type: [string, 'null'], format: uuid }
+        items: { type: array, items: { $ref: '#/components/schemas/CreateSettlementItemV2' } }
+    ReverseSettlementRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+        idempotency_key: { type: [string, 'null'] }
+    ImportSettlementCsvRequest:
+      type: object
+      required: [csv_content]
+      properties:
+        csv_content: { type: string }
+    CsvPreviewRowDto:
+      type: object
+      required: [line_no, item_kind, reference_code, gross_amount, fee_amount, ppn_fee_amount, status]
+      properties:
+        line_no: { type: integer }
+        item_kind: { type: string }
+        reference_code: { type: string }
+        matched_order_payment_id: { type: [string, 'null'], format: uuid }
+        matched_order_no: { type: [string, 'null'] }
+        gross_amount: { $ref: '#/components/schemas/DecimalString' }
+        fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        ppn_fee_amount: { $ref: '#/components/schemas/DecimalString' }
+        memo: { type: [string, 'null'] }
+        status: { type: string }
+        error: { type: [string, 'null'] }
+    CsvSettlementPreviewDto:
+      type: object
+      required: [total_rows, matched_rows, unmatched_rows, error_rows, rows]
+      properties:
+        total_rows: { type: integer }
+        matched_rows: { type: integer }
+        unmatched_rows: { type: integer }
+        error_rows: { type: integer }
+        rows: { type: array, items: { $ref: '#/components/schemas/CsvPreviewRowDto' } }
+    GatewayReconSettlementListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/GatewayReconSettlementDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    GatewayReconSettlementDetailEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/GatewayReconSettlementDetailDto' }
+    GatewayReconSummaryEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/GatewayReconSummaryDto' }
+    UnsettledGatewayPaymentListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { type: array, items: { $ref: '#/components/schemas/UnsettledGatewayPaymentDto' } }
+        meta: { $ref: '#/components/schemas/PaginatedMeta' }
+    CsvSettlementPreviewEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data: { $ref: '#/components/schemas/CsvSettlementPreviewDto' }
+    HrIdEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+    SignedGetEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, const: true }
+        message: { type: string }
+        data:
+          type: object
+          required: [asset_id, signed_url, expires_in_seconds]
+          properties:
+            asset_id: { type: string, format: uuid }
+            signed_url: { type: string }
+            expires_in_seconds: { type: integer }
     UpdateDepartmentRequest:
       type: object
       properties:

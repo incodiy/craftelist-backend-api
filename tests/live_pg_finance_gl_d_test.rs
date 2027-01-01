@@ -114,7 +114,9 @@ async fn live_pg_finance_gl_cutover_pribadi_block_trigger_and_settlement() {
     // 2. Upgrade Tenant A & B to finance=FULL
     for tid in [tid_a, tid_b] {
         let (st, _) = call_req(&app, "PUT", &format!("/api/v1/platform/tenants/{tid}/entitlements/finance"), Some(&sup_tok), None, Some(json!({
-            "tier": "FULL", "reason": "Aktifkan Finance FULL Wave D"
+            "tier": "FULL",
+            "config_json": { "allow_gl": true, "allow_b2b_ar": true, "allow_gateway_reconciliation": true, "allow_capex_depreciation": true, "allow_year_end_closing": true },
+            "reason": "Aktifkan Finance FULL Wave D"
         }))).await;
         assert_eq!(st, StatusCode::OK);
     }

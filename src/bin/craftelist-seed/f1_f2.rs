@@ -246,6 +246,7 @@ pub async fn run_f1_f2(
     .await?;
     let kasir_id = upsert_user(pool, "kasir@ovenibu.demo.local", "Kasir Utama", &pw_hash).await?;
     let dapur_id = upsert_user(pool, "dapur@ovenibu.demo.local", "Kepala Dapur", &pw_hash).await?;
+    let finance_id = upsert_user(pool, "finance@ovenibu.demo.local", "Admin Keuangan", &pw_hash).await?;
     let roti_owner_id = upsert_user(
         pool,
         "owner@rotinusantara.demo.local",
@@ -286,6 +287,7 @@ pub async fn run_f1_f2(
     let mgr_mid = ensure_membership(pool, oven_tenant_id, manager_id, "ADMIN_OUTLET").await?;
     let kasir_mid = ensure_membership(pool, oven_tenant_id, kasir_id, "CASHIER").await?;
     let dapur_mid = ensure_membership(pool, oven_tenant_id, dapur_id, "KITCHEN_WAREHOUSE").await?;
+    let _finance_mid = ensure_membership(pool, oven_tenant_id, finance_id, "FINANCE_ADMIN").await?;
 
     with_tenant_tx(
         pool,
@@ -417,6 +419,11 @@ pub async fn run_f1_f2(
         sqlx::query(
             "INSERT INTO payment_methods (id, tenant_id, code, name, channel_type, is_offline_allowed, requires_manual_verification, account_number, account_holder, is_active) \
              VALUES ($1, $2, 'TRF-BCA', 'Transfer BCA Oven Ibu', 'MANUAL_TRANSFER'::payment_channel_type, FALSE, TRUE, '7750123456', 'Oven Ibu Bakery', TRUE) \
+             ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL DO NOTHING",
+        ).bind(Uuid::now_v7()).bind(oven_tenant_id).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO payment_methods (id, tenant_id, code, name, channel_type, is_offline_allowed, requires_manual_verification, is_active) \
+             VALUES ($1, $2, 'QRIS-DYN', 'QRIS Dinamis Midtrans', 'DYNAMIC_QRIS'::payment_channel_type, FALSE, FALSE, TRUE) \
              ON CONFLICT (tenant_id, code) WHERE deleted_at IS NULL DO NOTHING",
         ).bind(Uuid::now_v7()).bind(oven_tenant_id).execute(&mut *tx).await?;
 

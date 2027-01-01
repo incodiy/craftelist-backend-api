@@ -77,6 +77,13 @@ use crate::services::entitlement_types::{
     TenantEntitlementsOverviewDto, UpdatePlanEntitlementsRequest, UpsertPlanEntitlementItem,
     UpsertTenantOverrideRequest,
 };
+use crate::services::gateway_recon_types::{
+    CreateSettlementItemV2, CreateSettlementV2Request, CsvPreviewRowDto, CsvSettlementPreviewDto,
+    GatewayReconItemDetailDto, GatewayReconSettlementDetailDto, GatewayReconSettlementDto,
+    GatewayReconSummaryDto, ImportSettlementCsvRequest, ReconClearingAgingDto,
+    ReconDailyPointDto, ReconProviderBreakdownDto, ReverseSettlementRequest,
+    UnsettledGatewayPaymentDto,
+};
 use crate::services::gl_types::{
     AccountMappingRuleDto, ActivateCutoverRequest, AssetDepreciationRunDto, ChartOfAccountDto,
     CreateAccountRequest, CreateGatewaySettlementRequest, CreateJournalRequest,
@@ -468,6 +475,20 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         SimulatePlanRequest, PromotePlanRequest, PromotePlanResponseDto,
         BepCapexAssetOptionDto, BepRecurringItemDto, BepScenarioConfigDto, BepDefaultsDto, BepPreviewRequest,
         PurchaseSummaryDto, InventoryLotSummaryDto, StockOpnameSummaryDto, UpdateOpnameRequest, PostOpnameRequest,
+        GatewayReconSettlementDto,
+        GatewayReconItemDetailDto,
+        GatewayReconSettlementDetailDto,
+        UnsettledGatewayPaymentDto,
+        ReconDailyPointDto,
+        ReconProviderBreakdownDto,
+        ReconClearingAgingDto,
+        GatewayReconSummaryDto,
+        CreateSettlementItemV2,
+        CreateSettlementV2Request,
+        ReverseSettlementRequest,
+        ImportSettlementCsvRequest,
+        CsvPreviewRowDto,
+        CsvSettlementPreviewDto,
         StockTransferSummaryDto, UpdateTransferRequest, SupplierPayablesSummaryDto
     ))
 )]

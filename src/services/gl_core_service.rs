@@ -225,13 +225,23 @@ pub async fn get_cutover_summary_in_tx(tx: &mut Transaction<'_, Postgres>, tenan
     let active_cash_advances: Decimal = sqlx::query_scalar(
         "SELECT COALESCE(SUM(remaining_balance), 0) FROM employee_cash_advances WHERE tenant_id = $1 AND status = 'DISBURSED'",
     ).bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
-    // Only online gateway channels (`T+1/T+2`) belong in account `1110`.
+    // Only online gateway channels (`T+1/T+2`) belong in account `1110`; negate REFUND, exclude DP_FORFEIT & reversed settlements.
     let unsettled_gateway_amount: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(op.amount), 0) FROM order_payments op \
+        "SELECT COALESCE(SUM(CASE \
+            WHEN op.payment_kind = 'REFUND'::order_payment_kind THEN -op.amount \
+            WHEN op.payment_kind = 'DP_FORFEIT'::order_payment_kind THEN 0 \
+            ELSE op.amount END), 0) \
+         FROM order_payments op \
          JOIN payment_methods pm ON pm.id = op.payment_method_id AND pm.tenant_id = op.tenant_id \
          WHERE op.tenant_id = $1 AND op.verification_status IN ('AUTO_VERIFIED', 'VERIFIED') \
            AND pm.channel_type IN ('DYNAMIC_QRIS'::payment_channel_type, 'VIRTUAL_ACCOUNT'::payment_channel_type, 'EWALLET'::payment_channel_type) \
-           AND NOT EXISTS(SELECT 1 FROM gateway_settlement_items gsi WHERE gsi.order_payment_id = op.id)",
+           AND NOT EXISTS( \
+               SELECT 1 FROM gateway_settlement_items gsi \
+               JOIN gateway_settlements gs ON gs.id = gsi.settlement_id AND gs.tenant_id = gsi.tenant_id \
+               WHERE gsi.tenant_id = op.tenant_id AND gsi.order_payment_id = op.id \
+                 AND gs.reversal_of_id IS NULL \
+                 AND NOT EXISTS (SELECT 1 FROM gateway_settlements rev WHERE rev.tenant_id = gs.tenant_id AND rev.reversal_of_id = gs.id) \
+           )",
     ).bind(tenant_id).fetch_one(&mut **tx).await.map_err(map_gl_db_err)?;
 
     Ok(CutoverSummaryDto {

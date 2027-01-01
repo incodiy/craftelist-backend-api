@@ -115,6 +115,9 @@ pub struct RecordPaymentParams<'a> {
     pub req: &'a AddOrderPaymentRequest,
     pub amount: Decimal,
     pub force_auto_verified: bool,
+    pub provider_ref: Option<&'a str>,
+    pub gateway_channel_code: Option<&'a str>,
+    pub gateway_fee_amount: Decimal,
 }
 
 /// Inserts a payment inside an active transaction, enforcing idempotent replay,
@@ -186,13 +189,17 @@ pub async fn record_order_payment_in_tx(
     let pay_id = Uuid::now_v7();
     let paid_at = Utc::now();
 
+    let clean_prov_ref = p.provider_ref.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(120).collect::<String>());
+    let clean_gw_ch = p.gateway_channel_code.map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()).map(|s| s.chars().take(40).collect::<String>());
+    let gw_fee = round_scale4(p.gateway_fee_amount.max(Decimal::ZERO));
+
     sqlx::query(
         "INSERT INTO order_payments \
             (id, tenant_id, order_id, payment_method_id, cashier_shift_id, \
              confirmed_by_user_id, payment_kind, verification_status, amount, \
-             proof_asset_id, idempotency_key, paid_at) \
+             proof_asset_id, provider_ref, gateway_channel_code, gateway_fee_amount, idempotency_key, paid_at) \
          VALUES ($1,$2,$3,$4,$5,$6,$7::order_payment_kind,$8::payment_verification_status,\
-                 $9,$10,$11,$12)",
+                 $9,$10,$11,$12,$13,$14,$15)",
     )
     .bind(pay_id)
     .bind(tenant_id)
@@ -204,6 +211,9 @@ pub async fn record_order_payment_in_tx(
     .bind(verification_status)
     .bind(amount)
     .bind(req.proof_asset_id)
+    .bind(&clean_prov_ref)
+    .bind(&clean_gw_ch)
+    .bind(gw_fee)
     .bind(idem_key)
     .bind(paid_at)
     .execute(&mut **tx)

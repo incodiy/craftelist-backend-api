@@ -61,10 +61,21 @@ pub struct CheckInvoiceNoQuery {
     pub invoice_no: Option<String>,
 }
 
-async fn guard_fin_lite(state: &AppState, ctx: &TenantContext, is_mutation: bool) -> AppResult<()> {
-    assert_module_access(
+async fn guard_fin_lite(state: &AppState, ctx: &TenantContext, is_mutation: bool) -> AppResult<serde_json::Value> {
+    let ent = assert_module_access(
         state, ctx.tenant_id, ctx.user.user_id, "finance", ModuleTier::Lite, is_mutation,
     ).await?;
+    Ok(ent.config)
+}
+
+async fn guard_fin_b2b_ar(state: &AppState, ctx: &TenantContext, is_mutation: bool) -> AppResult<()> {
+    let cfg = guard_fin_lite(state, ctx, is_mutation).await?;
+    if !cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(AppError::forbidden_code(
+            "B2B_AR_LOCKED",
+            "Fitur Piutang B2B (allow_b2b_ar) belum diaktifkan pada paket tenant ini.",
+        ));
+    }
     Ok(())
 }
 
@@ -73,12 +84,13 @@ pub async fn get_payables_ar_overview(
     ctx: TenantContext,
     Query(q): Query<OutletOnlyQuery>,
 ) -> AppResult<Json<ApiEnvelope<PayablesArOverviewDto>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    let cfg = guard_fin_lite(&state, &ctx, false).await?;
+    let ar_flag = cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false);
     let dto = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         let can_ap = ctx.user.is_superadmin || ctx.role == ROLE_OWNER
             || has_tenant_permission_in_tx(&mut tx, ctx.tenant_id, &ctx.role, PERM_FIN_VIEW_PAYABLES).await?;
-        let can_ar = ctx.user.is_superadmin || ctx.role == ROLE_OWNER
-            || has_tenant_permission_in_tx(&mut tx, ctx.tenant_id, &ctx.role, PERM_FIN_VIEW_RECEIVABLES).await?;
+        let can_ar = ar_flag && (ctx.user.is_superadmin || ctx.role == ROLE_OWNER
+            || has_tenant_permission_in_tx(&mut tx, ctx.tenant_id, &ctx.role, PERM_FIN_VIEW_RECEIVABLES).await?);
         if !can_ap && !can_ar {
             return Err(AppError::Forbidden(
                 "Anda tidak memiliki izin melihat halaman Utang & Piutang".to_owned(),
@@ -101,7 +113,7 @@ pub async fn get_receivables_summary(
     ctx: TenantContext,
     Query(q): Query<OutletOnlyQuery>,
 ) -> AppResult<Json<ApiEnvelope<ReceivablesSummaryDto>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    guard_fin_b2b_ar(&state, &ctx, false).await?;
     let dto = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_VIEW_RECEIVABLES,
@@ -121,7 +133,7 @@ pub async fn check_invoice_no(
     ctx: TenantContext,
     Query(q): Query<CheckInvoiceNoQuery>,
 ) -> AppResult<Json<ApiEnvelope<InvoiceNoCheckDto>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    guard_fin_b2b_ar(&state, &ctx, false).await?;
     let raw = q.invoice_no.unwrap_or_default();
     let dto = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
@@ -140,7 +152,7 @@ pub async fn list_receivables(
     ctx: TenantContext,
     Query(q): Query<ReceivablesListQuery>,
 ) -> AppResult<Json<ApiEnvelope<Vec<ReceivableItemDto>>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    guard_fin_b2b_ar(&state, &ctx, false).await?;
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let (items, total) = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
@@ -181,7 +193,7 @@ pub async fn get_receivable_detail(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ApiEnvelope<ReceivableDetailDto>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    guard_fin_b2b_ar(&state, &ctx, false).await?;
     let mut detail = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_VIEW_RECEIVABLES,
@@ -202,7 +214,7 @@ pub async fn create_receivable(
     ctx: TenantContext,
     Json(req): Json<CreateArInvoiceRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<serde_json::Value>>)> {
-    guard_fin_lite(&state, &ctx, true).await?;
+    guard_fin_b2b_ar(&state, &ctx, true).await?;
     let id = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_MANAGE_RECEIVABLES,
@@ -224,7 +236,7 @@ pub async fn record_receivable_payment(
     Path(id): Path<Uuid>,
     Json(req): Json<RecordReceivablePaymentRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<ReceivablePaymentDto>>)> {
-    guard_fin_lite(&state, &ctx, true).await?;
+    guard_fin_b2b_ar(&state, &ctx, true).await?;
     let idem = require_idempotency_key(&headers)?;
     let (dto, created) = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
@@ -255,7 +267,7 @@ pub async fn reverse_receivable_payment(
     Path((id, payment_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<ReversePaymentRequest>,
 ) -> AppResult<(StatusCode, Json<ApiEnvelope<ReceivablePaymentDto>>)> {
-    guard_fin_lite(&state, &ctx, true).await?;
+    guard_fin_b2b_ar(&state, &ctx, true).await?;
     let dto = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_REVERSE_LEDGER,
@@ -283,7 +295,7 @@ pub async fn write_off_receivable(
     Path(id): Path<Uuid>,
     Json(req): Json<WriteOffReceivableRequest>,
 ) -> AppResult<Json<ApiEnvelope<()>>> {
-    guard_fin_lite(&state, &ctx, true).await?;
+    guard_fin_b2b_ar(&state, &ctx, true).await?;
     with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_REVERSE_LEDGER,
@@ -311,7 +323,7 @@ pub async fn update_receivable(
     Path(id): Path<Uuid>,
     Json(req): Json<crate::services::gl_update_service::UpdateReceivableRequest>,
 ) -> AppResult<Json<ApiEnvelope<()>>> {
-    guard_fin_lite(&state, &ctx, true).await?;
+    guard_fin_b2b_ar(&state, &ctx, true).await?;
     with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_MANAGE_RECEIVABLES,
@@ -338,7 +350,7 @@ pub async fn get_receivable_payment_proof_url(
     ctx: TenantContext,
     Path((id, payment_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<ApiEnvelope<SignedGetResponse>>> {
-    guard_fin_lite(&state, &ctx, false).await?;
+    guard_fin_b2b_ar(&state, &ctx, false).await?;
     let (bucket, object_key, asset_id) = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         ensure_finance_perm_in_tx(
             &mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin, PERM_FIN_VIEW_RECEIVABLES,

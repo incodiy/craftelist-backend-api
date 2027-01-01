@@ -21,7 +21,7 @@ use crate::error::AppResult;
 use crate::middleware::cors::build_cors_layer;
 use crate::routes::{
     admin_routes, auth, billing_routes, catalog_links_routes, catalog_ops_routes, catalog_routes,
-    catalog_variant_routes, entitlement_routes, export_routes, finance_gl_routes, finance_routes, health, hr_full_routes, hr_kiosk_routes, hr_mutation_routes, hr_routes, import_routes,
+    catalog_variant_routes, entitlement_routes, export_routes, finance_gl_routes, finance_routes, gateway_recon_routes, health, hr_full_routes, hr_kiosk_routes, hr_mutation_routes, hr_routes, import_routes,
     inventory_item_routes, inventory_lot_detail, inventory_lot_routes, master_extra_routes,
     master_misc_routes, master_payment_routes, master_routes, media, media_ingest_routes,
     media_library_routes,
@@ -484,6 +484,7 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .merge(hr_mutation_routes::router())
         .merge(hr_kiosk_routes::router())
         .merge(finance_gl_routes::router())
+        .merge(gateway_recon_routes::router())
         .merge(report_hub_routes::router())
         .merge(product_studio_routes::router())
         .layer(TraceLayer::new_for_http())

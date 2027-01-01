@@ -89,7 +89,7 @@ async fn register_and_enable_gl(
 
     let (st, _) = call_req(app, "PUT", &format!("/api/v1/platform/tenants/{tid}/entitlements/finance"), Some(sup_tok), None, Some(json!({
         "tier": "FULL",
-        "config_json": { "allow_year_end_closing": allow_closing, "allow_capex_depreciation": true },
+        "config_json": { "allow_year_end_closing": allow_closing, "allow_capex_depreciation": true, "allow_gateway_reconciliation": true, "allow_b2b_ar": true },
         "reason": "Aktivasi GL audit test"
     }))).await;
     assert_eq!(st, StatusCode::OK);

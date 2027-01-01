@@ -15,7 +15,7 @@ use crate::services::order_payment_service::{record_order_payment_in_tx, RecordP
 use crate::services::payment_gateway_service::{
     hash_webhook_token, verify_sha256_signature_ct, verify_sha512_signature_ct, verify_token_constant_time, verify_webhook_signature,
 };
-use crate::services::payment_gateway_vault::insert_gateway_log_in_tx;
+use crate::services::payment_gateway_vault::{compute_channel_gateway_fee_in_tx, insert_gateway_log_in_tx};
 use crate::services::recipe_hpp_types::{map_db_err, parse_pos_dec};
 use crate::AppState;
 
@@ -92,6 +92,7 @@ pub struct WebhookSettleInput<'a> {
     pub order_no: Option<&'a str>,
     pub order_id_opt: Option<Uuid>,
     pub channel_code: Option<&'a str>,
+    pub provider_ref: Option<&'a str>,
     pub supplied_amount: Option<Decimal>,
     pub idem_key: &'a str,
     pub masked_payload: serde_json::Value,
@@ -108,6 +109,7 @@ pub async fn settle_order_from_webhook(
         order_no,
         order_id_opt,
         channel_code,
+        provider_ref,
         supplied_amount,
         idem_key,
         masked_payload,
@@ -119,6 +121,7 @@ pub async fn settle_order_from_webhook(
     let evt = event_type.to_owned();
     let ono_owned = order_no.map(str::to_owned);
     let ch_owned = channel_code.map(|s| s.trim().to_ascii_uppercase());
+    let pref_owned = provider_ref.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let idem_owned = idem_key.to_owned();
 
     with_tenant_tx(&state.pg, tenant_id, Uuid::nil(), move |mut tx| async move {
@@ -208,6 +211,10 @@ pub async fn settle_order_from_webhook(
         }
 
         if let Some(resolved_pm) = pm_id {
+            let gw_fee = match ch_owned.as_deref() {
+                Some(ch) => compute_channel_gateway_fee_in_tx(&mut tx, tenant_id, cfg_id, ch, amt).await?,
+                None => Decimal::ZERO,
+            };
             let req = AddOrderPaymentRequest {
                 payment_method_id: resolved_pm,
                 payment_kind: if amt < balance { "DEPOSIT_DP".to_owned() } else { "FULL".to_owned() },
@@ -218,17 +225,12 @@ pub async fn settle_order_from_webhook(
             let _ = record_order_payment_in_tx(
                 &mut tx,
                 RecordPaymentParams {
-                    tenant_id,
-                    user_id: Uuid::nil(),
-                    role: "WEBHOOK",
-                    order_id,
-                    idem_key: &idem_owned,
-                    req: &req,
-                    amount: amt,
-                    force_auto_verified: true,
+                    tenant_id, user_id: Uuid::nil(), role: "WEBHOOK", order_id,
+                    idem_key: &idem_owned, req: &req, amount: amt, force_auto_verified: true,
+                    provider_ref: pref_owned.as_deref(), gateway_channel_code: ch_owned.as_deref(),
+                    gateway_fee_amount: gw_fee,
                 },
-            )
-            .await?;
+            ).await?;
             insert_gateway_log_in_tx(
                 &mut tx, tenant_id, Some(cfg_id), &prov, &env, "INBOUND", &evt,
                 Some(&real_ono), 200, None, Some(true), Some(&idem_owned),
@@ -311,20 +313,15 @@ pub async fn handle_native_or_hmac_midtrans(
         let amt = parse_pos_dec("gross_amount", gross_amount)?;
         let idem = format!("webhook:MIDTRANS:{}", p.transaction_id.as_deref().unwrap_or(order_no));
         settle_order_from_webhook(
-            state,
-            creds,
+            state, creds,
             WebhookSettleInput {
-                provider: "MIDTRANS",
-                event_type: &tx_status,
-                order_no: Some(order_no),
-                order_id_opt: None,
-                channel_code: p.payment_type.as_deref(),
-                supplied_amount: Some(amt),
-                idem_key: &idem,
+                provider: "MIDTRANS", event_type: &tx_status, order_no: Some(order_no),
+                order_id_opt: None, channel_code: p.payment_type.as_deref(),
+                provider_ref: p.transaction_id.as_deref().or(Some(order_no)),
+                supplied_amount: Some(amt), idem_key: &idem,
                 masked_payload: serde_json::json!({ "order_id": order_no, "status": tx_status, "payment_type": p.payment_type, "gross_amount": gross_amount }),
             },
-        )
-        .await?;
+        ).await?;
     }
     Ok(Json(ApiEnvelope::ok((), "Webhook Midtrans diterima")))
 }
@@ -374,20 +371,15 @@ pub async fn handle_native_or_hmac_xendit(
         let ch = p.payment_channel.as_deref().or(p.payment_method.as_deref());
         let idem = format!("webhook:XENDIT:{}", p.id.as_deref().or(p.external_id.as_deref()).unwrap_or("evt"));
         settle_order_from_webhook(
-            state,
-            creds,
+            state, creds,
             WebhookSettleInput {
-                provider: "XENDIT",
-                event_type: &status,
-                order_no: p.external_id.as_deref(),
-                order_id_opt: None,
-                channel_code: ch,
-                supplied_amount: amt,
-                idem_key: &idem,
+                provider: "XENDIT", event_type: &status, order_no: p.external_id.as_deref(),
+                order_id_opt: None, channel_code: ch,
+                provider_ref: p.id.as_deref().or(p.external_id.as_deref()),
+                supplied_amount: amt, idem_key: &idem,
                 masked_payload: serde_json::json!({ "external_id": p.external_id, "status": status, "channel": ch, "amount": amt_str }),
             },
-        )
-        .await?;
+        ).await?;
     }
     Ok(Json(ApiEnvelope::ok((), "Webhook Xendit diterima")))
 }
@@ -438,20 +430,15 @@ pub async fn espay_webhook(
         let amt = p.amount.as_deref().map(|s| parse_pos_dec("amount", s)).transpose()?;
         let idem = format!("webhook:ESPAY:{}", p.tx_id.as_deref().unwrap_or(order_no));
         settle_order_from_webhook(
-            &state,
-            &creds,
+            &state, &creds,
             WebhookSettleInput {
-                provider: "ESPAY",
-                event_type: mode_tag,
-                order_no: Some(order_no),
-                order_id_opt: None,
-                channel_code: p.product_code.as_deref(),
-                supplied_amount: amt,
-                idem_key: &idem,
+                provider: "ESPAY", event_type: mode_tag, order_no: Some(order_no),
+                order_id_opt: None, channel_code: p.product_code.as_deref(),
+                provider_ref: p.tx_id.as_deref().or(Some(order_no)),
+                supplied_amount: amt, idem_key: &idem,
                 masked_payload: serde_json::json!({ "order_id": order_no, "event": mode_tag, "product_code": p.product_code, "amount": p.amount }),
             },
-        )
-        .await?;
+        ).await?;
     }
     Ok(Json(ApiEnvelope::ok(serde_json::json!({ "error_code": "0000", "order_id": order_no }), "Callback Espay diterima")))
 }
@@ -487,6 +474,7 @@ pub async fn handle_custom_json_settlement(
                     order_no: p.order_no.as_deref(),
                     order_id_opt: p.order_id,
                     channel_code: p.channel_code.as_deref(),
+                    provider_ref: p.provider_ref.as_deref().or(Some(&idem_ref)),
                     supplied_amount: amt,
                     idem_key: &idem_key,
                     masked_payload: serde_json::json!({ "order_no": p.order_no, "status": p.status, "channel_code": p.channel_code, "amount": p.amount }),

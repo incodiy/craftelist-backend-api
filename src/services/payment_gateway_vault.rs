@@ -387,3 +387,61 @@ pub async fn list_gateway_logs_in_tx(
         .collect();
     Ok((items, total))
 }
+
+/// Computes server-authoritative gateway MDR+PPN fee from active tenant channel config (`Enh-30`).
+pub async fn compute_channel_gateway_fee_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    gateway_config_id: Uuid,
+    channel_code: &str,
+    amount: rust_decimal::Decimal,
+) -> AppResult<rust_decimal::Decimal> {
+    type FeeCfgRow = (
+        String,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+        bool,
+        rust_decimal::Decimal,
+        String,
+        rust_decimal::Decimal,
+    );
+    let frow: Option<FeeCfgRow> = sqlx::query_as(
+        "SELECT cc.fee_mode::text, cc.flat_fee_amount, cc.percent_fee_rate, cc.include_ppn, \
+                gc.fee_tax_rate_percent, gc.fee_bearer::text, gc.fee_split_merchant_pct \
+         FROM tenant_gateway_channel_configs cc \
+         JOIN tenant_payment_gateway_configs gc ON gc.id = cc.gateway_config_id AND gc.tenant_id = cc.tenant_id \
+         WHERE cc.tenant_id = $1 AND cc.gateway_config_id = $2 AND cc.channel_code = $3 LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(gateway_config_id)
+    .bind(channel_code)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(map_gateway_db_err)?;
+
+    let Some((fmode, flat, pct, inc_ppn, tax_rate, bearer, split_pct)) = frow else {
+        return Ok(rust_decimal::Decimal::ZERO);
+    };
+    let fee_mode = match fmode.as_str() {
+        "PERCENT" => craftelist_core::FeeCalcMode::Percent,
+        "MIXED" => craftelist_core::FeeCalcMode::Mixed,
+        _ => craftelist_core::FeeCalcMode::Flat,
+    };
+    let fee_bearer = match bearer.as_str() {
+        "MERCHANT" => craftelist_core::FeeBearer::Merchant,
+        "SPLIT" => craftelist_core::FeeBearer::Split,
+        _ => craftelist_core::FeeBearer::Customer,
+    };
+    Ok(craftelist_core::calculate_channel_fee(craftelist_core::ChannelFeeInput {
+        net_order_amount: amount,
+        fee_mode,
+        flat_fee_amount: flat,
+        percent_fee_rate: pct,
+        include_ppn: inc_ppn,
+        tax_rate_percent: tax_rate,
+        bearer: fee_bearer,
+        split_merchant_pct: split_pct,
+    })
+    .map(|b| b.total_gateway_fee)
+    .unwrap_or(rust_decimal::Decimal::ZERO))
+}

@@ -13,10 +13,11 @@ use crate::middleware::auth::TenantContext;
 use crate::response::{ApiEnvelope, PaginationMeta};
 use crate::services::entitlement_service::assert_module_access;
 use crate::services::gl_ar_gateway_service::{
-    create_gateway_settlement_in_tx, create_receivable_in_tx, create_recurring_expense_in_tx,
-    list_depreciation_runs_in_tx, list_gateway_settlements_in_tx, list_receivables_in_tx,
-    list_recurring_expenses_in_tx, pay_receivable_in_tx, run_monthly_depreciation_in_tx,
+    create_recurring_expense_in_tx, list_depreciation_runs_in_tx, list_recurring_expenses_in_tx,
+    pay_receivable_in_tx, run_monthly_depreciation_in_tx,
 };
+use crate::services::receivable_ops_service::{create_ar_invoice_in_tx, CreateArInvoiceRequest};
+use crate::services::receivable_service::{list_receivables_paginated_in_tx, ReceivableListFilter};
 use crate::services::gl_closing_service::{
     delete_draft_journal_in_tx, enrich_closing_actors, enrich_journal_actors,
     get_recurring_expense_detail_in_tx, list_year_end_closings_in_tx, post_draft_journal_in_tx,
@@ -33,18 +34,16 @@ use crate::services::gl_journal_service::{
 };
 use crate::services::gl_types::{
     AccountMappingRuleDto, ActivateCutoverRequest, AssetDepreciationRunDto, ChartOfAccountDto,
-    CreateAccountRequest, CreateGatewaySettlementRequest, CreateJournalRequest,
-    CreateReceivableRequest, CreateRecurringExpenseRequest, CustomerReceivableDto,
-    CutoverSummaryDto, FiscalPeriodDto, GatewaySettlementDto, InventoryGlReconciliationDto,
-    JournalEntryDto, JournalListFilter, PayReceivableRequest, RecurringExpenseDto,
-    ReverseJournalRequest, RunDepreciationRequest, RunYearEndClosingRequest, TrialBalanceRowDto,
-    UpsertMappingRuleRequest, YearEndClosingPreviewDto, YearEndClosingRunDto,
+    CreateAccountRequest, CreateJournalRequest, CreateReceivableRequest,
+    CreateRecurringExpenseRequest, CustomerReceivableDto, CutoverSummaryDto, FiscalPeriodDto,
+    InventoryGlReconciliationDto, JournalEntryDto, JournalListFilter, PayReceivableRequest,
+    RecurringExpenseDto, ReverseJournalRequest, RunDepreciationRequest, RunYearEndClosingRequest,
+    TrialBalanceRowDto, UpsertMappingRuleRequest, YearEndClosingPreviewDto, YearEndClosingRunDto,
 };
 use crate::services::gl_update_service::{
-    delete_recurring_expense_in_tx, get_account_ledger_in_tx, get_gateway_settlement_detail_in_tx,
-    update_account_in_tx, update_receivable_in_tx, update_recurring_expense_in_tx,
-    AccountLedgerLineDto, GatewaySettlementDetailDto, UpdateAccountRequest,
-    UpdateReceivableRequest, UpdateRecurringExpenseRequest,
+    delete_recurring_expense_in_tx, get_account_ledger_in_tx, update_account_in_tx,
+    update_receivable_in_tx, update_recurring_expense_in_tx, AccountLedgerLineDto,
+    UpdateAccountRequest, UpdateReceivableRequest, UpdateRecurringExpenseRequest,
 };
 use crate::services::tenant_rbac_defs::{
     PERM_FIN_CLOSE_PERIOD, PERM_FIN_MANAGE_GL, PERM_FIN_VIEW_GL,
@@ -76,8 +75,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/finance/gl/receivables", get(list_receivables).post(create_receivable))
         .route("/api/v1/finance/gl/receivables/{id}", patch(update_receivable))
         .route("/api/v1/finance/gl/receivables/{id}/pay", post(pay_receivable))
-        .route("/api/v1/finance/reconciliation/settlements", get(list_settlements).post(create_settlement))
-        .route("/api/v1/finance/reconciliation/settlements/{id}", get(get_settlement_detail))
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,46 +336,64 @@ pub async fn create_recurring(State(state): State<AppState>, ctx: TenantContext,
     Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(serde_json::json!({ "id": id }), "Beban rutin ditambahkan"))))
 }
 
+/// Deprecated alias: delegates to canonical `Enh-27` `list_receivables_paginated_in_tx`
+/// with dynamic `OVERDUE`, strict outlet scoping, and `allow_b2b_ar` entitlement check.
 pub async fn list_receivables(State(state): State<AppState>, ctx: TenantContext) -> AppResult<Json<ApiEnvelope<Vec<CustomerReceivableDto>>>> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_VIEW_GL, false).await?;
+    let cfg = guard_fin_gl(&state, &ctx, PERM_FIN_VIEW_GL, false).await?;
+    if !cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(AppError::forbidden_code("B2B_AR_LOCKED", "Fitur Piutang B2B (allow_b2b_ar) belum diaktifkan pada paket tenant ini."));
+    }
     let data = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((list_receivables_in_tx(&mut tx, ctx.tenant_id).await?, tx))
+        let (enforce, allowed) = crate::services::tenant_rbac_service::resolve_strict_outlet_scope_in_tx(
+            &mut tx, ctx.tenant_id, ctx.user.user_id, &ctx.role, ctx.user.is_superadmin, None,
+        ).await?;
+        let (items, _) = list_receivables_paginated_in_tx(
+            &mut tx,
+            ctx.tenant_id,
+            ReceivableListFilter {
+                enforce_outlet_scope: enforce, allowed_outlets: &allowed, search: None,
+                overdue_only: false, include_settled: true, aging_bucket: None,
+                due_from: None, due_to: None, page: 1, per_page: 100,
+            },
+        ).await?;
+        let mapped = items.into_iter().map(|r| CustomerReceivableDto {
+            id: r.id, customer_id: r.customer_id, customer_name: r.customer_name,
+            invoice_no: r.invoice_no, due_date: r.due_date, total_amount: r.total_amount,
+            paid_amount: r.paid_amount, status: r.effective_status, notes: r.notes,
+        }).collect();
+        Ok((mapped, tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok(data, "Daftar piutang B2B dimuat")))
 }
 
+/// Deprecated alias: delegates to canonical `Enh-27` `create_ar_invoice_in_tx` (audit log + GL auto-post).
 pub async fn create_receivable(State(state): State<AppState>, ctx: TenantContext, Json(req): Json<CreateReceivableRequest>) -> AppResult<(StatusCode, Json<ApiEnvelope<serde_json::Value>>)> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    let cfg = guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    if !cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(AppError::forbidden_code("B2B_AR_LOCKED", "Fitur Piutang B2B (allow_b2b_ar) belum diaktifkan pada paket tenant ini."));
+    }
     let id = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((create_receivable_in_tx(&mut tx, ctx.tenant_id, &req).await?, tx))
+        let dto = CreateArInvoiceRequest {
+            customer_id: req.customer_id, outlet_id: None, order_id: req.order_id,
+            invoice_no: req.invoice_no, due_date: req.due_date,
+            total_amount: req.total_amount, notes: req.notes,
+        };
+        Ok((create_ar_invoice_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, &dto).await?, tx))
     }).await?;
     Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(serde_json::json!({ "id": id }), "Piutang B2B dibuat"))))
 }
 
 pub async fn pay_receivable(State(state): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Json(req): Json<PayReceivableRequest>) -> AppResult<Json<ApiEnvelope<()>>> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    let cfg = guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    if !cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(AppError::forbidden_code("B2B_AR_LOCKED", "Fitur Piutang B2B (allow_b2b_ar) belum diaktifkan pada paket tenant ini."));
+    }
     let idem = format!("gl-ar-pay-{id}-{}", Uuid::now_v7().simple());
     with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         pay_receivable_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, id, &idem, &req).await?;
         Ok(((), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok((), "Pembayaran piutang dicatat")))
-}
-
-pub async fn list_settlements(State(state): State<AppState>, ctx: TenantContext) -> AppResult<Json<ApiEnvelope<Vec<GatewaySettlementDto>>>> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_VIEW_GL, false).await?;
-    let data = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((list_gateway_settlements_in_tx(&mut tx, ctx.tenant_id).await?, tx))
-    }).await?;
-    Ok(Json(ApiEnvelope::ok(data, "Riwayat settlement gateway dimuat")))
-}
-
-pub async fn create_settlement(State(state): State<AppState>, ctx: TenantContext, Json(req): Json<CreateGatewaySettlementRequest>) -> AppResult<(StatusCode, Json<ApiEnvelope<serde_json::Value>>)> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
-    let id = with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
-        Ok((create_gateway_settlement_in_tx(&mut tx, ctx.tenant_id, ctx.user.user_id, &req).await?, tx))
-    }).await?;
-    Ok((StatusCode::CREATED, Json(ApiEnvelope::ok(serde_json::json!({ "id": id }), "Settlement gateway direkonsiliasi"))))
 }
 
 pub async fn update_account(State(state): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Json(req): Json<UpdateAccountRequest>) -> AppResult<Json<ApiEnvelope<()>>> {
@@ -419,18 +434,13 @@ pub async fn delete_recurring(State(state): State<AppState>, ctx: TenantContext,
 }
 
 pub async fn update_receivable(State(state): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>, Json(req): Json<UpdateReceivableRequest>) -> AppResult<Json<ApiEnvelope<()>>> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    let cfg = guard_fin_gl(&state, &ctx, PERM_FIN_MANAGE_GL, true).await?;
+    if !cfg.get("allow_b2b_ar").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(AppError::forbidden_code("B2B_AR_LOCKED", "Fitur Piutang B2B (allow_b2b_ar) belum diaktifkan pada paket tenant ini."));
+    }
     with_tenant_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, move |mut tx| async move {
         update_receivable_in_tx(&mut tx, ctx.tenant_id, id, &req).await?;
         Ok(((), tx))
     }).await?;
     Ok(Json(ApiEnvelope::ok((), "Piutang B2B diperbarui")))
-}
-
-pub async fn get_settlement_detail(State(state): State<AppState>, ctx: TenantContext, Path(id): Path<Uuid>) -> AppResult<Json<ApiEnvelope<GatewaySettlementDetailDto>>> {
-    guard_fin_gl(&state, &ctx, PERM_FIN_VIEW_GL, false).await?;
-    let dto = with_tenant_readonly_tx(&state.pg, ctx.tenant_id, ctx.user.user_id, 5_000, move |mut tx| async move {
-        Ok((get_gateway_settlement_detail_in_tx(&mut tx, ctx.tenant_id, id).await?, tx))
-    }).await?;
-    Ok(Json(ApiEnvelope::ok(dto, "Detail settlement gateway dimuat")))
 }

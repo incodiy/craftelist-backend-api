@@ -98,6 +98,67 @@ pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> App
             }
         }
 
+        // Idempotent online gateway payment samples (1 settled in SEED-MT-PAYOUT-001, 1 unsettled T+0)
+        let dyn_pm_id: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM payment_methods WHERE tenant_id = $1 AND code = 'QRIS-DYN' AND deleted_at IS NULL LIMIT 1",
+        ).bind(tid).fetch_optional(&mut *tx).await?;
+
+        let mut settled_op_id: Option<Uuid> = None;
+        if let Some((pm_id,)) = dyn_pm_id {
+            let ensure_gw_order = |order_no: &'static str, total: Decimal, paid_at_offset_days: i64, prov_ref: &'static str, fee: Decimal, idem: &'static str| {
+                let pool_tx_note = format!("Seed: Transaksi online QRIS Dinamis ({prov_ref})");
+                (order_no, total, paid_at_offset_days, prov_ref, fee, idem, pool_tx_note)
+            };
+            for (ono, tot, d_ago, pref, fee, idem, note) in [
+                ensure_gw_order("SEED-GW-ORDER-001", Decimal::from(500_000), 2, "MT-TX-SEED-001", Decimal::from(3_500), "seed-op-gw-001"),
+                ensure_gw_order("SEED-GW-ORDER-002", Decimal::from(245_000), 1, "MT-TX-SEED-002", Decimal::from(1_715), "seed-op-gw-002"),
+            ] {
+                let ord_id: Uuid = if let Some((eid,)) = sqlx::query_as::<_, (Uuid,)>(
+                    "SELECT id FROM orders WHERE tenant_id = $1 AND order_no = $2 LIMIT 1",
+                ).bind(tid).bind(ono).fetch_optional(&mut *tx).await? {
+                    eid
+                } else {
+                    let oid = Uuid::now_v7();
+                    let created = Utc::now() - chrono::Duration::days(d_ago);
+                    sqlx::query(
+                        "INSERT INTO orders \
+                         (id, tenant_id, outlet_id, order_no, channel, order_type, fulfillment_type, status, \
+                          subtotal_amount, total_amount, paid_amount, idempotency_key, notes, completed_at, created_at) \
+                         VALUES ($1,$2,$3,$4,'STOREFRONT_WEB'::order_channel,'WALK_IN'::order_type,'PICKUP'::order_fulfillment_type,\
+                                 'COMPLETED'::order_status,$5,$5,$5,$6,$7,$8,$8)",
+                    )
+                    .bind(oid).bind(tid).bind(outlet).bind(ono).bind(tot)
+                    .bind(format!("seed-ord-{ono}")).bind(&note).bind(created)
+                    .execute(&mut *tx).await?;
+                    oid
+                };
+
+                let op_id: Uuid = if let Some((epid,)) = sqlx::query_as::<_, (Uuid,)>(
+                    "SELECT id FROM order_payments WHERE tenant_id = $1 AND idempotency_key = $2 LIMIT 1",
+                ).bind(tid).bind(idem).fetch_optional(&mut *tx).await? {
+                    epid
+                } else {
+                    let pid = Uuid::now_v7();
+                    let paid_at = Utc::now() - chrono::Duration::days(d_ago);
+                    sqlx::query(
+                        "INSERT INTO order_payments \
+                         (id, tenant_id, order_id, payment_method_id, payment_kind, verification_status, \
+                          amount, gateway_fee_amount, gateway_channel_code, provider_ref, idempotency_key, paid_at) \
+                         VALUES ($1,$2,$3,$4,'FULL'::order_payment_kind,'AUTO_VERIFIED'::payment_verification_status,\
+                                 $5,$6,'QRIS',$7,$8,$9)",
+                    )
+                    .bind(pid).bind(tid).bind(ord_id).bind(pm_id).bind(tot).bind(fee)
+                    .bind(pref).bind(idem).bind(paid_at)
+                    .execute(&mut *tx).await?;
+                    pid
+                };
+
+                if ono == "SEED-GW-ORDER-001" {
+                    settled_op_id = Some(op_id);
+                }
+            }
+        }
+
         // Idempotent gateway settlement with positive PAYMENT + negative REFUND
         create_gateway_settlement_in_tx(
             &mut tx,
@@ -111,12 +172,12 @@ pub async fn run_finance_gl_seed(pool: &PgPool, tctx: &SeedTenantContext) -> App
                 idempotency_key: "seed-gw-settle-001".to_owned(),
                 items: vec![
                     SettlementItemInputDto {
-                        order_payment_id: None,
+                        order_payment_id: settled_op_id,
                         item_kind: "PAYMENT".to_owned(),
                         gross_amount: Decimal::from(500_000),
                         fee_amount: Decimal::from(3_500),
                         ppn_fee_amount: Decimal::from(385),
-                        memo: Some("Batch QRIS harian".to_owned()),
+                        memo: Some("Batch QRIS harian (MT-TX-SEED-001)".to_owned()),
                     },
                     SettlementItemInputDto {
                         order_payment_id: None,

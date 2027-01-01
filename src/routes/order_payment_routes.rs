@@ -53,6 +53,9 @@ pub async fn add_order_payment(
                     req: &req,
                     amount,
                     force_auto_verified: false,
+                    provider_ref: None,
+                    gateway_channel_code: None,
+                    gateway_fee_amount: rust_decimal::Decimal::ZERO,
                 },
             )
             .await?;
