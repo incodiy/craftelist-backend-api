@@ -2821,15 +2821,25 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CloneRecipeRequest' } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeEnvelope' } } } }
+  /recipes/{recipe_id}/hpp-context:
+    get:
+      tags: [Catalog, Modifiers & Recipes]
+      summary: Konteks simulasi HPP (varian aktif, pivot substitusi M:N, quote supplier, PO 180h)
+      operationId: getRecipeHppContext
+      parameters:
+        - { name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: lookback_days, in: query, required: false, schema: { type: integer, minimum: 7, maximum: 365 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RecipeHppContextEnvelope' } } } }
   /recipes/{recipe_id}/simulate-hpp:
     post:
       tags: [Catalog, Modifiers & Recipes]
-      summary: Simulasi interaktif Full-Costing HPP dengan live 1-level SUB_RECIPE expansion (PRD-F-05)
+      summary: Simulasi interaktif Full-Costing HPP dengan ekspansi SUB_RECIPE 1-level, M:N substitusi, quote supplier & fee kanal (PRD-F-05)
       operationId: simulateRecipeHpp
       parameters: [{ name: recipe_id, in: path, required: true, schema: { type: string, format: uuid } }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HppSimulationRequest' } } } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HppSimulateInput' } } } }
       responses:
-        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HppSimulationResponse' } } } }
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HppSimulationEnvelope' } } } }
 
   /imports:
     get:
@@ -4228,6 +4238,20 @@ paths:
         - { name: exclude_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans/bep-defaults:
+    get:
+      tags: [Product Studio]
+      summary: Sumber default BEP 3-lapis (CapEx & beban rutin Finance FULL, OWNER only)
+      operationId: getProductPlanBepDefaults
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /product-plans/bep-preview:
+    post:
+      tags: [Product Studio]
+      summary: Kalkulasi server-authoritative BEP 3-lapis & payback (OWNER only)
+      operationId: previewProductPlanBep
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
   /product-plans/simulate:
     post:
       tags: [Product Studio]
@@ -5266,11 +5290,262 @@ components:
     ModifierListEnvelope: { type: object, required: [success, message, data, meta], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { type: array, items: { $ref: '#/components/schemas/ModifierDto' } }, meta: { $ref: '#/components/schemas/PaginatedMeta' } } }
     ModifierEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/ModifierDto' } } }
 
-    HppSimulationRequest:
+    HppSimulateInput:
       type: object
       properties:
-        recipe_multiplier: { $ref: '#/components/schemas/DecimalString' }
+        recipe_multiplier: { type: string, nullable: true }
+        variant_id: { type: string, format: uuid, nullable: true }
+        bake_loss_pct: { type: string, nullable: true }
         substitutions: { type: object, additionalProperties: { type: string, format: uuid } }
+        line_substitutions: { type: object, additionalProperties: { type: string, format: uuid } }
+        supplier_price_overrides: { type: object, additionalProperties: { type: string, format: uuid } }
+        labor_low_pct: { type: string, nullable: true }
+        labor_high_pct: { type: string, nullable: true }
+        ops_low_pct: { type: string, nullable: true }
+        ops_high_pct: { type: string, nullable: true }
+        risk_pct: { type: string, nullable: true }
+        profit_low_pct: { type: string, nullable: true }
+        profit_high_pct: { type: string, nullable: true }
+        custom_selling_price: { type: string, nullable: true }
+        avg_order_qty: { type: integer, nullable: true }
+        lookback_days: { type: integer, nullable: true }
+    ExpandedLineDto:
+      type: object
+      required: [item_code, item_name, kind, total_qty, effective_unit_cost, batch_cost, weight_grams, share_pct, cost_source]
+      properties:
+        item_code: { type: string }
+        item_name: { type: string }
+        kind: { type: string }
+        total_qty: { $ref: '#/components/schemas/DecimalString' }
+        effective_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        batch_cost: { $ref: '#/components/schemas/DecimalString' }
+        weight_grams: { $ref: '#/components/schemas/DecimalString' }
+        share_pct: { $ref: '#/components/schemas/DecimalString' }
+        cost_source: { type: string }
+        supplier_label: { type: string, nullable: true }
+        substituted_from: { type: string, nullable: true }
+    HppCostDriverDto:
+      type: object
+      required: [item_code, item_name, batch_cost, share_pct, cheapest_unit_cost, potential_saving_batch, cheapest_is_substitution, cheapest_moq_exceeds_batch]
+      properties:
+        item_code: { type: string }
+        item_name: { type: string }
+        batch_cost: { $ref: '#/components/schemas/DecimalString' }
+        share_pct: { $ref: '#/components/schemas/DecimalString' }
+        cheapest_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        potential_saving_batch: { $ref: '#/components/schemas/DecimalString' }
+        cheapest_label: { type: string, nullable: true }
+        cheapest_moq_pack_qty: { type: string, nullable: true }
+        cheapest_is_substitution: { type: boolean }
+        cheapest_moq_exceeds_batch: { type: boolean }
+    HppChannelPreviewDto:
+      type: object
+      required: [provider, channel_code, label, bearer, avg_order_qty, fee_per_order, fee_per_unit_merchant, net_profit_unit_low_after_fee, net_profit_unit_high_after_fee, net_margin_pct_low_after_fee]
+      properties:
+        provider: { type: string }
+        channel_code: { type: string }
+        label: { type: string }
+        bearer: { type: string }
+        avg_order_qty: { type: integer }
+        fee_per_order: { $ref: '#/components/schemas/DecimalString' }
+        fee_per_unit_merchant: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_unit_low_after_fee: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_unit_high_after_fee: { $ref: '#/components/schemas/DecimalString' }
+        net_margin_pct_low_after_fee: { $ref: '#/components/schemas/DecimalString' }
+    HppSimulationDto:
+      type: object
+      required:
+        - sku_code
+        - active_recipe_multiplier
+        - effective_yield_qty
+        - bake_loss_pct_used
+        - direct_cogs_batch
+        - ingredients_subtotal
+        - packaging_subtotal
+        - labor_low
+        - labor_high
+        - ops_low
+        - ops_high
+        - risk_cost
+        - hpp_murni_batch_low
+        - hpp_murni_batch_high
+        - hpp_murni_low_unit
+        - hpp_murni_high_unit
+        - hpp_murni_unit_low_rounded
+        - hpp_murni_unit_high_rounded
+        - recommended_price_low
+        - recommended_price_high
+        - benchmark_price_unit
+        - benchmark_margin_pct
+        - active_selling_price_low
+        - price_not_set
+        - total_revenue_low
+        - net_profit_batch_low
+        - net_profit_unit_low
+        - net_profit_unit_high
+        - net_profit_unit_low_rounded
+        - net_margin_pct_low
+        - profit_unit_conservative_low
+        - profit_unit_optimistic_high
+        - margin_pct_conservative_low
+        - margin_pct_optimistic_high
+        - take_home_pay_batch_low
+        - take_home_unit_low_rounded
+        - raw_weight_batch_grams
+        - baked_weight_batch_grams
+        - net_weight_grams_per_unit
+        - cost_per_100g_active
+        - negative_margin_warning
+        - baseline_hpp_unit_low
+        - baseline_hpp_unit_high
+        - baseline_profit_unit_conservative
+        - baseline_margin_pct_conservative
+        - best_case_hpp_unit_low
+        - worst_case_hpp_unit_high
+        - best_case_reasons
+        - worst_case_reasons
+        - cost_drivers
+        - active_channel_count
+        - channel_preview_status
+        - channel_preview_basis_price
+        - channel_previews
+        - missing_cost_warnings
+        - skipped_candidate_warnings
+        - expanded_lines
+      properties:
+        sku_code: { type: string }
+        active_recipe_multiplier: { $ref: '#/components/schemas/DecimalString' }
+        effective_yield_qty: { $ref: '#/components/schemas/DecimalString' }
+        bake_loss_pct_used: { $ref: '#/components/schemas/DecimalString' }
+        direct_cogs_batch: { $ref: '#/components/schemas/DecimalString' }
+        ingredients_subtotal: { $ref: '#/components/schemas/DecimalString' }
+        packaging_subtotal: { $ref: '#/components/schemas/DecimalString' }
+        labor_low: { $ref: '#/components/schemas/DecimalString' }
+        labor_high: { $ref: '#/components/schemas/DecimalString' }
+        ops_low: { $ref: '#/components/schemas/DecimalString' }
+        ops_high: { $ref: '#/components/schemas/DecimalString' }
+        risk_cost: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_batch_low: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_batch_high: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_low_unit: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_high_unit: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_unit_low_rounded: { $ref: '#/components/schemas/DecimalString' }
+        hpp_murni_unit_high_rounded: { $ref: '#/components/schemas/DecimalString' }
+        recommended_price_low: { $ref: '#/components/schemas/DecimalString' }
+        recommended_price_high: { $ref: '#/components/schemas/DecimalString' }
+        benchmark_price_unit: { $ref: '#/components/schemas/DecimalString' }
+        benchmark_margin_pct: { $ref: '#/components/schemas/DecimalString' }
+        active_selling_price_low: { $ref: '#/components/schemas/DecimalString' }
+        price_not_set: { type: boolean }
+        selected_variant_id: { type: string, format: uuid, nullable: true }
+        selected_variant_name: { type: string, nullable: true }
+        total_revenue_low: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_batch_low: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_unit_low: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_unit_high: { $ref: '#/components/schemas/DecimalString' }
+        net_profit_unit_low_rounded: { $ref: '#/components/schemas/DecimalString' }
+        net_margin_pct_low: { $ref: '#/components/schemas/DecimalString' }
+        profit_unit_conservative_low: { $ref: '#/components/schemas/DecimalString' }
+        profit_unit_optimistic_high: { $ref: '#/components/schemas/DecimalString' }
+        margin_pct_conservative_low: { $ref: '#/components/schemas/DecimalString' }
+        margin_pct_optimistic_high: { $ref: '#/components/schemas/DecimalString' }
+        take_home_pay_batch_low: { $ref: '#/components/schemas/DecimalString' }
+        take_home_unit_low_rounded: { $ref: '#/components/schemas/DecimalString' }
+        raw_weight_batch_grams: { $ref: '#/components/schemas/DecimalString' }
+        baked_weight_batch_grams: { $ref: '#/components/schemas/DecimalString' }
+        net_weight_grams_per_unit: { $ref: '#/components/schemas/DecimalString' }
+        cost_per_100g_active: { $ref: '#/components/schemas/DecimalString' }
+        negative_margin_warning: { type: boolean }
+        baseline_hpp_unit_low: { $ref: '#/components/schemas/DecimalString' }
+        baseline_hpp_unit_high: { $ref: '#/components/schemas/DecimalString' }
+        baseline_profit_unit_conservative: { $ref: '#/components/schemas/DecimalString' }
+        baseline_margin_pct_conservative: { $ref: '#/components/schemas/DecimalString' }
+        best_case_hpp_unit_low: { $ref: '#/components/schemas/DecimalString' }
+        worst_case_hpp_unit_high: { $ref: '#/components/schemas/DecimalString' }
+        best_case_reasons: { type: array, items: { type: string } }
+        worst_case_reasons: { type: array, items: { type: string } }
+        cost_drivers: { type: array, items: { $ref: '#/components/schemas/HppCostDriverDto' } }
+        active_channel_count: { type: integer }
+        channel_preview_status: { type: string }
+        channel_preview_basis_price: { $ref: '#/components/schemas/DecimalString' }
+        channel_previews: { type: array, items: { $ref: '#/components/schemas/HppChannelPreviewDto' } }
+        missing_cost_warnings: { type: array, items: { type: string } }
+        skipped_candidate_warnings: { type: array, items: { type: string } }
+        expanded_lines: { type: array, items: { $ref: '#/components/schemas/ExpandedLineDto' } }
+    HppSimulationEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/HppSimulationDto' } } }
+    RecipeHppVariantOptionDto:
+      type: object
+      required: [id, sku_code, name, selling_price]
+      properties:
+        id: { type: string, format: uuid }
+        sku_code: { type: string }
+        name: { type: string }
+        selling_price: { $ref: '#/components/schemas/DecimalString' }
+    RecipeHppQuoteOptionDto:
+      type: object
+      required: [id, supplier_id, supplier_name, pack_size_base_qty, pack_price, unit_price_base, is_preferred]
+      properties:
+        id: { type: string, format: uuid }
+        supplier_id: { type: string, format: uuid }
+        supplier_name: { type: string }
+        pack_size_base_qty: { $ref: '#/components/schemas/DecimalString' }
+        pack_price: { $ref: '#/components/schemas/DecimalString' }
+        unit_price_base: { $ref: '#/components/schemas/DecimalString' }
+        is_preferred: { type: boolean }
+        lead_time_days: { type: integer, nullable: true }
+        moq_pack_qty: { type: string, nullable: true }
+    RecipeHppSubCandidateDto:
+      type: object
+      required: [substitution_group_id, substitution_group_code, substitution_group_name, inventory_item_id, sku_code, name, base_unit_code, quality_tier, substitution_ratio, reference_unit_cost, effective_unit_cost]
+      properties:
+        substitution_group_id: { type: string, format: uuid }
+        substitution_group_code: { type: string }
+        substitution_group_name: { type: string }
+        inventory_item_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        name: { type: string }
+        base_unit_code: { type: string }
+        quality_tier: { type: string }
+        substitution_ratio: { $ref: '#/components/schemas/DecimalString' }
+        reference_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        effective_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        best_quote_unit_cost: { type: string, nullable: true }
+        best_supplier_name: { type: string, nullable: true }
+        compatibility_note: { type: string, nullable: true }
+    RecipeHppIngredientContextDto:
+      type: object
+      required: [inventory_item_id, sku_code, item_name, item_type, unit_code, reference_unit_cost, qty_per_base_recipe, scales_with_yield, is_packaging, substitution_candidates, supplier_quotes]
+      properties:
+        inventory_item_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        item_name: { type: string }
+        item_type: { type: string }
+        unit_code: { type: string }
+        reference_unit_cost: { $ref: '#/components/schemas/DecimalString' }
+        qty_per_base_recipe: { $ref: '#/components/schemas/DecimalString' }
+        scales_with_yield: { type: boolean }
+        is_packaging: { type: boolean }
+        substitution_candidates: { type: array, items: { $ref: '#/components/schemas/RecipeHppSubCandidateDto' } }
+        supplier_quotes: { type: array, items: { $ref: '#/components/schemas/RecipeHppQuoteOptionDto' } }
+        po_min_unit_cost: { type: string, nullable: true }
+        po_max_unit_cost: { type: string, nullable: true }
+    RecipeHppContextDto:
+      type: object
+      required: [recipe_id, recipe_name, version, is_active, output_inventory_item_id, output_item_sku, output_item_name, output_item_type, output_unit_code, base_recipe_multiplier, expected_yield_qty, bake_loss_pct, estimated_prep_minutes, labor_low_pct, labor_high_pct, ops_low_pct, ops_high_pct, risk_pct, profit_low_pct, profit_high_pct, benchmark_margin_pct, can_read_bep_defaults, variants, ingredients]
+      properties:
+        recipe_id: { type: string, format: uuid }
+        recipe_name: { type: string }
+        version: { type: integer }
+        is_active: { type: boolean }
+        output_inventory_item_id: { type: string, format: uuid }
+        output_item_sku: { type: string }
+        output_item_name: { type: string }
+        output_item_type: { type: string }
+        output_unit_code: { type: string }
+        base_recipe_multiplier: { $ref: '#/components/schemas/DecimalString' }
+        expected_yield_qty: { $ref: '#/components/schemas/DecimalString' }
+        bake_loss_pct: { $ref: '#/components/schemas/DecimalString' }
+        estimated_prep_minutes: { type: integer }
         labor_low_pct: { $ref: '#/components/schemas/DecimalString' }
         labor_high_pct: { $ref: '#/components/schemas/DecimalString' }
         ops_low_pct: { $ref: '#/components/schemas/DecimalString' }
@@ -5278,25 +5553,11 @@ components:
         risk_pct: { $ref: '#/components/schemas/DecimalString' }
         profit_low_pct: { $ref: '#/components/schemas/DecimalString' }
         profit_high_pct: { $ref: '#/components/schemas/DecimalString' }
-        custom_selling_price: { $ref: '#/components/schemas/DecimalString' }
-    HppSimulationResponse:
-      type: object
-      required: [success, message, data]
-      properties:
-        success: { type: boolean, const: true }
-        message: { type: string }
-        data:
-          type: object
-          required: [direct_cogs_batch, hpp_murni_low_unit, hpp_murni_high_unit, negative_margin_warning]
-          properties:
-            direct_cogs_batch: { $ref: '#/components/schemas/DecimalString' }
-            hpp_murni_low_unit: { $ref: '#/components/schemas/DecimalString' }
-            hpp_murni_high_unit: { $ref: '#/components/schemas/DecimalString' }
-            recommended_price_low: { $ref: '#/components/schemas/DecimalString' }
-            recommended_price_high: { $ref: '#/components/schemas/DecimalString' }
-            net_profit_unit_low: { $ref: '#/components/schemas/DecimalString' }
-            take_home_pay_batch_low: { $ref: '#/components/schemas/DecimalString' }
-            negative_margin_warning: { type: boolean }
+        benchmark_margin_pct: { $ref: '#/components/schemas/DecimalString' }
+        can_read_bep_defaults: { type: boolean }
+        variants: { type: array, items: { $ref: '#/components/schemas/RecipeHppVariantOptionDto' } }
+        ingredients: { type: array, items: { $ref: '#/components/schemas/RecipeHppIngredientContextDto' } }
+    RecipeHppContextEnvelope: { type: object, required: [success, message, data], properties: { success: { type: boolean, const: true }, message: { type: string }, data: { $ref: '#/components/schemas/RecipeHppContextDto' } } }
 
     CreateImportJobRequest:
       type: object

@@ -15,13 +15,16 @@ pub type IngredientJoinedRow = (
     bool,
     bool,
     Option<String>,
+    Option<Uuid>,
     String,
     String,
     String,
     Decimal,
     Option<String>,
+    Option<Uuid>,
     String,
     Option<Decimal>,
+    Uuid,
 );
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -37,8 +40,16 @@ pub struct RecipeIngredientInput {
 #[derive(Debug, Clone, Deserialize, Default, ToSchema)]
 pub struct HppSimulateInput {
     pub recipe_multiplier: Option<String>,
+    pub variant_id: Option<Uuid>,
+    pub bake_loss_pct: Option<String>,
     #[serde(default)]
     pub substitutions: HashMap<String, Uuid>,
+    /// Per-source-item substitutions keyed by source `sku_code` or `inventory_item_id` string.
+    #[serde(default)]
+    pub line_substitutions: HashMap<String, Uuid>,
+    /// Explicit active supplier quote overrides keyed by `inventory_item_id`.
+    #[serde(default)]
+    pub supplier_price_overrides: HashMap<Uuid, Uuid>,
     pub labor_low_pct: Option<String>,
     pub labor_high_pct: Option<String>,
     pub ops_low_pct: Option<String>,
@@ -47,6 +58,8 @@ pub struct HppSimulateInput {
     pub profit_low_pct: Option<String>,
     pub profit_high_pct: Option<String>,
     pub custom_selling_price: Option<String>,
+    pub avg_order_qty: Option<i32>,
+    pub lookback_days: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -58,7 +71,38 @@ pub struct ExpandedLineDto {
     pub effective_unit_cost: String,
     pub batch_cost: String,
     pub weight_grams: String,
+    pub share_pct: String,
+    pub cost_source: String,
+    pub supplier_label: Option<String>,
     pub substituted_from: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HppCostDriverDto {
+    pub item_code: String,
+    pub item_name: String,
+    pub batch_cost: String,
+    pub share_pct: String,
+    pub cheapest_unit_cost: String,
+    pub potential_saving_batch: String,
+    pub cheapest_label: Option<String>,
+    pub cheapest_moq_pack_qty: Option<String>,
+    pub cheapest_is_substitution: bool,
+    pub cheapest_moq_exceeds_batch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HppChannelPreviewDto {
+    pub provider: String,
+    pub channel_code: String,
+    pub label: String,
+    pub bearer: String,
+    pub avg_order_qty: i32,
+    pub fee_per_order: String,
+    pub fee_per_unit_merchant: String,
+    pub net_profit_unit_low_after_fee: String,
+    pub net_profit_unit_high_after_fee: String,
+    pub net_margin_pct_low_after_fee: String,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -66,6 +110,7 @@ pub struct HppSimulationDto {
     pub sku_code: String,
     pub active_recipe_multiplier: String,
     pub effective_yield_qty: String,
+    pub bake_loss_pct_used: String,
     pub direct_cogs_batch: String,
     pub ingredients_subtotal: String,
     pub packaging_subtotal: String,
@@ -85,16 +130,41 @@ pub struct HppSimulationDto {
     pub benchmark_price_unit: String,
     pub benchmark_margin_pct: String,
     pub active_selling_price_low: String,
+    pub price_not_set: bool,
+    pub selected_variant_id: Option<Uuid>,
+    pub selected_variant_name: Option<String>,
     pub total_revenue_low: String,
     pub net_profit_batch_low: String,
     pub net_profit_unit_low: String,
     pub net_profit_unit_high: String,
     pub net_profit_unit_low_rounded: String,
     pub net_margin_pct_low: String,
+    pub profit_unit_conservative_low: String,
+    pub profit_unit_optimistic_high: String,
+    pub margin_pct_conservative_low: String,
+    pub margin_pct_optimistic_high: String,
     pub take_home_pay_batch_low: String,
     pub take_home_unit_low_rounded: String,
+    pub raw_weight_batch_grams: String,
+    pub baked_weight_batch_grams: String,
     pub net_weight_grams_per_unit: String,
+    pub cost_per_100g_active: String,
     pub negative_margin_warning: bool,
+    pub baseline_hpp_unit_low: String,
+    pub baseline_hpp_unit_high: String,
+    pub baseline_profit_unit_conservative: String,
+    pub baseline_margin_pct_conservative: String,
+    pub best_case_hpp_unit_low: String,
+    pub worst_case_hpp_unit_high: String,
+    pub best_case_reasons: Vec<String>,
+    pub worst_case_reasons: Vec<String>,
+    pub cost_drivers: Vec<HppCostDriverDto>,
+    pub active_channel_count: usize,
+    pub channel_preview_status: String,
+    pub channel_preview_basis_price: String,
+    pub channel_previews: Vec<HppChannelPreviewDto>,
+    pub missing_cost_warnings: Vec<String>,
+    pub skipped_candidate_warnings: Vec<String>,
     pub expanded_lines: Vec<ExpandedLineDto>,
 }
 

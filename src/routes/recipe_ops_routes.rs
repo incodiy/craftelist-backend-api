@@ -1,10 +1,11 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
+use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::db::rls_tx::with_tenant_tx;
-use crate::error::AppResult;
+use crate::db::rls_tx::{with_tenant_readonly_tx, with_tenant_tx};
+use crate::error::{AppError, AppResult};
 use crate::middleware::auth::TenantContext;
 use crate::middleware::rbac::{ROLE_ADMIN, ROLE_KITCHEN, ROLE_OWNER};
 use crate::response::ApiEnvelope;
@@ -12,6 +13,7 @@ use crate::routes::recipe_dto::{
     ActivateRecipeRequest, RecipeDto, RecipeHistoryDto, RecipeSummaryDto, ToggleRecipeActiveRequest,
     UpsertRecipeRequest,
 };
+use crate::services::recipe_hpp_context::{get_recipe_hpp_context_in_tx, RecipeHppContextDto};
 use crate::services::recipe_query_service::{
     enrich_recipe_history_emails, get_recipe_history_in_tx, get_recipes_summary_in_tx,
 };
@@ -138,4 +140,31 @@ pub async fn get_recipe_history(
         .await?;
     enrich_recipe_history_emails(&st.pg, &mut dto, actor_ids).await?;
     Ok(Json(ApiEnvelope::ok(dto, "Riwayat versi & audit resep")))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HppContextQuery {
+    pub lookback_days: Option<i32>,
+}
+
+pub async fn get_recipe_hpp_context(
+    State(st): State<AppState>,
+    ctx: TenantContext,
+    Path(recipe_id): Path<Uuid>,
+    Query(q): Query<HppContextQuery>,
+) -> AppResult<Json<ApiEnvelope<RecipeHppContextDto>>> {
+    ctx.require_roles(&[ROLE_OWNER, ROLE_ADMIN, ROLE_KITCHEN])?;
+    let can_read_bep = ctx.user.is_superadmin || ctx.role == ROLE_OWNER;
+    let lookback = q.lookback_days.unwrap_or(180);
+    let dto = with_tenant_readonly_tx(&st.pg, ctx.tenant_id, ctx.user.user_id, 5000, move |mut tx| async move {
+        if !can_view_catalog_costs_in_tx(&mut tx, ctx.tenant_id, &ctx.role, ctx.user.is_superadmin).await? {
+            return Err(AppError::Forbidden(
+                "Konteks Kalkulator HPP memerlukan izin 'catalog.view_costs'. OWNER dapat mengaturnya di Pengaturan Staf & RBAC.".to_owned(),
+            ));
+        }
+        let res = get_recipe_hpp_context_in_tx(&mut tx, ctx.tenant_id, recipe_id, can_read_bep, lookback).await?;
+        Ok((res, tx))
+    })
+    .await?;
+    Ok(Json(ApiEnvelope::ok(dto, "Konteks simulasi HPP resep")))
 }

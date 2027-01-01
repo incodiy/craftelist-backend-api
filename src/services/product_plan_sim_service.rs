@@ -105,7 +105,7 @@ async fn load_sub_recipe(
     Ok((SubRecipeSpec { code: sub_sku.to_owned(), yield_qty: child_yield, lines }, child_loss))
 }
 
-async fn load_active_channels(
+pub(crate) async fn load_active_channels(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<PlanChannelRuleInput>> {

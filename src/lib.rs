@@ -349,6 +349,7 @@ pub fn build_router(state: AppState) -> AppResult<Router> {
         .route("/api/v1/recipes/{recipe_id}/activate", post(recipe_ops_routes::activate_recipe_version))
         .route("/api/v1/recipes/{recipe_id}/toggle-active", patch(recipe_ops_routes::toggle_recipe_active))
         .route("/api/v1/recipes/{recipe_id}/history", get(recipe_ops_routes::get_recipe_history))
+        .route("/api/v1/recipes/{recipe_id}/hpp-context", get(recipe_ops_routes::get_recipe_hpp_context))
         .route("/api/v1/recipes/{recipe_id}/clone", post(recipe_routes::clone_recipe))
         .route("/api/v1/recipes/{recipe_id}/simulate-hpp", post(recipe_routes::simulate_recipe_hpp))
         // PRD-F-06, PRD-F-07 & PRD-F-15 (Wave 1): Purchasing, FEFO Lots, Production & Alerts

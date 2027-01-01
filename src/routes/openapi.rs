@@ -125,8 +125,13 @@ use crate::services::promotion_service::{
     CreatePromotionRequest, PromotionDto, PublicPromotionDto, UpdatePromotionRequest,
 };
 use crate::services::queue_service::{PublicQueueBoardDto, PublicQueueItemDto};
+use crate::services::recipe_hpp_context::{
+    RecipeHppContextDto, RecipeHppIngredientContextDto, RecipeHppQuoteOptionDto,
+    RecipeHppSubCandidateDto, RecipeHppVariantOptionDto,
+};
 use crate::services::recipe_hpp_types::{
-    ExpandedLineDto, HppSimulateInput, HppSimulationDto, RecipeIngredientInput,
+    ExpandedLineDto, HppChannelPreviewDto, HppCostDriverDto, HppSimulateInput, HppSimulationDto,
+    RecipeIngredientInput,
 };
 use crate::services::gl_update_service::{
     AccountLedgerLineDto, GatewaySettlementDetailDto, GatewaySettlementItemDto,
@@ -240,20 +245,12 @@ use crate::services::supplier_price_types::{CreateSupplierItemPriceRequest, Item
         UpdateModifierGroupRequest,
         ModifierDto,
         UpsertModifierRequest,
-        RecipeDto,
-        RecipeIngredientDto,
-        UpsertRecipeRequest,
-        CloneRecipeRequest,
-        ActivateRecipeRequest,
-        ToggleRecipeActiveRequest,
-        RecipeSummaryDto,
-        RecipeVersionNodeDto,
-        RecipeHistoryEventDto,
-        RecipeHistoryDto,
-        RecipeIngredientInput,
-        HppSimulateInput,
-        HppSimulationDto,
-        ExpandedLineDto,
+        RecipeDto, RecipeIngredientDto, UpsertRecipeRequest, CloneRecipeRequest,
+        ActivateRecipeRequest, ToggleRecipeActiveRequest, RecipeSummaryDto,
+        RecipeVersionNodeDto, RecipeHistoryEventDto, RecipeHistoryDto, RecipeIngredientInput,
+        HppSimulateInput, HppSimulationDto, ExpandedLineDto, HppCostDriverDto,
+        HppChannelPreviewDto, RecipeHppContextDto, RecipeHppIngredientContextDto,
+        RecipeHppQuoteOptionDto, RecipeHppSubCandidateDto, RecipeHppVariantOptionDto,
         PurchaseOrderItemInput,
         CreatePurchaseRequest,
         PurchaseOrderDto,
